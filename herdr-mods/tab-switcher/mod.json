@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "title": "Tab switcher",
+  "overlay": {
+    "kind": "popup",
+    "at": "top",
+    "offset": 80,
+    "width": 0.96,
+    "height": 0.7,
+    "frame": "none"
+  }
+}

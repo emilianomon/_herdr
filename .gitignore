@@ -1,0 +1,10 @@
+*.local.md
+*.local.json
+*.local.json.lock
+*.local.json.tmp
+*.local.txt
+.DS_Store
+.session/
+__pycache__/
+favicons.local/
+gpui-kit.d.ts

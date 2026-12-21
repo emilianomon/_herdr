@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# herdr-app as agents and the _herdr scripts see it (bin/herdr-claude / herdr-codex put bin/shim first on the
+# agent's PATH; bin/_lib.sh uses it as $HERDR_APP). A terminal an AGENT opens never pops up
+# in front of the user. The commands that open a terminal or pane (space.new, tab.new, pane.split, terminal.keep)
+# run through `bin/focus-guard.py quiet`: the tab-namer mod runs them and puts the focus back in the same UI turn, so
+# they open in the background (no blink); without the mod it falls back to switching back afterwards. Terminals the user
+# opens (keys, clicks, Cmd+P, sidebar) do not come through here. HERDR_FOCUS_NEW=1 lets the new terminal take the
+# focus (the user asked to see it). Every other call goes straight to the real herdr-app.
+self="${BASH_SOURCE[0]}"
+real="${HERDR_APP_REAL:-}"
+if [ -z "$real" ]; then
+  IFS=: read -ra dirs <<< "$PATH"
+  for d in "${dirs[@]}"; do
+    [ -n "$d" ] && [ -x "$d/herdr-app" ] && ! [ "$d/herdr-app" -ef "$self" ] && { real="$d/herdr-app"; break; }
+  done
+  real="${real:-$HOME/.local/bin/herdr-app}"
+fi
+if [ "${1-}" = do ] && [ "${HERDR_FOCUS_NEW-}" != 1 ]; then
+  case "${2-}" in
+    space.new|tab.new|pane.split|terminal.keep)
+      exec python3 "$(dirname "$self")/../focus-guard.py" quiet "$real" "$@" ;;
+  esac
+fi
+exec "$real" "$@"

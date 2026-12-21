@@ -1,0 +1,356 @@
+// Checks of the right-click row actions (hover-summary.js rowActions / rowActionItems) and the hover card. Run: node --test herdr-mods/check-row-actions.cjs
+const assert = require("node:assert/strict");
+const { integration } = require("./integration-fixture.cjs");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { test } = require("node:test");
+
+function element() {
+  const node = { key: null, items: [], handlers: {} };
+  const proxy = new Proxy(node, { get(target, key) {
+    if (key in target) return target[key];
+    return (...args) => {
+      if (key === "when") { if (args[0]) args[1](proxy); }
+      else if (key === "id") node.key = args[0];
+      else if (key === "children") node.items.push(...args[0]);
+      else if (["child", "trigger", "content"].includes(key)) node.items.push(args[0]);
+      else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
+      return proxy;
+    };
+  } });
+  return proxy;
+}
+
+const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? []).flatMap(nodes)];
+const textOf = (node) => typeof node === "string" ? node : (node?.items ?? []).map(textOf).join(" ");
+const URL_A = "https://tracker.example/issues/1";
+const URL_B = "https://docs.example/specs/2";
+
+function fixture(realBranchHelper = false) {
+  const program = { agent: true, name: "Codex" };
+  const m = { now: 10000, jobs: [], calls: [], writes: [], branches: { "/w/server-1": "feature/a", "/w/portal-1": "feature/b" },
+    origins: { "/w/server-1": "https://github.com/Owner/Server.git", "/w/portal-1": "git@github.com:Owner/Portal.git" },
+    provider: { "space-info --space [acme1] batch": { task: "batch", links: [{ title: "Batch issue", url: URL_A, kind: "issue" },
+      { title: "Batch spec", url: URL_B, kind: "doc" }] } },
+    spaces: [{ id: "home", name: "orchestrator", tabs: [{ id: "orc", name: "batch" }] },
+      { id: "task", name: "[acme1] batch", tabs: [{ id: "server", name: "[server] conflicts" }, { id: "portal", name: "[portal] conflicts" }] }],
+    panes: [{ terminal: "orc", pane: "orc-pane", tab: "orc", cwd: "/w/orchestrator", program },
+      { terminal: "server", pane: "server-pane", tab: "server", cwd: "/w/server-1", program },
+      { terminal: "portal", pane: "portal-pane", tab: "portal", cwd: "/w/portal-1", program }],
+    terminals: [{ address: "orc", state: "live" }, { address: "server", parent: "orc", state: "live" }, { address: "portal", parent: "orc", state: "live" }],
+  };
+  const env = { div: element, svg: element, image: element, v_flex: element, h_flex: element,
+    HoverCard: { new: element }, Popup: { new: (_id, trigger) => element().child(trigger) },
+    ...integration("/w/herdr", { provider: m.provider }, "/w/orchestrator"), Date: { now: () => m.now },
+    spaces: () => m.spaces, panes: () => m.panes, terminals: () => m.terminals,
+    shared: (key) => (key === "pr-flow.branches" ? m.prs ?? null : key === "pr-flow.accounts" ? m.accounts ?? null : null), setShared() {}, run: (command, args) => m.calls.push({ command, args }), appWindow: () => ({ platform: "macos" }),
+    localStorage: { getItem: () => null, setItem() {} },
+    readTextFile: async (file) => {
+      if (file.endsWith("/.git/HEAD")) {
+        return `ref: refs/heads/${m.branches[file.slice(0, -10)]}\n`;
+      }
+      if (file.endsWith("/.session/space-prs.json")) {
+        if (!m.cache) throw Error("No cache");
+        return JSON.stringify(m.cache);
+      }
+      throw Error(`unexpected read ${file}`);
+    },
+    writeTextFile: async (file, text, expected) => {
+      m.writes.push({ file, expected });
+      m.cache = JSON.parse(text);
+      return null;
+    },
+    branchOf: (cwd) => m.branchRead ? m.branchRead(cwd) : Promise.resolve(m.branches[cwd] ?? "master"),
+    exec: async (command, args, options) => {
+      m.calls.push({ command, args, cwd: options?.cwd });
+      if (command === "git") return { code: 0, stdout: m.origins[options.cwd] ?? "" };
+      if (command === "python3" && String(args[0]).endsWith("/bin/space-prs.py")) return m.prsReply ?? { code: 1, stdout: "" };
+      if (command === "python3") return { code: 1, stdout: "", stderr: "Summary unavailable" };
+      return { code: 0, stdout: "" };
+    },
+  };
+  const context = vm.createContext(env);
+  if (realBranchHelper) {
+    const headSource = fs.readFileSync(path.join(__dirname, "git-head.js"), "utf8")
+      .replace(/^import .*;.*$/gm, "").replace(/export /g, "");
+    vm.runInContext(headSource, context);
+  }
+  const source = ["responsive.js", "hover-summary.js"].map((file) => fs.readFileSync(path.join(__dirname, file), "utf8")
+    .replace(/^import .*;.*$/gm, "").replace(/export /g, "")).join("\n"); // RESPONSIVE MODES helpers first
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "terminal-icon.js"), "utf8").replace(/^import .*;.*$/gm, "").replace(/export /g, ""), context);
+  vm.runInContext(source + "\nglobalThis.HoverSummaries = HoverSummaries; globalThis.rowActions = rowActions; globalThis.rowActionItems = rowActionItems; globalThis.refreshSpacePrsFor = refreshSpacePrsFor;", context);
+  m.h = new context.HoverSummaries();
+  // RIGHT-CLICK ACTIONS: what a menu opened on a row offers (rowActions), as the menus call it.
+  m.actions = (address = "server", space = "task", options = {}) => context.rowActions(`agent:${address}`, space, options);
+  m.spaceActions = (space) => context.rowActions(`space:${space}`, space);
+  // SPACE PRS: what herdr-spaces does as it opens a space row's menu (the menu itself, then the background read).
+  m.openSpaceMenu = async (space) => { const actions = m.spaceActions(space); await context.refreshSpacePrsFor(space); return actions; };
+  m.warm = async () => { await m.actions(); await new Promise((resolve) => setImmediate(resolve)); }; // SPACE LINKS read once
+  m.items = (actions) => context.rowActionItems(actions);
+  m.titles = (actions) => actions.links.map((x) => x.title);
+  m.cx = { notify() {}, stop_propagation() {}, spawn(fn) { const job = fn(m.cx); m.jobs.push(job); return job; } };
+  m.flush = async () => { while (m.jobs.length) await Promise.all(m.jobs.splice(0)); };
+  m.locate = async (...addresses) => { m.h.locateMany(addresses, m.cx, false, context.sidebarSnapshot()); await m.flush(); };
+  m.h.terminalCard = (_id, _row, card) => card();
+  m.card = (address = "server", space = "task", options = {}) => m.h.wrap("row", element(), `agent:${address}`, "Task", {}, "top_center", space, options);
+  return m;
+}
+
+test("an agent row: the Orchestrator item first, then the space's links; each item runs", async () => {
+  const m = fixture();
+  await m.warm();
+  const actions = await m.actions();
+  assert.deepEqual([...m.titles(actions)], ["Batch issue", "Batch spec"]);
+  const items = m.items(actions);
+  assert.deepEqual([...items.map((x) => x.key)], ["orc", "link-0", "link-1"]);
+  assert.equal(items[0].label, "Go to batch");
+  assert.equal(items[1].icon, "mods/herdr-tabs/link.svg");
+  items[1].run();
+  assert.deepEqual(JSON.parse(JSON.stringify(m.calls.at(-1))), { command: "open", args: [URL_A] });
+  items[0].run();
+  assert.deepEqual(JSON.parse(JSON.stringify(m.calls.at(-1))), { command: "pane.focus", args: { pane: "orc-pane" } });
+});
+
+test("SPACE LINKS: only titled https links of the provider's space-info; none without a provider answer", async () => {
+  const m = fixture();
+  m.provider["space-info --space [acme1] batch"].links.push({ title: "", url: "https://x.example/a" },
+    { title: "Script", url: "javascript:alert(1)" }, { title: "Plain", url: "http://x.example/b" }, null);
+  await m.warm();
+  assert.deepEqual([...m.titles(await m.actions())], ["Batch issue", "Batch spec"]);
+  m.spaces[1].name = "[acme2] other";
+  await m.warm();
+  assert.deepEqual([...m.titles(await m.actions())], []);
+});
+
+test("SPACE LINKS: never waited on; kept per space name, used at once when stale and read again in the background", async () => {
+  const m = fixture();
+  assert.equal((await m.actions()).links.length, 0);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await m.actions()).links.length, 2);
+  m.provider["space-info --space [acme1] batch"] = { links: [] };
+  assert.equal((await m.actions()).links.length, 2);
+  m.now += 60001;
+  assert.equal((await m.actions()).links.length, 2);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await m.actions()).links.length, 0);
+});
+
+test("the Orchestrator's own row: no Orchestrator item and no links in its own space", async () => {
+  const m = fixture();
+  const own = await m.actions("orc", "home");
+  assert.equal(own.orc, null);
+  assert.deepEqual([...own.links], []);
+  assert.equal((await m.spaceActions("home")).orc, null);
+});
+
+test("a space row: its Orchestrator by the hc parents of its terminals, never by a matching title", async () => {
+  const m = fixture();
+  const actions = await m.spaceActions("task");
+  assert.equal(actions.orc.name, "batch");
+  assert.equal(actions.pr, null); // a space row has no PR item
+  for (const t of m.terminals) delete t.parent;
+  assert.equal((await m.spaceActions("task")).orc, null);
+});
+
+test("no Orchestrator folder set: no Orchestrator item and no links", async () => {
+  const m = fixture();
+  m.panes[0].cwd = "/w/elsewhere";
+  m.terminals = m.terminals.map((t) => ({ ...t, parent: undefined }));
+  const actions = await m.actions();
+  assert.equal(actions.orc, null);
+});
+
+test("the open PR of an agent row's repo + branch is an item", async () => {
+  const m = fixture();
+  m.prs = [{ repo: "owner/portal", branch: "feature/a", number: 9, url: "https://github.com/owner/portal/pull/9" },
+    { repo: "owner/server", branch: "feature/a", number: 12, title: "Server PR", url: "https://github.com/owner/server/pull/12" }];
+  const actions = await m.actions();
+  assert.equal(actions.pr.number, 12);
+  const pr = m.items(actions).find((x) => x.key === "pr");
+  assert.equal(pr.label, "Open PR #12");
+  pr.run();
+  assert.ok(m.calls.some((c) => c.command === "pr-flow.show"));
+  m.prs = null;
+  assert.equal((await m.actions()).pr, null);
+});
+
+test("SPACE PRS: a space row lists its branches' PRs (live and cached), once each, opening their URL", async () => {
+  const m = fixture();
+  const server = (n) => `https://github.com/owner/server/pull/${n}`, portal = (n) => `https://github.com/owner/portal/pull/${n}`;
+  m.prs = [{ repo: "owner/server", branch: "feature/a", number: 12, title: "Server PR", url: server(12) },
+    { repo: "owner/server", branch: "feature/other", number: 99, title: "Not ours", url: server(99) }];
+  m.cache = { prs: [{ repo: "Owner/Server", branch: "feature/a", state: "OPEN", number: 12, title: "Server PR", url: server(12) },
+    { repo: "owner/portal", branch: "feature/b", state: "MERGED", number: 7, title: "Portal PR", url: portal(7) },
+    { repo: "owner/portal", branch: "release", state: "OPEN", number: 8, title: "Deploy", url: portal(8) }] };
+  await m.warm();
+  const actions = await m.spaceActions("task");
+  assert.deepEqual(JSON.parse(JSON.stringify(actions.prs.map((x) => [x.repo, x.number]))), [["owner/portal", 7], ["owner/server", 12]]);
+  const items = m.items(actions).filter((x) => x.key.startsWith("pr-"));
+  assert.deepEqual([...items.map((x) => x.label)], ["portal · #7 · Portal PR", "server · #12 · Server PR"]);
+  items[0].run();
+  assert.deepEqual(JSON.parse(JSON.stringify(m.calls.at(-1))), { command: "open", args: [portal(7)] });
+  assert.equal(m.items(actions).findIndex((x) => x.key === "pr-0"), m.items(actions).findIndex((x) => x.key === "link-1") + 1);
+  // One repo: no repo prefix; a PR with no title reads "PR #n".
+  m.prs = null; m.now += 3000;
+  m.cache = { prs: [{ repo: "owner/server", branch: "feature/a", state: "MERGED", number: 3, url: server(3) }] };
+  assert.deepEqual([...m.items(await m.spaceActions("task")).filter((x) => x.key.startsWith("pr-")).map((x) => x.label)], ["PR #3"]);
+  // An agent row keeps its single "Open PR #n" item (the PR panel); a non-GitHub link is never an item.
+  m.prs = [{ repo: "owner/server", branch: "feature/a", number: 12, title: "Server PR", url: server(12) }];
+  const agent = await m.actions();
+  assert.equal(agent.prs.length, 0);
+  assert.deepEqual([...m.items(agent).filter((x) => x.key.startsWith("pr")).map((x) => x.key)], ["pr"]);
+  m.prs = null; m.now += 3000;
+  m.cache = { prs: [{ repo: "owner/server", branch: "feature/a", state: "OPEN", number: 4, url: "https://evil.example/pull/4" }] };
+  assert.equal((await m.spaceActions("task")).prs.length, 0);
+  // A protected branch (Settings workflow values) brings no PR.
+  m.branches["/w/server-1"] = "release"; m.branches["/w/portal-1"] = "main"; m.now += 3000;
+  m.prs = [{ repo: "owner/server", branch: "release", number: 30, title: "Deploy", url: server(30) }];
+  m.cache = { prs: [{ repo: "owner/portal", branch: "main", state: "MERGED", number: 31, url: portal(31) }] };
+  assert.equal((await m.spaceActions("task")).prs.length, 0);
+  // The menu does not scroll: at most 5 PRs, open ones first, then the newest.
+  m.branches["/w/server-1"] = "feature/a"; m.now += 3000; m.prs = null;
+  m.cache = { prs: [1, 2, 3, 4, 5, 6, 7].map((n) => ({ repo: "owner/server", branch: "feature/a", state: n === 1 ? "OPEN" : "MERGED", number: n, url: server(n) })) };
+  assert.deepEqual(JSON.parse(JSON.stringify((await m.spaceActions("task")).prs.map((x) => x.number))), [1, 4, 5, 6, 7]);
+});
+
+test("SPACE PRS: opening a space menu reads its branches' PRs in the background (herdr-spaces), at most every 60 s, and keeps them", async () => {
+  const m = fixture();
+  const server = (n) => `https://github.com/owner/server/pull/${n}`;
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const runs = () => m.calls.filter((c) => c.command === "python3" && String(c.args[0]).endsWith("/bin/space-prs.py"));
+  m.accounts = { owner: "me" };
+  m.prsReply = { code: 0, stdout: JSON.stringify({ prs: [{ repo: "owner/server", branch: "feature/a", state: "MERGED", number: 3, title: "Done", url: server(3) },
+    { repo: "owner/server", branch: "feature/other", state: "MERGED", number: 4, url: server(4) }], failed: ["owner/portal"] }) };
+  assert.equal((await m.openSpaceMenu("task")).prs.length, 0, "a menu never waits on gh");
+  await settle(); await settle();
+  assert.equal(runs().length, 1);
+  const [script, , branches, , accounts] = runs()[0].args;
+  assert.equal(script, "/w/herdr/bin/space-prs.py");
+  assert.deepEqual(JSON.parse(branches).map((b) => `${b.repo}:${b.branch}`).sort(), ["owner/portal:feature/b", "owner/server:feature/a"]);
+  assert.deepEqual(JSON.parse(accounts), { owner: "me" });
+  // Only the branches asked for; a failed repo gets no read time (asked again once 60 s passed).
+  assert.equal(m.writes.length, 1);
+  assert.equal(m.writes[0].expected, null);
+  assert.deepEqual(m.cache.prs.map((x) => x.number), [3]);
+  assert.deepEqual(Object.keys(m.cache.read), ["owner/server:feature/a"]);
+  m.now += 3000;
+  assert.deepEqual([...(await m.openSpaceMenu("task")).prs.map((x) => x.number)], [3]);
+  await settle();
+  assert.equal(runs().length, 1, "read less than 60 s ago");
+  // 60 s later both branches are due; a failed run keeps the file as it was.
+  m.now += 60000;
+  m.prsReply = { code: 1, stdout: "" };
+  assert.deepEqual([...(await m.openSpaceMenu("task")).prs.map((x) => x.number)], [3]);
+  await settle(); await settle();
+  assert.equal(runs().length, 2);
+  assert.equal(m.writes.length, 1);
+});
+
+test("a terminal whose folder changes during the reads brings no PR", async () => {
+  const m = fixture();
+  m.cache = { prs: [{ repo: "owner/server", branch: "feature/a", state: "OPEN", number: 12, url: "https://github.com/owner/server/pull/12" }] };
+  let resolveOld;
+  m.branchRead = (cwd) => cwd === "/w/server-1" ? new Promise((resolve) => { resolveOld = resolve; }) : Promise.resolve("feature/b");
+  const pending = m.spaceActions("task");
+  while (!resolveOld) await Promise.resolve();
+  m.panes[1].cwd = "/w/portal-1";
+  resolveOld("feature/a");
+  assert.equal((await pending).prs.length, 0);
+});
+
+test("a thousand same-folder descendants share one branch read per folder", async () => {
+  const m = fixture();
+  m.panes.pop();
+  m.terminals.pop();
+  for (let i = 0; i < 999; i++) {
+    m.panes.push({ ...m.panes[1], terminal: `worker-${i}`, pane: `pane-${i}` });
+    m.terminals.push({ address: `worker-${i}`, parent: "orc", state: "live" });
+  }
+  let branchReads = 0;
+  m.branchRead = cwd => { branchReads++; return Promise.resolve(m.branches[cwd] ?? "master"); };
+  await m.actions("orc", "home");
+  assert.equal(branchReads, 2); // the Orchestrator folder and server-1
+});
+
+// CARD SUMMARY ONLY: the hover card holds title, branch line, summary and foot; no actions.
+test("the hover card has no Orchestrator, link or PR element", async () => {
+  const m = fixture();
+  m.prs = [{ repo: "owner/server", branch: "feature/a", number: 12, url: "https://github.com/owner/server/pull/12" }];
+  await m.locate("server");
+  const card = m.card();
+  assert.match(textOf(card), /feature\/a/);
+  assert.doesNotMatch(textOf(card), /Batch issue|Go to|PR #/);
+  assert.equal(nodes(card).filter((n) => /-(orc|link-\d+|pr)$/.test(n.key ?? "")).length, 0);
+});
+
+test("a hover locates only the row's own terminal (the branch line)", async () => {
+  const m = fixture();
+  m.h.want("agent:orc", ["orc"], ["--terminal", "orc"], m.cx);
+  await m.flush();
+  assert.deepEqual(Object.keys(m.h.where), ["orc"]);
+});
+
+test("failed summaries use a cooldown while the branch line stays usable", async () => {
+  const m = fixture();
+  const request = () => m.h.want("agent:server", ["server"], ["--terminal", "server"], m.cx);
+  request();
+  await m.flush();
+  request();
+  await m.flush();
+  assert.equal(m.calls.filter(c => c.command === "python3").length, 1);
+  assert.match(textOf(m.card()), /Summary failed/);
+  assert.match(textOf(m.card()), /feature\/a/);
+  m.now += 30000;
+  request();
+  await m.flush();
+  assert.equal(m.calls.filter(c => c.command === "python3").length, 2);
+});
+
+test("summary results from an obsolete turn cannot replace cached text", async () => {
+  const m = fixture();
+  let resolve;
+  const source = ["responsive.js", "hover-summary.js"].map((file) => fs.readFileSync(path.join(__dirname, file), "utf8")
+    .replace(/^import .*;.*$/gm, "").replace(/export /g, "")).join("\n"); // RESPONSIVE MODES helpers first
+  const environment = {
+    ...integration("/w/herdr", {}, "/w/orchestrator"), localStorage: { getItem: () => null, setItem() {} },
+    spaces: () => m.spaces, panes: () => m.panes, terminals: () => m.terminals,
+    exec: () => new Promise(r => { resolve = r; }),
+  };
+  const context = vm.createContext(environment);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "terminal-icon.js"), "utf8").replace(/^import .*;.*$/gm, "").replace(/export /g, ""), context);
+  vm.runInContext(source + "\nglobalThis.HoverSummaries = HoverSummaries;", context);
+  const h = new context.HoverSummaries();
+  h.locateMany = () => {};
+  h.cache["agent:server"] = { text: "Previous summary", fp: "old", at: m.now };
+  h.want("agent:server", ["server"], ["--terminal", "server"], m.cx);
+  h.want("agent:server", ["server"], ["--terminal", "server"], m.cx);
+  assert.equal(h.busy.size, 1);
+  m.terminals[1].turn = 2;
+  resolve({ code: 0, stdout: "Obsolete summary" });
+  await m.flush();
+  assert.equal(h.cache["agent:server"].text, "Previous summary");
+  assert.equal(h.busy.size, 0);
+  h.want("agent:server", ["server"], ["--terminal", "server"], m.cx);
+  resolve({ code: 0, stdout: "Current summary" });
+  await m.flush();
+  assert.equal(h.cache["agent:server"].text, "Current summary");
+});
+
+test("ordinary hover polling retains metadata and avoids unchanged redraws", async () => {
+  const m = fixture();
+  await m.locate("server");
+  let resolve;
+  m.branchRead = () => new Promise(done => { resolve = done; });
+  let notifications = 0;
+  m.cx.notify = () => notifications++;
+  m.h.cache["agent:server"] = { text: "Summary", fp: JSON.stringify([["server", null]]), at: m.now };
+  m.h.want("agent:server", ["server"], ["--terminal", "server"], m.cx, true);
+  assert.equal(m.h.where.server.branch, "feature/a");
+  assert.match(textOf(m.card()), /feature\/a/);
+  while (!resolve) await Promise.resolve();
+  resolve("feature/a");
+  await m.flush();
+  assert.equal(notifications, 0);
+});
+

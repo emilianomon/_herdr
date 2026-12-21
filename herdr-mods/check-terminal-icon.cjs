@@ -1,0 +1,111 @@
+const assert = require("node:assert/strict");
+const { integration, unregistered } = require("./integration-fixture.cjs");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { test } = require("node:test");
+
+function element(asset = null) {
+  const node = { asset, items: [], style: {} };
+  const proxy = new Proxy(node, { get(target, key) {
+    if (key in target) return target[key];
+    return (...args) => {
+      if (key === "child") node.items.push(args[0]);
+      else node.style[key] = args;
+      return proxy;
+    };
+  } });
+  return proxy;
+}
+
+const context = vm.createContext({ div: element, svg: element, image: element, ...integration("/w/_herdr") });
+const source = fs.readFileSync(path.join(__dirname, "terminal-icon.js"), "utf8").replace(/^import .*;.*$/gm, "").replace(/export /g, "");
+vm.runInContext(source, context);
+const { terminalIcon, isOrchestratorTerminal } = context;
+const program = { agent: true, name: "Codex", icon: "codex.svg", tint: true };
+
+test("role detection follows the terminal's folder, never its tab name or its parent", () => {
+  const pane = { terminal: "t1", program, cwd: "/w/_herdr/" };
+  assert.equal(isOrchestratorTerminal(pane, { name: "[acme2] work" }), true);
+  assert.equal(isOrchestratorTerminal({ ...pane, cwd: "/w/_herdr/bin" }), true);
+  assert.equal(isOrchestratorTerminal({ ...pane, cwd: "/w/repo-1" }, { name: "[orc] work" }), false);
+  assert.equal(isOrchestratorTerminal({ ...pane, cwd: "/w/_herdr-2", parent: "orchestrator" }), false);
+  assert.equal(isOrchestratorTerminal({ ...pane, terminal: "remote/t1" }), false);
+  assert.equal(isOrchestratorTerminal({ ...pane, program: { shell: true } }), false);
+  assert.equal(isOrchestratorTerminal(null), false);
+});
+
+// INTEGRATION CONTRACT: the Settings Orchestrator folder elsewhere (orc-home, plus a provider home) and none at all.
+test("Orchestrator by folder follows the Settings folder only", () => {
+  const load = (values) => {
+    const c = vm.createContext({ div: element, svg: element, image: element, ...values });
+    vm.runInContext(source, c);
+    return c;
+  };
+  const pane = { terminal: "t1", program, cwd: "/w/orc-home" };
+  const moved = load(integration("/w/_herdr", { ORC_HOMES: ["/w/orc-home", "/w/_herdr"] }, "/w/orc-home"));
+  assert.equal(moved.isOrchestratorTerminal(pane), true);
+  assert.equal(moved.isOrchestratorTerminal({ ...pane, cwd: "/w/_herdr" }), true);
+  assert.equal(moved.isOrchestratorTerminal({ ...pane, cwd: "/w/orc-home-2" }), false);
+  const none = load(unregistered("/w/_herdr"));
+  assert.equal(none.isOrchestratorTerminal({ ...pane, cwd: "/w/_herdr" }), false);
+  assert.equal(none.isOrchestratorTerminal({ ...pane, cwd: "/w/repo-1" }, { name: "[orc] work" }), false);
+  assert.equal(none.inOrchestratorHome("/w/_herdr"), false);
+});
+
+test("Claude and Codex retain their base icon and receive one small gold crown", () => {
+  for (const name of ["Codex", "Claude Code", "Claude", "claude-code"]) {
+    for (const tint of [true, false]) {
+      for (const size of [12, 14, 16]) {
+        const icon = terminalIcon({ ...program, name, tint }, size, "#aaa", true);
+        assert.equal(icon.items.length, 2);
+        assert.equal(icon.items[0].asset, program.icon);
+        assert.equal(icon.style.size[0], size);
+        assert.equal(icon.items[0].style.size[0], size);
+        const crown = icon.items[1];
+        assert.equal(crown.asset, "mods/herdr-tabs/crown.svg");
+        assert.equal(crown.style.size[0], 8);
+        assert.equal(crown.style.left[0], (size - 8) / 2);
+        assert.equal(crown.style.top[0], -5);
+        assert.equal(crown.style.text_color[0], "#e8b34b");
+      }
+    }
+  }
+});
+
+test("the crown follows the Orchestrator flag on any program, a missing icon included", () => {
+  assert.equal(terminalIcon(program, 14, "#aaa").asset, program.icon);
+  assert.equal(terminalIcon(null, 14, "#aaa"), null);
+  for (const shown of [{ ...program, agent: false }, { ...program, name: "Other" }, { shell: true, name: "zsh" }, null]) {
+    const icon = terminalIcon(shown, 14, "#aaa", true);
+    assert.equal(icon.items[0].asset, shown?.icon ?? "mods/workspace-chrome/terminal.svg");
+    assert.equal(icon.items[1].asset, "mods/herdr-tabs/crown.svg");
+  }
+});
+
+test("any local terminal with live hc children is an Orchestrator", () => {
+  const parents = new Set(["sh", "w", "remote/x"]);
+  const shell = { terminal: "sh", program: { shell: true }, cwd: "/w/repo-1" };
+  assert.equal(isOrchestratorTerminal(shell, { name: "zsh" }, parents), true);
+  assert.equal(isOrchestratorTerminal({ terminal: "w", program, cwd: "/w/repo-1" }, { name: "[acme1 server] api" }, parents), true);
+  assert.equal(isOrchestratorTerminal({ ...shell, terminal: "lone" }, { name: "zsh" }, parents), false);
+  assert.equal(isOrchestratorTerminal({ terminal: "lone", program, cwd: "/w/repo-1" }, { name: "[acme1 server] api" }, parents), false);
+  assert.equal(isOrchestratorTerminal({ ...shell, terminal: "remote/x" }, null, parents), false);
+});
+
+test("Claude and Codex are the only agent harnesses", () => {
+  const { displayProgram, isAgentPane } = context;
+  const { harnessOf, harnessOfApp, HARNESS_ORDER } = vm.runInContext("({ harnessOf, harnessOfApp, HARNESS_ORDER })", context);
+  assert.deepEqual([...HARNESS_ORDER], ["claude", "codex"]);
+  const pane = { terminal: "t2", app: "grok", program: { name: "", icon: null }, cwd: "/w/_herdr" };
+  assert.equal(isAgentPane(pane), false);
+  assert.equal(isAgentPane({ address: "t2", agent: "grok" }), false);
+  assert.equal(isOrchestratorTerminal(pane), false);
+  assert.deepEqual({ ...displayProgram(pane) }, { name: "", icon: null });
+  assert.deepEqual({ ...displayProgram({ program }) }, program);
+  assert.equal(harnessOf(pane), null);
+  assert.equal(harnessOfApp("Grok 4.7"), null);
+  assert.equal(harnessOf({ program: { name: "Claude Code" } }), "claude");
+  assert.equal(harnessOfApp("codex"), "codex");
+  assert.equal(harnessOfApp("zsh"), null);
+});

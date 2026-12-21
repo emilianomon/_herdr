@@ -1,0 +1,33 @@
+Mods and scripts for Herdr
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository contains, or is derived from, the third-party works below. Each keeps its own license.
+
+Herdr's own mods (https://herdr.dev, Apache License 2.0)
+  herdr-mods/herdr-spaces, herdr-tabs, herdr-picker, herdr-help, herdr-chrome, herdr-menu and herdr-new-menu are
+  modified copies of Herdr's shipped spaces, tabs, picker, help, workspace-chrome, menu and new-menu mods (made with
+  Herdr's mod.clone). The changes are described at the top of each main.js.
+
+herdr-t3-code (https://github.com/dogebonker/herdr-t3-code, Apache License 2.0)
+  herdr-mods/t3-limits is a modified copy of its t3-limits mod. Its own LICENSE and NOTICE (which name herdr-t3 and
+  T3 Code, MIT) are kept in that folder; the local changes are listed in herdr-mods/t3-limits/UPSTREAM.
+
+herdr-git-graph (https://github.com/rabeeh-ta/herdr-git-graph, MIT License)
+  herdr-mods/git-graph is a modified copy. Its LICENSE is kept in that folder; the local changes are listed in
+  herdr-mods/git-graph/UPSTREAM.
+
+herdr-pr-flow (https://github.com/jjangsky/herdr-pr-flow, MIT License)
+  herdr-mods/pr-flow is a modified copy. Its LICENSE is kept in that folder; the local changes are listed in
+  herdr-mods/pr-flow/UPSTREAM.
+
+VS Code's fuzzy scorer (https://github.com/microsoft/vscode, MIT License)
+  herdr-mods/fuzzy.js is a port of fuzzyScorer.ts.
+
+Lucide (https://lucide.dev, ISC License, see LICENSES/lucide-ISC.txt)
+  These icons are Lucide icons or drawn after them: herdr-mods/app-link/handoff.svg, link.svg, more.svg;
+  herdr-mods/herdr-chrome/resume.svg; herdr-mods/herdr-jobs/chevron.svg, clock.svg;
+  herdr-mods/herdr-notices/sort-newest.svg, sort-oldest.svg, sort-space.svg; herdr-mods/herdr-picker/keyboard.svg;
+  herdr-mods/herdr-questions/message-circle-question.svg; herdr-mods/herdr-spaces/auto-plan.svg;
+  herdr-mods/herdr-tabs/eye.svg, link.svg, maximize-2.svg, minimize-2.svg, more.svg, rocket.svg, shortcut.svg;
+  herdr-mods/space-notes/notebook-pen.svg; herdr-mods/t3-limits/currency.svg; and
+  herdr-mods/git-graph/icons/graph.svg (see the LICENSE-lucide.txt there).

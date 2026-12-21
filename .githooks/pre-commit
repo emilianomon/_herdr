@@ -1,0 +1,5 @@
+#!/bin/sh
+# AGNOSTIC REPO: refuse a commit that adds a value of this environment (bin/check-agnostic.py --staged).
+# Set by bin/install.sh (git config core.hooksPath .githooks) in this repo and in every clone of it.
+root=$(git rev-parse --show-toplevel) || exit 1
+exec python3 "$root/bin/check-agnostic.py" --staged

@@ -1,0 +1,18 @@
+#!/bin/zsh
+# Start claude (model / effort: _herdr/models.json) inside an interactive login zsh in the current folder, so nvm / .nvmrc
+# and the user's PATH (node, npx, pnpm) are loaded like in a normal Herdr shell.
+# An agent started here is always a top-level session: drop any Claude session env the terminal inherited
+# (bin/env-guard.zsh) and keep transcript saving on, so the session can be resumed (bin/restore.sh).
+source "${0:A:h}/env-guard.zsh" && _herdr_env_guard force
+export CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=1
+# Model and effort from _herdr/models.json (bin/models.py args claude): flags the caller set win.
+if [[ ${HERDR_JOB_RUN:-} != 1 ]]; then
+_herdr_models=("${(@f)$(/usr/bin/python3 "${0:A:h}/models.py" args claude -- "$@" 2>/dev/null)}")
+[[ -n "${_herdr_models[1]}" ]] && set -- "${_herdr_models[@]}" "$@"
+unset _herdr_models
+fi
+unset HERDR_JOB_RUN
+# bin/shim first on PATH (after the login shell set PATH): a terminal this agent opens with herdr-app never takes
+# the user's focus (bin/focus-guard.py).
+export HERDR_SHIM_DIR="${0:A:h}/shim"
+exec zsh -lic 'cd -- "$PWD" && export PATH="$HERDR_SHIM_DIR:$PATH" && exec claude "$@"' herdr-claude "$@"

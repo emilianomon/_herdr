@@ -1,0 +1,324 @@
+const assert = require("node:assert/strict");
+const { integration } = require("../integration-fixture.cjs");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const { test } = require("node:test");
+
+function fixture(app = "codex") {
+  const state = { runs: [], jobs: [], fail: false };
+  state.tab = { id: "tab", name: "orchestrator", named: true, index: 1 };
+  state.space = { id: "space", name: "orchestrator", tabs: [state.tab] };
+  state.pane = { tab: "tab", terminal: "t1", app, cwd: "/work/orchestrator", title: "orchestrator" };
+  state.terminal = { address: "t1", state: "live", status: { app }, created_ms: 100, foreground: { pid: 42 } };
+  state.record = { terminal: "t1", app, created_ms: 100, pid: 42, session: "root", title: "tab naming fix" };
+  const context = {
+    View: class {}, console: { log() {} }, ...integration("/work/herdr", {}, "/work/orchestrator"), PINS: "pins",
+    panes: () => [state.pane, ...(state.extra ?? [])], spaces: () => [state.space],
+    pruned: () => null, setShared() {},
+    exec: (command, args) => {
+      if (command === "hc") return Promise.resolve({ code: 0, stdout: JSON.stringify(state.terminal) });
+      state.jobs.push({ command, args });
+      return new Promise((resolve) => { state.resolve = resolve; });
+    },
+    run: (command, args) => {
+      if (state.fail) throw new Error("rename failed");
+      state.runs.push({ command, ...args });
+      if (command === "tab.rename" && !state.lazy) Object.assign(state.tab, { name: args.name, named: true });
+    },
+  };
+  const strip = (file) => fs.readFileSync(file, "utf8").replace(/^import .*;.*$/gm, "").replace(/^export /gm, "");
+  const source = [strip(`${__dirname}/../terminal-icon.js`), strip(`${__dirname}/../notices.js`), strip(`${__dirname}/../responsive.js`), fs.readFileSync(`${__dirname}/main.js`, "utf8")].join("\n")
+    .replace(/^import .*;.*$/gm, "").replace("export function nameFor", "function nameFor")
+    .replace("export default class TabNamer", "class TabNamer");
+  vm.createContext(context);
+  vm.runInContext(`${source}; globalThis.Mod = TabNamer;`, context);
+  const mod = new context.Mod();
+  Object.assign(mod, { asked: {}, collectOffset: 0, collecting: false, keepPins() {}, keepSpaceOrder() {}, repin() {}, adoptOrder() {} });
+  state.mod = mod;
+  state.context = context;
+  state.finish = async (record = state.record) => {
+    state.resolve({ code: 0, stdout: JSON.stringify({ t1: record }) });
+    await new Promise(setImmediate);
+  };
+  return state;
+}
+
+for (const app of ["codex", "claude-code"]) {
+  test(`${app} generic tab uses first-prompt collector`, async () => {
+    const state = fixture(app);
+    state.mod.scan();
+    assert.ok(state.jobs[0].args.includes("--collect"));
+    assert.ok(state.jobs[0].args.includes("t1"));
+    assert.equal(state.runs.length, 0);
+    await state.finish();
+    assert.equal(state.tab.name, "tab naming fix");
+    state.pane.title = "a later task";
+    state.mod.scan();
+    assert.equal(state.jobs.length, 1);
+    assert.equal(state.runs.length, 1);
+  });
+}
+
+for (const name of ["1", "orchestrator", "herdr", "[orc] herdr", "Codex", "[x] claude code"]) {
+  test(`recovers placeholder ${name}`, async () => {
+    const state = fixture();
+    state.tab.name = name;
+    state.mod.scan();
+    await state.finish();
+    assert.equal(state.tab.name, "tab naming fix");
+  });
+}
+
+test("specific names survive scans and mod reloads exactly", () => {
+  for (let i = 0; i < 2; i++) {
+    const state = fixture();
+    state.tab.name = "[acme8 api] Keep My Entire Custom Title";
+    state.mod.scan();
+    assert.equal(state.runs.length, 0);
+    assert.equal(state.jobs.length, 0);
+    assert.equal(state.tab.name, "[acme8 api] Keep My Entire Custom Title");
+  }
+});
+
+test("ignores native task titles until first-prompt result exists", async () => {
+  const state = fixture();
+  state.pane.title = "later task | orchestrator";
+  state.mod.scan();
+  await state.finish(null);
+  assert.equal(state.runs.length, 0);
+  state.mod.scan();
+  assert.equal(state.jobs.length, 2);
+});
+
+test("manual rename while collection runs wins", async () => {
+  const state = fixture();
+  state.mod.scan();
+  state.tab.name = "[orc] manual title";
+  await state.finish();
+  assert.equal(state.runs.length, 0);
+});
+
+for (const field of ["pid", "created_ms", "terminal", "app", "session"]) {
+  test(`rejects invalid record ${field}`, async () => {
+    const state = fixture();
+    state.mod.scan();
+    await state.finish({ ...state.record, [field]: null });
+    assert.equal(state.runs.length, 0);
+  });
+}
+
+test("rejects a reused address or replaced process", async () => {
+  for (const replace of [(state) => { state.terminal.created_ms = 200; }, (state) => { state.terminal.foreground.pid = 99; }]) {
+    const state = fixture();
+    state.mod.scan();
+    replace(state);
+    await state.finish();
+    assert.equal(state.runs.length, 0);
+  }
+});
+
+test("retries a failed rename", async () => {
+  const state = fixture();
+  state.fail = true;
+  state.mod.scan();
+  await state.finish();
+  state.fail = false;
+  state.mod.scan();
+  await state.finish();
+  assert.equal(state.runs.length, 1);
+});
+
+test("a worker tab gets the plain title: no prefix, whatever its folder", async () => {
+  for (const folder of ["acme-api-3", "acme-web", "notes"]) {
+    const state = fixture();
+    state.pane.cwd = `/work/${folder}`;
+    state.tab.name = folder;
+    state.mod.scan();
+    await state.finish();
+    assert.equal(state.tab.name, "tab naming fix");
+  }
+});
+
+test("a numbered folder name is a placeholder too; an old prefix is dropped on initial naming", async () => {
+  for (const name of ["acme-api", "[acme3] herdr"]) {
+    const state = fixture();
+    state.pane.cwd = "/work/acme-api-3";
+    state.tab.name = name;
+    state.mod.scan();
+    await state.finish();
+    assert.equal(state.tab.name, "tab naming fix");
+  }
+});
+
+test("remote tabs and app terminals are excluded", () => {
+  const remote = fixture();
+  remote.space.machine = "remote";
+  remote.mod.scan();
+  assert.equal(remote.jobs.length, 0);
+  const app = fixture(null);
+  app.mod.scan();
+  assert.equal(app.jobs.length, 0);
+});
+
+for (const [app, blocks] of [["claude-code", true], [null, false]]) {
+  test(`a first-prompt name ${blocks ? "duplicating a live agent tab title waits" : "matching an app tab title is set"} (unique agent tab titles)`, async () => {
+    const state = fixture();
+    state.space.tabs.push({ id: "other", name: "[api] tab naming fix", named: true, index: 2 });
+    state.extra = [{ tab: "other", terminal: "t2", app, cwd: "/work/acme-api-1" }];
+    state.mod.scan();
+    await state.finish();
+    assert.equal(state.tab.name, blocks ? "orchestrator" : "tab naming fix");
+    if (!blocks) return;
+    state.mod.scan();
+    assert.equal(state.jobs.length, 1);
+    state.extra = [];
+    state.mod.scan();
+    assert.equal(state.jobs.length, 2);
+  });
+}
+
+test("two generic tabs with one first-prompt title in a batch: only one is named (unique agent tab titles)", async () => {
+  const state = fixture();
+  const second = { id: "tab2", name: "herdr", named: true, index: 2 };
+  state.space.tabs.push(second);
+  state.lazy = true; // Herdr shows a rename only after its next data change
+  state.extra = [{ tab: "tab2", terminal: "t3", app: "codex", cwd: "/work/orchestrator", title: "orchestrator" }];
+  state.mod.scan();
+  state.resolve({ code: 0, stdout: JSON.stringify({ t1: state.record, t3: { ...state.record, terminal: "t3" } }) });
+  await new Promise(setImmediate);
+  assert.equal(state.runs.filter((r) => r.command === "tab.rename" && r.name === "tab naming fix").length, 1);
+});
+
+// SPACE PRIORITIES (references/sidebar.md): the kept order is the pinned spaces, then P1 ... P5, then the spaces with no
+// priority; inside each group the dragged order, then A-Z.
+test("keepSpaceOrder: pinned, then P1 ... P5, then no priority", () => {
+  const store = { "herdr-spaces.pinned": { pin: "pinned" }, "herdr-spaces.priority": { a: { name: "a", p: 3 }, b: { name: "b", p: 1 }, z: { name: "z", p: 3 } } };
+  let all = [["none", "[acme1] y"], ["a", "a"], ["pin", "pinned"], ["z", "z"], ["b", "b"]].map(([id, name], i) => ({ id, name, index: i + 1, tabs: [] }));
+  const context = {
+    View: class {}, console: { log() {} }, ...integration("/work/herdr", {}, "/work/orchestrator"), spaces: () => all, panes: () => [], agents: () => [],
+    shared: (k) => store[k] ?? null, setShared: (k, v) => { store[k] = v; }, exec: async () => ({ code: 1 }),
+    run: (command, args) => {
+      if (command !== "space.move") return;
+      const s = all.find((x) => x.id === args.id);
+      all = all.filter((x) => x !== s);
+      all.splice(args.index - 1, 0, s);
+      all.forEach((x, i) => { x.index = i + 1; });
+    },
+  };
+  const strip = (file) => fs.readFileSync(file, "utf8").replace(/^import .*;.*$/gm, "").replace(/^export (default )?/gm, "");
+  const source = [`${__dirname}/../terminal-icon.js`, `${__dirname}/../notices.js`, `${__dirname}/../responsive.js`, `${__dirname}/../tab-pins.js`, `${__dirname}/main.js`]
+    .map(strip).join("\n").replace("export function nameFor", "function nameFor");
+  vm.createContext(context);
+  vm.runInContext(`${source}; globalThis.Mod = TabNamer;`, context);
+  const mod = Object.create(context.Mod.prototype);
+  mod.keepSpaceOrder();
+  assert.deepEqual(all.map((s) => s.id), ["pin", "b", "a", "z", "none"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(store["herdr-spaces.priority"])), { a: { name: "a", p: 3 }, b: { name: "b", p: 1 }, z: { name: "z", p: 3 } });
+});
+
+// SPACE ACTIVITY ORDER (references/sidebar.md): inside each group below the pin divider the latest loading stop first,
+// then the spaces with no stop in the dragged order / A-Z; the pinned group keeps its dragged order.
+function orderFixture(store, list) {
+  let all = list.map(([id, name], i) => ({ id, name, index: i + 1, tabs: [] }));
+  const context = {
+    View: class {}, console: { log() {} }, ...integration("/work/herdr", {}, "/work/orchestrator"), spaces: () => all, panes: () => [], agents: () => context.agentList, focused: () => null,
+    shared: (k) => store[k] ?? null, setShared: (k, v) => { store[k] = v; }, exec: async () => ({ code: 1 }), agentList: [],
+    // import aliases of main.js (imports are stripped here)
+    SPACE_ACTIVITY: "herdr-spaces.activity", SPACE_PRIORITY: "herdr-spaces.priority", SPACE_ORDER: "herdr-spaces.order", SPACE_PINS: "herdr-spaces.pinned",
+    run: (command, args) => {
+      if (command !== "space.move") return;
+      const s = all.find((x) => x.id === args.id);
+      all = all.filter((x) => x !== s);
+      all.splice(args.index - 1, 0, s);
+      all.forEach((x, i) => { x.index = i + 1; });
+    },
+  };
+  const strip = (file) => fs.readFileSync(file, "utf8").replace(/^import .*;.*$/gm, "").replace(/^export (default )?/gm, "");
+  const source = [`${__dirname}/../terminal-icon.js`, `${__dirname}/../notices.js`, `${__dirname}/../responsive.js`, `${__dirname}/../tab-pins.js`, `${__dirname}/main.js`]
+    .map(strip).join("\n").replace("export function nameFor", "function nameFor");
+  vm.createContext(context);
+  vm.runInContext(`${source}; globalThis.Mod = TabNamer;`, context);
+  return { mod: Object.create(context.Mod.prototype), ids: () => all.map((s) => s.id), context };
+}
+
+test("keepSpaceOrder: latest stop first inside each group below the pin divider", () => {
+  const store = {
+    "herdr-spaces.pinned": { p1: "p1", p2: "p2" },
+    "herdr-spaces.priority": { a: { name: "a", p: 3 }, b: { name: "b", p: 3 }, c: { name: "c", p: 3 } },
+    "herdr-spaces.order": [{ id: "p1", name: "p1", seen: Date.now() }, { id: "p2", name: "p2", seen: Date.now() }, { id: "a", name: "a", seen: Date.now() }, { id: "b", name: "b", seen: Date.now() }, { id: "c", name: "c", seen: Date.now() }],
+    "herdr-spaces.activity": { p2: { name: "p2", at: 900 }, b: { name: "b", at: 100 }, c: { name: "c", at: 200 }, y: { name: "y", at: 50 } },
+  };
+  const f = orderFixture(store, [["x", "x"], ["y", "y"], ["a", "a"], ["b", "b"], ["c", "c"], ["p1", "p1"], ["p2", "p2"]]);
+  f.mod.keepSpaceOrder();
+  // pinned: dragged order (p2's stop ignored); P3: c (200), b (100), then a (no stop); no priority: y (stop), then x.
+  assert.deepEqual(f.ids(), ["p1", "p2", "c", "b", "a", "y", "x"]);
+});
+
+test("keepSpaceOrder: a space loading now comes before the latest stop; pinned ones ignore it", () => {
+  const store = {
+    "herdr-spaces.pinned": { p1: "p1", p2: "p2" },
+    "herdr-spaces.priority": { a: { name: "a", p: 3 }, b: { name: "b", p: 3 }, c: { name: "c", p: 3 } },
+    "herdr-spaces.activity": { b: { name: "b", at: 100, seen: Date.now() }, c: { name: "c", at: 200, seen: Date.now() } },
+  };
+  const f = orderFixture(store, [["p1", "p1"], ["p2", "p2"], ["c", "c"], ["b", "b"], ["a", "a"], ["x", "x"], ["y", "y"]]);
+  f.context.agentList = [
+    { address: "t1", space: "a", status: "working", since: 50, app: "claude-code" }, // older start than c's stop: still first
+    { address: "t2", space: "y", status: "working", since: 60, app: "codex" },
+    { address: "t3", space: "p2", status: "working", since: 70, app: "claude-code" },
+    { address: "t4", space: "x", status: "working", since: 80, app: "zsh" }, // not an agent app
+  ];
+  f.mod.keepSpaceOrder();
+  assert.deepEqual(f.ids(), ["p1", "p2", "a", "c", "b", "y", "x"]);
+});
+
+test("alerts: an agent leaving working records a stop for its space; other changes do not", () => {
+  const store = {};
+  const f = orderFixture(store, [["s1", "one"], ["s2", "two"]]);
+  const mod = f.mod;
+  Object.assign(mod, {
+    agentStatus: new Map([["t1", "working"], ["t2", "idle"]]), posted: new Set(), approvedNote: new Map(), plansOff: new Set(),
+    autoPlans: false, approveRetry: new Set(), agentNotify() {}, notices() {}, pruneNotices() {}, prunePlansOff() {}, approveWaiting() {},
+  });
+  f.context.agentList = [
+    { address: "t1", status: "done", app: "claude-code", space: "s1", space_name: "one", tab_name: "x" },
+    { address: "t2", status: "working", app: "codex", space: "s2", space_name: "two", tab_name: "y" },
+  ];
+  mod.alerts();
+  const map = JSON.parse(JSON.stringify(store["herdr-spaces.activity"]));
+  assert.deepEqual(Object.keys(map), ["s1"]);
+  assert.equal(map.s1.name, "one");
+  assert.ok(map.s1.at > 0);
+});
+
+test("alerts: a space with no entry takes its agents' last state change once; a known space keeps its entry", () => {
+  const store = { "herdr-spaces.activity": { s2: { name: "two", at: 500, seen: Date.now() } } };
+  const f = orderFixture(store, [["s1", "one"], ["s2", "two"], ["s3", "three"]]);
+  Object.assign(f.mod, {
+    agentStatus: new Map(), posted: new Set(), approvedNote: new Map(), plansOff: new Set(),
+    autoPlans: false, approveRetry: new Set(), agentNotify() {}, notices() {}, pruneNotices() {}, prunePlansOff() {}, approveWaiting() {},
+  });
+  f.context.agentList = [
+    { address: "a1", status: "done", since: 300, app: "claude-code", space: "s1" },
+    { address: "a2", status: "blocked", since: 400, app: "claude-code", space: "s1" },
+    { address: "a3", status: "idle", since: 900, app: "codex", space: "s2" },
+    { address: "a4", status: "working", since: 950, app: "codex", space: "s3" },
+  ];
+  f.mod.alerts();
+  const map = JSON.parse(JSON.stringify(store["herdr-spaces.activity"]));
+  assert.equal(map.s1.at, 400);
+  assert.equal(map.s2.at, 500);
+  assert.equal(map.s3, undefined);
+  f.context.agentList[0].since = 1000; // seen agents are not seeded again
+  delete store["herdr-spaces.activity"].s1;
+  f.mod.alerts();
+  assert.equal(store["herdr-spaces.activity"].s1, undefined);
+});
+
+// REVIEW DIALOG / QUESTIONS FEED / PANEL VIEWS (references/panels.md): Cmd+R and Cmd+E run herdr-tabs toggle-review /
+// toggle-questions, which open the item in its view (contained or the dialog) and close it again (check-tabs.cjs).
+test("review / questions: Cmd+R and Cmd+E go to herdr-tabs, which opens them in their view", () => {
+  const main = fs.readFileSync(`${__dirname}/main.js`, "utf8");
+  assert.match(main, /if \(c === "questions"\) run\("herdr-tabs\.toggle-questions"\);/);
+  assert.match(main, /if \(c === "review"\) run\("herdr-tabs\.toggle-review"\);/);
+  assert.doesNotMatch(main, /openReview|toggleQuestions/);
+});

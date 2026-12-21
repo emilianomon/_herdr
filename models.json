@@ -1,0 +1,22 @@
+{
+  "cheapModel": {"harness": "claude", "model": "claude-haiku-5-5", "effort": "low"},
+  "cheapFallbackModel": {"harness": "codex", "model": "gpt-6-luna", "effort": "low"},
+  "p1Model": {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"},
+  "p2Model": {"harness": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+  "claudeReviewModel": {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"},
+  "codexReviewModel": {"harness": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+  "claudeAutoCompactWindow": 300000,
+  "modelNames": {
+    "opusplan": "opus plan",
+    "fable": "fable",
+    "opus": "opus",
+    "sonnet": "sonnet",
+    "haiku": "haiku",
+    "astra": "astra",
+    "sol": "sol",
+    "terra": "terra",
+    "luna": "luna",
+    "reserve": "reserve",
+    "codex-auto-review": "auto review"
+  }
+}
