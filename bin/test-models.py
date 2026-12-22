@@ -203,6 +203,40 @@ class SyncAgentsTests(unittest.TestCase):
             self.assertEqual(codex.read_text(), 'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "high"\nname = "bug-finder"\n'
                              'developer_instructions = """\nmodel = "keep"\n"""\n')
 
+    def test_impartiality_check_takes_its_own_claude_slot(self):
+        data = {"claudeReviewModel": {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"},
+                "codexReviewModel": {"harness": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+                "claudeImpartialityModel": {"harness": "claude", "model": "claude-sonnet-5-6", "effort": "medium"}}
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, ".claude/agents").mkdir(parents=True)
+            Path(folder, ".codex/agents").mkdir(parents=True)
+            files = {name: Path(folder, name) for name in (".claude/agents/bug-finder.md", ".claude/agents/impartiality-check.md",
+                                                           ".codex/agents/bug-finder.toml", ".codex/agents/impartiality-check.toml")}
+            for name, path in files.items():
+                path.write_text("---\nname: x\n---\n\nbody\n" if name.endswith(".md") else 'name = "x"\n')
+            with patch.object(M, "FILE", str(Path(folder, "models.json"))), patch.object(M, "load", return_value=data):
+                self.assertEqual([ok for ok, _ in M.sync_agents(check=True)], [False, False, False])
+                rows = M.sync_agents()
+                self.assertEqual([label for _, label in rows], ["claude reviewer roles claude-opus-5-5 high",
+                                                                "claude impartiality-check claude-sonnet-5-6 medium",
+                                                                "codex reviewer roles gpt-6.2-sol high"])
+                self.assertEqual([ok for ok, _ in M.sync_agents(check=True)], [True, True, True])
+            self.assertIn("model: claude-opus-5-5\neffort: high\n", files[".claude/agents/bug-finder.md"].read_text())
+            self.assertIn("model: claude-sonnet-5-6\neffort: medium\n", files[".claude/agents/impartiality-check.md"].read_text())
+            for name in (".codex/agents/bug-finder.toml", ".codex/agents/impartiality-check.toml"):
+                self.assertTrue(files[name].read_text().startswith('model = "gpt-6.2-sol"\nmodel_reasoning_effort = "high"\n'))
+
+    def test_empty_role_folders_still_report_each_harness(self):
+        data = {"claudeReviewModel": {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"},
+                "codexReviewModel": {"harness": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+                "claudeImpartialityModel": {"harness": "claude", "model": "claude-sonnet-5-6", "effort": "high"}}
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, ".claude/agents").mkdir(parents=True)
+            Path(folder, ".codex/agents").mkdir(parents=True)
+            with patch.object(M, "load", return_value=data):
+                self.assertEqual(M.sync_agents(check=True, root=folder), [(True, "claude reviewer roles claude-opus-5-5 high"),
+                                                                          (True, "codex reviewer roles gpt-6.2-sol high")])
+
     def test_role_without_frontmatter_is_refused(self):
         with self.assertRaises(ValueError):
             M.claude_role_set("no frontmatter\n", "m", "high")

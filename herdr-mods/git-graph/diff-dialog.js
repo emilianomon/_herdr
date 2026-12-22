@@ -2,7 +2,7 @@ import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, VirtualListScrollHandle, InputState, Input } from "gpui-base";
 import { exec, readTextFile, props, closeOverlay, theme, settings } from "herdr";
 import { READ, diffArgs, diffAllArgs, diffContent, rawArgs } from "./git.js";
-import { diffRows, filesColumn, diffPane, FilesSplit, PAINT_ROWS, STACK_BELOW } from "./diff-view.js";
+import { diffRows, filesColumn, diffPane, DiffSelection, FilesSplit, PAINT_ROWS, STACK_BELOW } from "./diff-view.js";
 import { highlighter } from "./syntax.js";
 import { openInVSCode } from "./open-vscode.js";
 import { openInFork } from "./open-fork.js";
@@ -44,6 +44,8 @@ export class DiffDialog {
     this.list = VirtualListScrollHandle.new();
     this.handle = cx.focus_handle();
     if (!this.spec.passive) this.handle.focus();
+    // DIFF TEXT SELECTION: the diff's text selection; a press in it gives this view the keyboard (Cmd+C, Cmd+A).
+    this.textSel = new DiffSelection(() => this.handle.focus());
     // PANEL VIEWS: the contained Review lists its files on top of the diff (30/70, resizable); the dialog keeps the side split.
     this.split = this.spec.inPanel ? new FilesSplit("git-graph.review-panel-files", { vertical: true }) : new FilesSplit("git-graph.diff-files-width");
     // PUSH IN THE DIFF DIALOG: the Git panel's Push, offered for the commit the panel would push (spec.push).
@@ -162,6 +164,7 @@ export class DiffDialog {
     if (at >= 0) this.list.scroll_to_item(at);
     if (focus) this.handle.focus();
     if (this.raw && this.raw.path !== file.path) this.dropRaw();
+    this.textSel.clear();
     const cached = this.diffs.get(file.path);
     if (this.showingRaw()) this.openRaw(file, cx);
     else if (cached && !cached.failed) { this.diffs.delete(file.path); this.diffs.set(file.path, cached); if (cached.paint) this.load(cx); }
@@ -209,6 +212,7 @@ export class DiffDialog {
   close() {
     this.closed = true;
     this.list.release();
+    this.textSel.close();
     this.dropRaw();
     // REVIEW DIALOG: a re-read tab's old view goes while the Review stays: its timers and caches go with it.
     this.lockBeat?.cancel?.();
@@ -231,6 +235,7 @@ export class DiffDialog {
 
   toggleMode(cx) {
     const file = this.files[this.index];
+    this.textSel.clear();
     if (this.showingRaw()) {
       this.mode = "diff";
       this.handle.focus();
@@ -248,27 +253,66 @@ export class DiffDialog {
     this.raw = { path: file.path, file, code: null, error: null, focused: false };
     if (this.reading) return;
     this.reading = true;
-    const { root, on, commit } = this.spec;
     cx.spawn(async (cx) => {
       for (let raw = this.raw; raw && !raw.code && !raw.error; raw = this.raw) {
-        try {
-          const args = rawArgs(commit, raw.file);
-          let text;
-          if (!args) text = await readTextFile(`${root}/${raw.path}`, { on });
-          else {
-            const r = await exec("git", [...READ, ...args], { cwd: root, on });
-            text = r.code === 0 ? r.stdout : null;
-          }
-          if (this.raw !== raw) continue;
-          if (text === null) raw.error = "This file is not in this version";
-          else if (text.includes("\0")) raw.error = "Binary file";
-          else if (text.length > MAX_EDIT) raw.error = "Large file (over 400 KB) · open it in VS Code";
-          else this.attach(raw, text);
-        } catch (e) { if (this.raw === raw) raw.error = `Can't open this file: ${e?.message ?? e}`; }
+        const { text, error } = await this.readFile(raw.file);
+        if (this.raw !== raw) continue;
+        if (error) raw.error = error;
+        else if (text.length > MAX_EDIT) raw.error = "Large file (over 400 KB) · open it in VS Code";
+        else this.attach(raw, text);
         cx.notify();
       }
       this.reading = false;
     });
+  }
+
+  // The whole text of `file` at the shown version (Raw and COPY FILE): the working tree for an uncommitted file, else
+  // `git show` (a deleted file: its last version). { text } or { error }.
+  async readFile(file) {
+    const { root, on, commit } = this.spec;
+    try {
+      const args = rawArgs(commit, file);
+      let text;
+      if (!args) text = await readTextFile(`${root}/${file.path}`, { on });
+      else {
+        const r = await exec("git", [...READ, ...args], { cwd: root, on });
+        text = r.code === 0 ? r.stdout : null;
+      }
+      if (text === null) return { error: "This file is not in this version" };
+      if (text.includes("\0")) return { error: "Binary file" };
+      return { text };
+    } catch (e) { return { error: `Can't open this file: ${e?.message ?? e}` }; }
+  }
+
+  // COPY FILE (panels.md): the copy icon at the diff pane's top right copies the shown file's whole text, as Raw shows
+  // it, read again on each click (line endings kept); only the last click's read is copied; a check
+  // for 1.5 s, an error for 3 s (its tooltip).
+  copyFile(cx) {
+    const file = this.files[this.index];
+    if (!file || !this.canRaw(file)) return;
+    const ticket = this.copyTicket = {};
+    cx.spawn(async (cx) => {
+      const { text, error } = await this.readFile(file);
+      if (this.closed || this.copyTicket !== ticket) return;
+      if (!error) cx.write_to_clipboard(text);
+      const copied = this.copied = { path: file.path, error: error ?? null };
+      cx.timer?.after(error ? 3000 : 1500, (cx) => { if (this.copied === copied) { this.copied = null; cx.notify(); } });
+      cx.notify();
+    });
+  }
+
+  // COPY FILE: the shown pane (diff or Raw) with the copy icon over its top right, clear of the scrollbar; a press on
+  // the icon starts no diff text selection.
+  withCopy(t, pane) {
+    const file = this.files[this.index];
+    if (!this.canRaw(file)) return pane;
+    const state = this.copied?.path === file.path ? this.copied : null;
+    const [name, color, tip] = !state ? ["copy-file", t.muted, "Copy file"] : state.error ? ["copy-file", t.ansi1, `Can't copy: ${state.error}`] : ["copied", t.ansi2, "Copied"];
+    return div().flex_1().min_w(0).h_full().relative().flex().child(pane)
+      .child(h_flex().id("git-diff-copy").absolute().top(6).right(16).size(24).items_center().justify_center().rounded(5).bg(t.popover)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(tip).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.copyFile(cx); })
+        .child(svg(`mods/git-graph/icons/${name}.svg`).size(14).flex_none().text_color(color)));
   }
 
   attach(raw, text) {
@@ -311,9 +355,10 @@ export class DiffDialog {
     // REVIEW CHAT IN THE DIALOG: the foot part spans the dialog's width, its buttons stay on one row.
     const wrap = !this.spec.parts && (this.split.stacked() || (this.split.vertical && (this.split.total ?? 0) < STACK_BELOW)), error = this.pushState?.error ?? this.spec.fetch?.error?.() ?? null;
     return h_flex().when(!wrap, (e) => e.h(48)).when(wrap, (e) => e.py(8).flex_wrap()).flex_none().px(14).gap(8).items_center().justify_end().border_t(1).border_color(t.border)
-      .child(agentButton(t, "git-diff-raw", this.showingRaw() ? "Diff" : "Raw", false, this.act((cx) => this.toggleMode(cx))))
+      // RAW ON THE RIGHT: a Push or Fetch error at the footer's left, Raw with the other buttons at its right.
       .when(Boolean(error), (e) => e.child(div().id("git-diff-push-error").flex_1().min_w(0).truncate().text_size(11)
         .text_color(t.ansi1).tooltip(error).child(error)))
+      .child(agentButton(t, "git-diff-raw", this.showingRaw() ? "Diff" : "Raw", false, this.act((cx) => this.toggleMode(cx))))
       // REVIEW CHAT: the contained Review's Chat (spec.chat) expands it to the dialog, where the space's chat shows beside or below the diff.
       .when(Boolean(this.spec.chat), (e) => e.child(agentButton(t, "git-diff-chat", "Chat", false, () => this.spec.chat())
         .tooltip("Ask about the code or send instructions to the Orchestrator: the Review dialog with its chat")))
@@ -415,12 +460,28 @@ export class DiffDialog {
     else if (e.key === "escape") { if (!this.held()) this.closeOwn(); }
     else if (e.key === "f" && e.modifiers?.platform) this.findFile();
     else if (this.showingRaw() && this.raw?.focused) return;
+    else if (e.key === "c" && e.modifiers?.platform && this.diffShown()) { if (!this.copySelection(cx)) return; }
+    else if (e.key === "a" && e.modifiers?.platform && this.diffShown()) { if (!this.textSel.selectAll(cx)) return; }
     else if (e.key === "/" && !this.searchFocused) this.findFile();
     else if (e.key === "up") this.step(-1, cx);
     else if (e.key === "down") this.step(1, cx);
     else return;
     cx.stop_propagation();
     cx.notify();
+  }
+
+  // DIFF TEXT SELECTION: Cmd+C and Cmd+A act on the diff only while it shows (not in the search, Raw or a stacked
+  // view's open file list).
+  diffShown() {
+    return !this.searchFocused && !this.showingRaw() && !(this.split.stacked() && this.split.listOpen);
+  }
+
+  // DIFF TEXT SELECTION: Cmd+C copies the selected diff text; false when nothing is selected (the key goes on).
+  copySelection(cx) {
+    const text = this.textSel.text();
+    if (!text) return false;
+    cx.write_to_clipboard(text);
+    return true;
   }
 
   // The search lives in the file list: a stacked view opens the list first.
@@ -461,7 +522,7 @@ export class DiffDialog {
       .when(!this.spec.parts, (e) => e.child(this.headerRow(t))) // REVIEW CHAT IN THE DIALOG: the head part draws it
       // RESPONSIVE MODES: a dialog under STACK_BELOW px stacks the file list (a Files ▾ bar) above the diff.
       .when(stacked, (e) => e.child(this.split.stack("git-diff-files-bar", t, this.query.trim() ? this.searchNote() : this.files.length,
-        file?.path.split("/").pop(), () => this.filesPane(t, this.split.total), () => (raw ? this.rawPane(t) : diffPane(`git-diff-${this.spec.key ?? ""}${this.index}`, diff, t, mono, this.split)))))
+        file?.path.split("/").pop(), () => this.filesPane(t, this.split.total), () => this.withCopy(t, raw ? this.rawPane(t) : diffPane(`git-diff-${this.spec.key ?? ""}${this.index}`, diff, t, mono, this.split, this.textSel)))))
       .when(this.split.vertical, (e) => e.child(this.split.trackBody(v_flex().id("git-diff-vbody").flex_1().min_h(0).min_w(0), () => {
         const at = this.shown.indexOf(this.index);
         if (at >= 0) this.list.scroll_to_item(at);
@@ -469,12 +530,11 @@ export class DiffDialog {
         .child(div().w_full().flex_none().h(this.split.listHeight() ?? 0).min_h(0).overflow_hidden().flex().child(this.filesPane(t, this.split.total ?? 0)))
         .child(this.split.hdivider("git-diff-vresize", t))
         .child(div().flex_1().min_h(0).min_w(0).flex()
-          .child(raw ? this.rawPane(t) : diffPane(`git-diff-${this.spec.key ?? ""}${this.index}`, diff, t, mono, this.split)))))
+          .child(this.withCopy(t, raw ? this.rawPane(t) : diffPane(`git-diff-${this.spec.key ?? ""}${this.index}`, diff, t, mono, this.split, this.textSel))))))
       .when(!stacked && !this.split.vertical, (e) => e.child(h_flex().flex_1().min_h(0)
         .child(this.filesPane(t, this.split.clamp(this.split.width)))
         .child(this.split.divider("git-diff-resize", t))
-        .when(raw, (e) => e.child(this.rawPane(t)))
-        .when(!raw, (e) => e.child(diffPane(`git-diff-${this.spec.key ?? ""}${this.index}`, diff, t, mono, this.split)))))
+        .child(this.withCopy(t, raw ? this.rawPane(t) : diffPane(`git-diff-${this.spec.key ?? ""}${this.index}`, diff, t, mono, this.split, this.textSel)))))
       .when(Boolean(file && !on && !this.spec.parts), (e) => e.child(this.footer(t)));
   }
 
@@ -496,6 +556,6 @@ export class DiffDialog {
       .when(Boolean(file && !on), (e) => e.child(div().id("graph-diff-fork").flex_none().p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip("Open in Fork").on_click(() => openInFork(root))
         .child(image("mods/git-graph/icons/fork.svg").w(16).h(16))))
-      .when(!stacked && !(this.split.vertical && (this.split.total ?? 0) < STACK_BELOW), (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child((raw ? "⌘C · ⌘F" : "⌘F · ↑↓") + (this.spec.inPanel ? "" : " · Esc"))));
+      .when(!stacked && !(this.split.vertical && (this.split.total ?? 0) < STACK_BELOW), (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child((raw ? "⌘C · ⌘F" : "⌘C · ⌘F · ↑↓") + (this.spec.inPanel ? "" : " · Esc"))));
   }
 }

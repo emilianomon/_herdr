@@ -1,5 +1,5 @@
 import { div } from "gpui-kit";
-import { h_flex, v_flex, Scrollbar, v_virtual_list } from "gpui-base";
+import { h_flex, v_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { settings, shared, setShared } from "herdr";
 import { rowSpans, syntaxColors } from "./syntax.js";
 
@@ -13,13 +13,15 @@ export function diffRows(text) {
   if (first < 0) return null;
   let old = 0, next = 0;
   const rows = all.slice(first, first + MAX_ROWS).map((raw) => {
-    const line = (raw.length > MAX_TEXT ? raw.slice(0, MAX_TEXT) + "…" : raw).replace(/\t/g, "    ");
+    const cut = raw.length > MAX_TEXT ? raw.slice(0, MAX_TEXT) + "…" : raw, line = cut.replace(/\t/g, "    ");
     const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
     if (m) { old = +m[1]; next = +m[2]; return { kind: "@", text: line }; }
     const kind = line[0];
-    if (kind === "-") return { kind, number: old++, text: line.slice(1) || " " };
-    if (kind === "+") return { kind, number: next++, text: line.slice(1) || " " };
-    if (kind === " ") { old++; return { kind, number: next++, text: line.slice(1) || " " }; }
+    // DIFF TEXT SELECTION: a row shown with its tabs as spaces keeps them (`tabs`) for the copy.
+    const code = (number) => (cut.includes("\t") ? { kind, number, text: line.slice(1) || " ", tabs: cut.slice(1) } : { kind, number, text: line.slice(1) || " " });
+    if (kind === "-") return code(old++);
+    if (kind === "+") return code(next++);
+    if (kind === " ") { old++; return code(next++); }
     return { kind: "", text: line };
   });
   const more = all.length - first - MAX_ROWS;
@@ -30,8 +32,9 @@ export function diffRows(text) {
 // WORD WRAP: a diff row longer
 // than the pane shows as several visual rows. `cols` = the columns that fit; a row breaks after its last space past
 // half the line, else at the limit; an East Asian wide character (and any outside the BMP) takes two columns. Each
-// visual row is { row, start, end, first }: the source row and the text range it shows, so syntax colors painted later
-// still apply. `widths` (rowWidths, optional): each row's columns, so a row that fits costs nothing per width.
+// visual row is { row, index, start, end, first }: the source row, its index in the diff's rows and the text range it
+// shows, so syntax colors painted later still apply. `widths` (rowWidths, optional): each row's columns, so a row that
+// fits costs nothing per width.
 const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/g;
 const wide = (cp) => cp > 0xffff || (cp >= 0x1100 && (cp <= 0x115f || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3)
   || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe4f) || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6)));
@@ -45,7 +48,7 @@ export function wrapRows(rows, cols, widths = null) {
   const out = [];
   rows.forEach((row, k) => {
     const text = row.text, width = widths ? widths[k] : text.length * 2;
-    if (!Number.isFinite(cols) || width <= cols) { out.push({ row, start: 0, end: text.length, first: true }); return; }
+    if (!Number.isFinite(cols) || width <= cols) { out.push({ row, index: k, start: 0, end: text.length, first: true }); return; }
     const narrow = widths && width === text.length; // one column per code unit: index math only
     for (let start = 0; start < text.length;) {
       let i = start, space = -1;
@@ -64,7 +67,7 @@ export function wrapRows(rows, cols, widths = null) {
         }
       }
       const end = i < text.length && space > start + (i - start) / 2 ? space : i;
-      out.push({ row, start, end, first: start === 0 });
+      out.push({ row, index: k, start, end, first: start === 0 });
       start = end;
     }
   });
@@ -106,22 +109,42 @@ export function filesColumn(id, files, selected, width, scroll, t, pick) {
     .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0());
 }
 
-function diffRow(v, t, colors) {
+function diffRow(v, t, colors, sel) {
   const { row, start, end, first } = v, { kind, number } = row, text = start === 0 && end === row.text.length ? row.text : row.text.slice(start, end);
-  if (kind === "@") return div().w_full().px(12).h(DIFF_ROW).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
-  const spans = sliceSpans(rowSpans(row), start, end), color = kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : null;
+  const cut = sel?.rowRange(v.index), a = cut ? Math.max(start, Math.min(end, cut.s)) : 0, b = cut ? Math.max(a, Math.min(end, cut.e)) : 0;
+  const marked = Boolean(cut) && (b > a || (cut.nl && end === row.text.length));
+  if (kind === "@") {
+    const head = div().w_full().px(12).h(DIFF_ROW).flex_none().bg(t.raised).text_color(t.dim);
+    return marked ? head.flex().items_center().overflow_hidden().children(markedText(row, null, start, end, a, b, cut.nl, t, colors)) : head.truncate().child(text);
+  }
+  const spans = marked ? null : sliceSpans(rowSpans(row), start, end), color = kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : null;
   return h_flex().w_full().h(DIFF_ROW).flex_none().gap(10).border_l(3).border_color(color ?? "#00000000").when(Boolean(color), (e) => e.bg(color + "33"))
     .child(div().w(31).flex_none().text_right().text_color(color ?? t.dim).child(!first || number === undefined ? "" : String(number)))
-    .child(spans
-      ? h_flex().flex_1().min_w(0).overflow_hidden().children(spans.map((s) => div().flex_none().whitespace_nowrap().when(Boolean(s.kind), (e) => e.text_color(colors[s.kind])).child(s.text)))
-      : div().flex_1().min_w(0).truncate().child(text));
+    .child(marked
+      ? h_flex().flex_1().min_w(0).overflow_hidden().children(markedText(row, rowSpans(row), start, end, a, b, cut.nl, t, colors))
+      : spans
+        ? h_flex().flex_1().min_w(0).overflow_hidden().children(spans.map((s) => spanText(s, colors)))
+        : div().flex_1().min_w(0).truncate().child(text));
+}
+
+const spanText = (s, colors) => div().flex_none().whitespace_nowrap().when(Boolean(s.kind), (e) => e.text_color(colors[s.kind])).child(s.text);
+
+// DIFF TEXT SELECTION: a visual row's [start, end) drawn as before / selected / after, plus one selected cell where
+// the row's line break is selected.
+function markedText(row, spans, start, end, a, b, nl, t, colors) {
+  const piece = (from, to) => (to <= from ? [] : spans ? sliceSpans(spans, from, to).map((s) => spanText(s, colors))
+    : [div().flex_none().whitespace_nowrap().child(row.text.slice(from, to))]);
+  return [...piece(start, a), ...(b > a ? [h_flex().flex_none().bg(t.selection).children(piece(a, b))] : []), ...piece(b, end),
+    ...(nl && end === row.text.length ? [div().flex_none().w(charWidth ?? CHAR).h(14).bg(t.selection)] : [])];
 }
 
 // WORD WRAP: the pane's width (kept on the caller's `view`: one per diff view, so two views never share it) and the
 // mono character width (a hidden probe of PROBE characters, the same font everywhere) are measured, in logical px; until
-// then a row takes CHAR px per character. GUTTER = the row's border, number column, gap and scrollbar. A width that
-// changes the columns applies once it held SETTLE_MS (a divider drag or a resize re-wraps once, at its end).
-const CHAR = 6.6, GUTTER = 3 + 31 + 10 + 12, MIN_COLS = 20, SETTLE_MS = 120, PROBE = "0".repeat(20);
+// then a row takes CHAR px per character. GUTTER = the row's border, number column and gap (ORIGIN, where a code row's
+// text starts) and the scrollbar. A width that changes the columns applies once it held SETTLE_MS (a divider drag or a
+// resize re-wraps once, at its end).
+const ORIGIN = 3 + 31 + 10, SCROLLBAR = 12;
+const CHAR = 6.6, GUTTER = ORIGIN + SCROLLBAR, MIN_COLS = 20, SETTLE_MS = 120, PROBE = "0".repeat(20);
 let charWidth = null;
 const zoom = () => Number(settings()?.zoom) || 1;
 const colsFor = (width) => (width ? Math.max(MIN_COLS, Math.floor((width - GUTTER) / (charWidth ?? CHAR))) : Infinity);
@@ -151,16 +174,219 @@ function wrapped(diff, cols) {
   return w.rows;
 }
 
-// `view`: the caller's object that keeps this view's pane width (its FilesSplit).
-export function diffPane(id, diff, t, mono, view) {
+// DIFF TEXT SELECTION (panels.md): a press and drag in the diff selects text (double-click a word, triple-click a line,
+// Shift extends), a drag past the top or bottom scrolls a row every SCROLL_EVERY ms; `text()` is the copy: code only
+// (no line numbers or +/- markers), source rows joined by newlines. Positions are { row, off }: a source row and a
+// UTF-16 offset in its text. `focus` gives the owner's view the keyboard on a press (Cmd+C, Cmd+A).
+const HUNK_PAD = 12, SCROLL_EVERY = 40, WORD = /[\p{L}\p{N}_$]/u;
+const blank = (row) => (row.kind === "+" || row.kind === "-" || row.kind === " ") && row.text === " ";
+
+// A shown offset of a row whose tabs show as four spaces, in its text with the tabs: a tab the selection's start or end
+// cuts counts whole.
+function tabOffset(tabs, at, atStart) {
+  let i = 0;
+  for (let shown = 0; i < tabs.length; i++) {
+    const w = tabs[i] === "\t" ? 4 : 1;
+    if (atStart ? shown + w > at : shown >= at) break;
+    shown += w;
+  }
+  return i;
+}
+
+// The offset in a visual row at `cols` columns from its text's left edge (a character is taken past its middle).
+function offsetAt(v, cols) {
+  const text = v.row.text;
+  let i = v.start, used = 0;
+  while (i < v.end) {
+    const cp = text.codePointAt(i), w = wide(cp) ? 2 : 1;
+    if (used + w / 2 > cols) break;
+    used += w;
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return i;
+}
+
+export class DiffSelection {
+  constructor(focus = null) {
+    this.focus = focus;
+    this.scroll = VirtualListScrollHandle.new();
+    this.source = null;
+    this.rows = null;
+    this.anchor = null;
+    this.head = null;
+    this.dragging = false;
+    this.edge = 0;
+    this.beat = null;
+    this.listId = null;
+  }
+
+  // Called by diffPane on each render: its list id, the diff's source rows and its visual rows. New source rows drop the
+  // selection; another list (another file) starts at its top once drawn, as the scroll handle is shared by the lists.
+  bind(id, diff, rows) {
+    if (diff && id !== this.listId) { this.listId = id; this.scroll.scroll_to_item(0, "top"); }
+    const source = diff?.rows ?? null;
+    if (source !== this.source) { this.source = source; this.clear(); }
+    this.rows = rows;
+  }
+
+  clear() {
+    this.anchor = this.head = null;
+    this.dragging = false;
+    this.stopScroll();
+  }
+
+  close() {
+    this.clear();
+    this.scroll.release();
+  }
+
+  // The ordered selection, or null when nothing (or an empty range) is selected.
+  range() {
+    const { anchor: p, head: q } = this;
+    if (!p || !q || (p.row === q.row && p.off === q.off)) return null;
+    return p.row < q.row || (p.row === q.row && p.off < q.off) ? [p, q] : [q, p];
+  }
+
+  // A source row's selected [s, e) and whether its line break is selected; null when it holds none.
+  rowRange(index) {
+    const r = this.range();
+    if (!r || index < r[0].row || index > r[1].row) return null;
+    return { s: index === r[0].row ? r[0].off : 0, e: index === r[1].row ? r[1].off : Infinity, nl: index < r[1].row };
+  }
+
+  text() {
+    const r = this.range();
+    if (!r || !this.source) return "";
+    const lines = [];
+    for (let i = r[0].row; i <= r[1].row; i++) {
+      const row = this.source[i];
+      if (!row) break;
+      const s = i === r[0].row ? r[0].off : 0, e = i === r[1].row ? r[1].off : row.text.length;
+      lines.push(blank(row) ? "" : row.tabs ? row.tabs.slice(tabOffset(row.tabs, s, true), tabOffset(row.tabs, e, false)) : row.text.slice(s, e));
+    }
+    return lines.join("\n");
+  }
+
+  selectAll(cx) {
+    const rows = this.source;
+    if (!rows?.length) return false;
+    this.anchor = { row: 0, off: 0 };
+    this.head = { row: rows.length - 1, off: rows[rows.length - 1].text.length };
+    cx.notify();
+    return true;
+  }
+
+  // The position under a pointer at `local` (window px against the pane), past the ends clamped to the diff's ends.
+  hit(local) {
+    const rows = this.rows;
+    if (!rows?.length) return null;
+    const z = zoom(), y = local.y / z + (this.scroll.offset?.().y ?? 0), at = Math.floor(y / DIFF_ROW);
+    if (at < 0) return { row: rows[0].index, off: 0 };
+    if (at >= rows.length) { const last = rows[rows.length - 1]; return { row: last.index, off: last.end }; }
+    const v = rows[at], x = local.x / z - (v.row.kind === "@" ? HUNK_PAD : ORIGIN);
+    return { row: v.index, off: offsetAt(v, x / (charWidth ?? CHAR)) };
+  }
+
+  word(at) {
+    const text = this.source[at.row].text;
+    let s = at.off, e = at.off;
+    if (!WORD.test(text[s] ?? "") && WORD.test(text[s - 1] ?? "")) s = e = s - 1;
+    if (!WORD.test(text[s] ?? "")) return { row: at.row, s, e: Math.min(text.length, s + 1) };
+    while (s > 0 && WORD.test(text[s - 1])) s--;
+    while (e < text.length && WORD.test(text[e])) e++;
+    return { row: at.row, s, e };
+  }
+
+  press(e, cx) {
+    const local = e.local_position;
+    if (!local || !this.rows?.length || !this.source) return;
+    if (e.bounds && local.x > e.bounds.width - SCROLLBAR * zoom()) return;
+    this.focus?.();
+    const at = this.hit(local), clicks = e.click_count ?? 1;
+    if (!at) return;
+    this.stopScroll();
+    if (clicks >= 3) { this.anchor = { row: at.row, off: 0 }; this.head = { row: at.row, off: this.source[at.row].text.length }; }
+    else if (clicks === 2) { const w = this.word(at); this.anchor = { row: w.row, off: w.s }; this.head = { row: w.row, off: w.e }; }
+    else if (e.modifiers?.shift && this.anchor) this.head = at;
+    else this.anchor = this.head = at;
+    this.dragging = clicks === 1;
+    cx.notify();
+  }
+
+  // Past the top or bottom the pointer counts at that edge: the auto-scroll steps take the selection further.
+  drag(e, cx) {
+    if (!this.dragging) return;
+    if (e.pressed_button !== "left") { this.release(cx); return; }
+    const local = e.local_position, z = zoom(), y = local.y / z, h = (e.bounds?.height ?? 0) / z;
+    this.edge = y < 0 ? -1 : h > 0 && y > h ? 1 : 0;
+    if (!this.edge) { this.extend(this.hit(local), cx); this.stopScroll(); return; }
+    const next = this.past();
+    if (next.end) { this.extend(next.end, cx); this.stopScroll(); return; }
+    this.extend(this.hit({ x: local.x, y: this.edge < 0 ? 0 : h * z - 1 }), cx);
+    if (!this.beat && cx.timer?.every) this.beat = cx.timer.every(SCROLL_EVERY, (cx) => this.step(cx));
+  }
+
+  // Past the shown edge: the visual row the next step brings into view ({ at }), or, with none left, the diff's start or
+  // end ({ end }).
+  past() {
+    const rows = this.rows, top = this.scroll.offset().y, height = this.scroll.viewport_size().height;
+    const at = this.edge < 0 ? Math.ceil(top / DIFF_ROW) - 1 : Math.floor((top + height) / DIFF_ROW);
+    if (at >= 0 && at < rows.length) return { at };
+    const last = rows[rows.length - 1];
+    return { end: at < 0 ? { row: rows[0].index, off: 0 } : { row: last.index, off: last.end } };
+  }
+
+  extend(at, cx) {
+    if (!at || (this.head && at.row === this.head.row && at.off === this.head.off)) return;
+    this.head = at;
+    cx.notify();
+  }
+
+  // One auto-scroll step: the row past the shown edge comes into view and the selection reaches it; at the diff's first
+  // or last row the selection reaches the diff's start or end and the steps stop.
+  step(cx) {
+    const rows = this.rows;
+    if (!this.dragging || !this.edge || !rows?.length) { this.stopScroll(); return; }
+    const { at, end } = this.past();
+    if (end) { this.extend(end, cx); this.stopScroll(); return; }
+    this.scroll.scroll_to_item(at);
+    const v = rows[at];
+    this.extend({ row: v.index, off: this.edge < 0 ? v.start : v.end }, cx);
+  }
+
+  // The drag's window listeners go with the next frame (diffPane draws them only while dragging).
+  release(cx) {
+    if (!this.dragging) return;
+    this.dragging = false;
+    this.stopScroll();
+    cx?.notify();
+  }
+
+  stopScroll() {
+    this.beat?.cancel?.();
+    this.beat = null;
+    this.edge = 0;
+  }
+}
+
+// `view`: the caller's object that keeps this view's pane width (its FilesSplit). `sel` (a DiffSelection, optional):
+// the pane's text can be selected (DIFF TEXT SELECTION).
+export function diffPane(id, diff, t, mono, view, sel = null) {
   const colors = syntaxColors(t), rows = diff ? wrapped(diff, colsFor(view.paneWidth)) : null;
+  sel?.bind(id, diff, rows);
+  const list = () => {
+    const l = v_virtual_list(id, rows.length, DIFF_ROW, (i) => String(i),
+      (range) => rows.slice(range.start, range.end).map((r) => diffRow(r, t, colors, sel)));
+    return (sel ? l.track_scroll(sel.scroll) : l).size_full();
+  };
   return div().id(`${id}-pane`).flex_1().min_w(0).h_full().relative().font_family(mono).text_size(11)
     .on_size_change((size, cx) => measurePane(view, size.width, cx))
+    .when(Boolean(sel && diff), (e) => e.cursor_text().on_mouse_down("left", (ev, cx) => sel.press(ev, cx)))
+    .when(Boolean(sel?.dragging && diff), (e) => e.on_window_mouse_move((ev, cx) => sel.drag(ev, cx)).on_window_mouse_up("left", (_e, cx) => sel.release(cx)))
     .child(div().id(`${id}-probe`).absolute().top(0).left(0).flex_none().whitespace_nowrap().text_color("#00000000").child(PROBE)
       .on_size_change((size, cx) => measureChar(size.width, cx)))
     .when(!diff, (e) => e.child(div().p(12).text_color(t.dim).child("Loading diff…")))
-    .when(Boolean(diff), (e) => e.child(v_virtual_list(id, rows.length, DIFF_ROW, (i) => String(i),
-        (range) => rows.slice(range.start, range.end).map((r) => diffRow(r, t, colors))).size_full())
+    .when(Boolean(diff), (e) => e.child(list())
       .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0()));
 }
 

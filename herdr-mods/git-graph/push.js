@@ -1,5 +1,5 @@
 import { shared } from "herdr";
-import { acquireOperation } from "./git-operation.js";
+import { acquireOperation, GH_URL_USER } from "./git-operation.js";
 import { READ } from "./git.js";
 import { INTEGRATION_BRANCHES } from "./settings.js"; // the Settings Orchestrator folder's workflow values
 
@@ -32,7 +32,7 @@ export async function runPush(ctx, { exec, generate, timer, progress = () => {},
   const branch = ctx.branch ?? ctx.current;
   if (!ctx.root || !branch) throw new Error("Select a repository with a named branch before pushing");
   const lock = acquireOperation(ctx, timer), git = (args) => exec("git", args, { cwd: ctx.root, on: ctx.on, timeout: LONG });
-  const network = (args) => exec("sh", ["-c", 'GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=0 exec git "$@"', "sh", ...args], { cwd: ctx.root, on: ctx.on, timeout: LONG });
+  const network = (args) => exec("sh", ["-c", 'GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=0 exec git "$@"', "sh", ...GH_URL_USER, ...args], { cwd: ctx.root, on: ctx.on, timeout: LONG });
   let expectedHead = ctx.head, origin = ctx.origin;
   const step = (label) => { lock.renew(); progress(label); };
   const identity = async () => {

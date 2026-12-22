@@ -35,6 +35,7 @@ Apply REVIEW APPLICABILITY, REVIEW TRIGGERS and REVIEW REUSE AND EVIDENCE in AGE
 | style-guide | Changed conventions need judgment beyond automated checks. |
 | unused-code | Symbols, imports, exports, routes, fields or consumers were added, removed, renamed or disconnected. |
 | performance | Credible runtime risk in rendering, layout, polling, queries, allocations or I/O, including scripts and configuration that feed these paths. |
+| impartiality-check | Every implementation with a non-empty task diff, whatever its size or kind (AGENTS.md, IMPARTIALITY CHECK): values and assumptions of one machine, user or organization. Never inapplicable while the diff is not empty. |
 
 Ordinary prose and local visual changes use author checks. Product claims, deployment, migration and security guidance use one relevant subject reviewer. Rules, skills, workflows, templates and executable examples are reviewed for the behavior they control. Unclear applicability uses one focused reviewer. Small behavior changes still receive correctness review.
 

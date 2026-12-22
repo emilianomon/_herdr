@@ -47,7 +47,7 @@ function fixture(t) {
   m.write = (name, value) => fs.writeFileSync(path.join(root, name), value);
   m.context = () => ({ root, on: null, current: "feature/test", head: fs.existsSync(path.join(root, ".git/refs/heads/feature/test")) ? m.git("rev-parse", "HEAD") : null });
   const shared = { shared: (key) => m.shared[key], setShared: (key, value) => { m.shared[key] = value; } };
-  m.lock = load("../git-operation.js", "acquireOperation,operationBusy,operationId", shared);
+  m.lock = load("../git-operation.js", "acquireOperation,operationBusy,operationId,GH_URL_USER", shared);
   m.beats = [];
   m.timer = { every: (ms, beat) => { const task = { ms, beat, cancelled: false, cancel() { this.cancelled = true; } }; m.beats.push(task); return task; } };
   m.gitHelpers = load("git.js", "READ,parseStatus");
@@ -108,6 +108,9 @@ test("a failed push retries without creating a duplicate commit", async (t) => {
   m.override = null; await m.push();
   assert.equal(m.context().head, head);
   assert.equal(m.generated, 1);
+  // GIT ACCOUNT OF THE URL: every network call carries the URL user's gh account helper.
+  const network = m.calls.filter((c) => c.program === "sh" && ["push", "ls-remote", "fetch"].some((op) => c.args.includes(op)));
+  assert.ok(network.length && network.every((c) => c.args.slice(3, 5).join("\0") === m.lock.GH_URL_USER.join("\0")));
 });
 
 test("generation and commit failures preserve staged work and reuse only matching messages", async (t) => {
@@ -478,7 +481,7 @@ function diffDialog(env = {}, spec = {}) {
     InputState: { new: () => searchState() }, exec: async () => ({ code: 0, stdout: "@@ -1 +1 @@" }), syntaxColors: () => ({}), rowSpans: () => null, highlighter: () => null,
     SpinPool: function SpinPool() {}, beginSpinners() {}, spinner: () => element(), operationBusy: () => false, notify() {}, generateMessage: async () => "m",
     runPush: async () => { throw new Error("runPush not stubbed"); }, pipelineFor: async () => ({}), ...env };
-  const view = load("../diff-view.js", "FilesSplit, filesColumn, diffPane, diffRows, PAINT_ROWS, STACK_BELOW", base);
+  const view = load("../diff-view.js", "FilesSplit, filesColumn, diffPane, DiffSelection, diffRows, PAINT_ROWS, STACK_BELOW", base);
   const runner = env.runner ?? runnerModule(base);
   const { DiffDialog } = load("diff-dialog.js", "DiffDialog", { ...base, ...view, ...runner, ...env,
     props: () => ({ root: "/repo", on: null, head: "a", commit: { hash: "*", parents: [], uncommitted: true }, title: "Uncommitted changes",
@@ -821,6 +824,9 @@ test("the diff dialog header has Fork right of VS Code, opening the repo root, o
   failed = "could not resolve host";
   const note = descendants(review.render()).find((n) => n.styles.id?.[0] === "git-diff-push-error");
   assert.ok(note.children.includes("could not resolve host"));
+  // RAW ON THE RIGHT: the error at the footer's left, then Raw, Fetch and Push.
+  const fids = nodeIds(review).filter((id) => /^git-diff-(push-error|raw|fetch|push)$/.test(id));
+  assert.deepEqual(fids, ["git-diff-push-error", "git-diff-raw", "git-diff-fetch", "git-diff-push"]);
 });
 
 function fakeCode(text) {
@@ -1129,11 +1135,14 @@ test("REVIEW DIALOG: a review base replaces HEAD in the diff, search and raw rea
     { path: 'say "hi".txt', status: "A", add: 0, del: 0, binary: true }, { path: "tab\tx", status: "D", add: 0, del: 0 }]);
 });
 
+// GIT ACCOUNT OF THE URL: the real helper args of git-operation.js.
+const urlUser = () => load("../git-operation.js", "GH_URL_USER", { shared: () => null, setShared() {} }).GH_URL_USER;
+
 function reviewModule(env = {}) {
   const g = load("git.js", "READ, STATUS, parseStatus, joinFilesZ, reviewFilesArgs", { exports: {} });
   const push = load("push.js", "pendingOrigin, LONG", { ...integration("/w/herdr", {}, "/w/orchestrator"), READ: g.READ, shared: () => null, acquireOperation() {} });
   return load("review.js", "reviewFolders, loadProject, pushSpec, reviewProjects, ReviewDialog, reviewMain, reviewOpen, REVIEW, REVIEW_STEP, REVIEW_PUSH, REVIEW_BEAT_MS, REVIEW_FRESH_MS, FETCH", { ...g, ...push, ...integration("/w/herdr", {}, "/w/orchestrator"),
-    acquireOperation: () => ({ release() {} }), operationBusy: () => false, image: element,
+    acquireOperation: () => ({ release() {} }), operationBusy: () => false, GH_URL_USER: urlUser(), image: element,
     div: element, svg: element, v_flex: element, h_flex: element, theme: () => ({}), closeOverlay() {}, props: () => ({}), spaces: () => [], panes: () => [],
     exec: async () => ({ code: 1, stdout: "", stderr: "" }), readTextFile: async () => "{}", DiffDialog: class {},
     runPush: async () => ({ root: "/b", branch: "feature/x" }), pipelineFor: async () => null, generateMessage: async () => "m",
@@ -1804,4 +1813,249 @@ test("REVIEW CHAT: the dialog in parts: context.json, outside its box, head and 
   panel.at = 0;
   panel.expandWithChat();
   assert.deepEqual(runs, ["herdr-tabs.expand-review"]);
+});
+
+// DIFF TEXT SELECTION: a DiffSelection over these rows, wrapped at `cols`, its scroll handle at the top.
+function selection(text, cols = Infinity) {
+  const scrolls = [];
+  const view = load("../diff-view.js", "DiffSelection, diffRows, wrapRows, rowWidths", { settings: () => ({ zoom: 1 }), rowSpans: () => null, syntaxColors: () => ({}),
+    VirtualListScrollHandle: { new: () => ({ offset: () => ({ x: 0, y: 0 }), viewport_size: () => ({ width: 400, height: 100 }), scroll_to_item: (i) => scrolls.push(i), release() { this.released = true; } }) } });
+  const rows = view.diffRows(text), focused = [];
+  const sel = new view.DiffSelection(() => focused.push(1));
+  sel.bind("list", { rows }, view.wrapRows(rows, cols, view.rowWidths(rows)));
+  const cx = { notify() {} };
+  // A press at visual row `at`, column `col` (6.6 px per character before the probe measures, gutter 44 px).
+  const press = (at, col, extra = {}) => sel.press({ local_position: { x: 44 + col * 6.6 + 1, y: at * 20 + 5 }, bounds: { width: 600, height: 400 }, click_count: 1, ...extra }, cx);
+  const move = (at, col, extra = {}) => sel.drag({ local_position: { x: 44 + col * 6.6 + 1, y: at * 20 + 5 }, bounds: { width: 600, height: 400 }, pressed_button: "left", ...extra }, cx);
+  return { sel, rows, cx, press, move, focused, scrolls };
+}
+
+test("DIFF TEXT SELECTION: a drag selects code across rows; the copy has no markers or line numbers", () => {
+  const { sel, press, move, focused } = selection("@@ -1,3 +1,3 @@\n const a = 1\n-const b = 2\n+const b = 3\n+\n+end");
+  press(1, 6);
+  assert.equal(focused.length, 1, "a press gives the dialog the keyboard");
+  assert.equal(sel.text(), "", "a press alone selects nothing");
+  move(3, 9);
+  assert.equal(sel.text(), "a = 1\nconst b = 2\nconst b =");
+  assert.deepEqual({ ...sel.rowRange(2) }, { s: 0, e: Infinity, nl: true });
+  assert.equal(sel.rowRange(4), null);
+  move(5, 3);
+  assert.equal(sel.text(), "a = 1\nconst b = 2\nconst b = 3\n\nend", "an empty line copies empty");
+  sel.release();
+  move(0, 0);
+  assert.equal(sel.text(), "a = 1\nconst b = 2\nconst b = 3\n\nend", "no drag after the release");
+  press(0, -5); // the hunk row's text starts at 12 px
+  move(1, 5);
+  assert.equal(sel.text(), "@@ -1,3 +1,3 @@\nconst", "a hunk header copies as shown");
+  sel.drag({ local_position: { x: 0, y: 0 }, bounds: { width: 600, height: 100 } }, { notify() {} });
+  assert.equal(sel.dragging, false, "a move with no button held ends the drag");
+});
+
+test("DIFF TEXT SELECTION: words, lines, Shift, select all, wrapped rows and new rows", () => {
+  const { sel, press, rows, cx } = selection("@@ -0,0 +1,2 @@\n+const fooBar = baz(1)\n+second line");
+  press(1, 8, { click_count: 2 });
+  assert.equal(sel.text(), "fooBar");
+  assert.equal(sel.dragging, false);
+  press(1, 3, { click_count: 3 });
+  assert.equal(sel.text(), "const fooBar = baz(1)");
+  press(1, 6);
+  press(2, 6, { modifiers: { shift: true } });
+  assert.equal(sel.text(), "fooBar = baz(1)\nsecond");
+  assert.equal(sel.selectAll(cx), true);
+  assert.equal(sel.text(), "@@ -0,0 +1,2 @@\nconst fooBar = baz(1)\nsecond line");
+  sel.bind("list", { rows: [...rows] }, sel.rows);
+  assert.equal(sel.text(), "", "new rows (the diff read again) drop the selection");
+  press(1, 0);
+  sel.press({ local_position: { x: 595, y: 45 }, bounds: { width: 600, height: 100 }, click_count: 1, modifiers: { shift: true } }, cx);
+  assert.equal(sel.text(), "", "a press on the scrollbar strip is ignored");
+  const w = selection("@@ -0,0 +1 @@\n+alpha beta gamma delta", 20);
+  w.press(1, 0);
+  w.move(2, 3);
+  assert.equal(w.sel.text(), "alpha beta gamma del", "a wrapped row continues on its next visual row");
+  w.sel.close();
+  assert.equal(w.sel.scroll.released, true);
+});
+
+test("DIFF TEXT SELECTION: a drag below the pane scrolls a row per tick and selects to it", () => {
+  const { sel, press, scrolls } = selection(`@@ -0,0 +1,20 @@\n${Array.from({ length: 20 }, (_, i) => `+line ${i}`).join("\n")}`);
+  const beats = [], cx = { notify() {}, timer: { every: (ms, fn) => { const b = { ms, fn, cancelled: false, cancel() { this.cancelled = true; } }; beats.push(b); return b; } } };
+  assert.deepEqual(scrolls, [0], "a list shown first starts at its top");
+  press(1, 0);
+  sel.drag({ local_position: { x: 60, y: 330 }, bounds: { width: 600, height: 100 }, pressed_button: "left" }, cx);
+  assert.equal(sel.head.row, 4, "past the bottom the pointer counts at the edge, not on hidden rows");
+  assert.equal(beats.length, 1);
+  assert.equal(beats[0].ms, 40);
+  beats[0].fn(cx);
+  assert.deepEqual(scrolls, [0, 5]);
+  assert.equal(sel.head.row, 5);
+  sel.drag({ local_position: { x: 60, y: 50 }, bounds: { width: 600, height: 100 }, pressed_button: "left" }, cx);
+  assert.equal(beats[0].cancelled, true, "back inside: no more scrolling");
+  sel.bind("list", { rows: sel.source }, sel.rows);
+  sel.bind("other", null, null);
+  assert.deepEqual(scrolls, [0, 5], "a file still loading draws no list: no scroll yet");
+  sel.bind("other", { rows: sel.source }, sel.rows);
+  assert.deepEqual(scrolls, [0, 5, 0], "another file's list starts at its top once drawn; the same list keeps its place");
+  const end = selection("@@ -0,0 +1,2 @@\n+first\n+last line");
+  const endCx = { notify() {}, timer: { every: (_ms, fn) => ({ fn, cancel() {} }) } };
+  end.press(1, 2);
+  for (let i = 0; i < 2; i++) {
+    end.sel.drag({ local_position: { x: 50, y: 500 }, bounds: { width: 600, height: 100 }, pressed_button: "left" }, endCx);
+    assert.equal(end.sel.text(), "rst\nlast line", "past the bottom with no row left: the selection stays at the diff's end");
+    assert.equal(end.sel.beat, null, "and no scroll timer");
+  }
+  end.sel.drag({ local_position: { x: 50, y: -40 }, bounds: { width: 600, height: 100 }, pressed_button: "left" }, endCx);
+  assert.equal(end.sel.text(), "@@ -0,0 +1,2 @@\nfi", "past the top: the diff's start");
+});
+
+test("DIFF TEXT SELECTION: tabs copy as tabs; the window listeners are drawn only during a drag", () => {
+  const { sel, press, move } = selection("@@ -0,0 +1,2 @@\n+\tif (a) {\n+\t\treturn 1");
+  press(1, 0);
+  move(2, 14);
+  assert.equal(sel.text(), "\tif (a) {\n\t\treturn", "the shown spaces map back to the tabs");
+  press(1, 2);
+  move(1, 6);
+  assert.equal(sel.text(), "\tif", "a tab half covered counts whole");
+  const pane = () => {
+    const view = load("../diff-view.js", "diffPane, DiffSelection, diffRows", { div: element, h_flex: element, v_flex: element, v_virtual_list: element, Scrollbar: { vertical: element },
+      settings: () => ({ zoom: 1 }), rowSpans: () => null, syntaxColors: () => ({}), VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, release() {} }) } });
+    const s = new view.DiffSelection(), diff = { rows: view.diffRows("@@ -0,0 +1 @@\n+x") };
+    return { view, handlers: (dragging) => { s.dragging = dragging; return view.diffPane("d", diff, {}, "mono", {}, s).node.handlers; } };
+  };
+  const { handlers } = pane();
+  assert.ok(handlers(false).on_mouse_down && !handlers(false).on_window_mouse_move, "idle: no window-wide listener");
+  assert.ok(handlers(true).on_window_mouse_move && handlers(true).on_window_mouse_up);
+  const plain = pane().view.diffPane("d", { rows: [] }, {}, "mono", {}).node.handlers;
+  assert.ok(!plain.on_mouse_down, "the PR viewer (no selection) draws no selection handlers");
+});
+
+test("DIFF TEXT SELECTION: Cmd+A selects the diff, Cmd+C copies it; a step or Raw clears it", async () => {
+  const { d, cx, jobs } = diffDialog();
+  await Promise.all(jobs);
+  const copied = [];
+  const key = (k, mods = {}) => { let stopped = false; d.keyDown({ key: k, modifiers: mods }, { ...cx, write_to_clipboard: (t) => copied.push(t), stop_propagation() { stopped = true; } }); return stopped; };
+  d.textSel.bind("b", d.diffs.get("b"), null);
+  assert.equal(key("c", { platform: true }), false, "nothing selected: Cmd+C goes on");
+  assert.equal(key("a", { platform: true }), true);
+  assert.equal(key("c", { platform: true }), true);
+  assert.deepEqual(copied, ["@@ -1 +1 @@"]);
+  key("down");
+  assert.equal(d.textSel.text(), "", "another file clears it");
+  d.textSel.bind("c", { rows: [{ kind: "", text: "x" }] }, null);
+  d.textSel.selectAll(cx);
+  d.split.total = 400;
+  d.split.listOpen = true;
+  assert.equal(key("c", { platform: true }), false, "a stacked view's open file list: no copy of the hidden diff");
+  d.split.listOpen = false;
+  d.toggleMode(cx);
+  assert.equal(d.textSel.text(), "", "Raw clears it");
+  d.searchFocused = true;
+  d.mode = "diff";
+  assert.equal(key("a", { platform: true }), false, "the search keeps its own Cmd+A");
+});
+
+// COPY FILE: the copy icon over the diff pane's top right copies the shown file's whole text as Raw shows it (working
+// tree, `git show` for a commit, the parent's for a deleted file; read again on each click, also in Raw; only the last
+// click's read is copied); a check, then back; a binary file copies nothing and shows why; a press on it starts no
+// text selection; a stacked dialog has it too; none in a remote dialog.
+test("COPY FILE: the copy icon copies the whole shown file, as Raw shows it", async () => {
+  const { rawArgs } = load("git.js", "rawArgs", { exports: {} });
+  const reads = [], shows = [], copied = [], timers = [];
+  const disk = { "/repo/b": "line 1\nline 2\n", "/repo/c": "a\0b" };
+  const env = { ...dialogUi, rawArgs, Editor: { new: element }, MAX_EDIT: 400000, newEditor: (text) => fakeCode(text),
+    readTextFile: async (path) => { reads.push(path); return disk[path] ?? null; },
+    exec: async (_p, args) => { if (args[0] === "show") { shows.push(args[1]); return { code: 0, stdout: `shown ${args[1]}` }; } return { code: 0, stdout: "@@ -1 +1 @@" }; } };
+  const icon = (d) => descendants(d.render()).find((n) => n.styles.id?.[0] === "git-diff-copy");
+  const { d, cx, jobs } = diffDialog(env);
+  await Promise.all(jobs);
+  // The harness's spawn hands its own cx on (an AsyncContext, which also writes the clipboard and has a timer).
+  const tools = { write_to_clipboard: (text) => copied.push(text), timer: { after: (ms, fn) => timers.push([ms, fn]) }, stop_propagation() {} };
+  Object.assign(cx, tools);
+  assert.ok(icon(d), "a local dialog has the copy icon");
+  icon(d).handlers.on_click({}, cx);
+  await Promise.all(jobs);
+  assert.deepEqual(copied, ["line 1\nline 2\n"]);
+  assert.equal(d.copied.path, "b");
+  assert.equal(icon(d).styles.tooltip?.[0], "Copied");
+  assert.equal(timers.at(-1)[0], 1500);
+  timers.at(-1)[1]({ notify() {} });
+  assert.equal(d.copied, null, "the check goes back to the copy icon");
+  // In Raw: the same text, read again (line endings as on disk).
+  d.toggleMode(cx);
+  await Promise.all(jobs);
+  const before = reads.length;
+  icon(d).handlers.on_click({}, cx);
+  await Promise.all(jobs);
+  assert.equal(reads.length, before + 1);
+  assert.equal(copied.at(-1), "line 1\nline 2\n");
+  // A press on the icon stops there: no diff text selection starts.
+  let stopped = false;
+  icon(d).handlers.on_mouse_down({}, { ...cx, stop_propagation() { stopped = true; } });
+  assert.ok(stopped);
+  // Two clicks before the first read ends: only the last one is copied.
+  let slow;
+  const late = diffDialog({ ...env, readTextFile: (path) => (path === "/repo/b" ? new Promise((r) => { slow = () => r("old"); }) : Promise.resolve(disk[path] ?? "new")) });
+  Object.assign(late.cx, tools);
+  await Promise.all(late.jobs);
+  icon(late.d).handlers.on_click({}, late.cx);
+  late.d.select(0, late.cx);
+  icon(late.d).handlers.on_click({}, late.cx);
+  slow();
+  await Promise.all(late.jobs);
+  assert.equal(copied.at(-1), "new", "the older read does not overwrite the newer copy");
+  assert.equal(late.d.copied.path, "a");
+  // A binary file: nothing copied, the reason in the tooltip for 3 s.
+  d.toggleMode(cx);
+  d.select(2, cx);
+  await Promise.all(jobs);
+  const count = copied.length;
+  icon(d).handlers.on_click({}, cx);
+  await Promise.all(jobs);
+  assert.equal(copied.length, count);
+  assert.deepEqual({ ...d.copied }, { path: "c", error: "Binary file" });
+  assert.equal(icon(d).styles.tooltip?.[0], "Can't copy: Binary file");
+  assert.equal(timers.at(-1)[0], 3000);
+  // A commit's file comes from `git show`; a deleted one from its parent.
+  const parent = "1".repeat(40), hash = "2".repeat(40);
+  const commit = { hash, parents: [parent] };
+  const shown = diffDialog(env, { commit, files: [{ path: "a" }, { path: "gone", status: "D" }], index: 0 });
+  Object.assign(shown.cx, tools);
+  await Promise.all(shown.jobs);
+  icon(shown.d).handlers.on_click({}, shown.cx);
+  await Promise.all(shown.jobs);
+  shown.d.select(1, shown.cx);
+  await Promise.all(shown.jobs);
+  icon(shown.d).handlers.on_click({}, shown.cx);
+  await Promise.all(shown.jobs);
+  assert.deepEqual(copied.slice(-2), [`shown ${hash}:a`, `shown ${parent}:gone`]);
+  assert.deepEqual(shows, [`${hash}:a`, `${parent}:gone`], "one `git show` per copy, none for the working tree");
+  const narrow = diffDialog(env).d;
+  narrow.split.total = 400;
+  assert.ok(narrow.split.stacked() && icon(narrow), "a stacked dialog has it over its diff");
+  assert.ok(!icon(diffDialog(env, { on: "m1" }).d), "no copy icon in a remote dialog");
+});
+
+// GIT ACCOUNT OF THE URL: the helper answers `get` with the token of the gh account the remote URL names, through gh on
+// PATH; anything else (no URL user, no host, no gh, gh failing, store / erase) gets no answer and exit 0.
+test("the URL-user credential helper gives the named gh account's token and nothing else", (t) => {
+  const [flag, value] = urlUser();
+  assert.equal(flag, "-c");
+  assert.ok(value.startsWith("credential.helper=!"));
+  const script = value.slice("credential.helper=!".length);
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-cred-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const bin = path.join(temp, "bin"), empty = path.join(temp, "empty");
+  fs.mkdirSync(bin); fs.mkdirSync(empty);
+  fs.writeFileSync(path.join(bin, "gh"), '#!/bin/sh\n[ "$*" = "auth token --hostname example.test --user alice" ] && { echo tok-a; exit 0; }\nexit 1\n', { mode: 0o755 });
+  const sh = spawnSync("sh", ["-c", "command -v sh"], { encoding: "utf8" }).stdout.trim();
+  const run = (op, input, dirs = [bin]) => spawnSync(sh, ["-c", `${script} "$@"`, "helper", op], { input, encoding: "utf8", env: { PATH: [...dirs, path.dirname(sh)].join(":") } });
+  const ask = (lines) => `protocol=https\n${lines}\n`;
+  const ok = run("get", ask("host=example.test\nusername=alice\n"));
+  assert.equal(ok.status, 0);
+  assert.equal(ok.stdout, "username=alice\npassword=tok-a\n");
+  for (const [op, input, dirs] of [["get", ask("host=example.test\n")], ["get", ask("username=alice\n")], ["get", ask("host=example.test\nusername=bob\n")],
+    ["get", ask("host=example.test\nusername=alice\n"), [empty]], ["store", ask("host=example.test\nusername=alice\npassword=x\n")], ["erase", ask("host=example.test\nusername=alice\n")]]) {
+    const r = run(op, input, dirs);
+    assert.equal(r.status, 0, `${op} ${input}`);
+    assert.equal(r.stdout, "", `${op} ${input}`);
+  }
 });

@@ -7,6 +7,8 @@
               at its effort, low: cheap_args)
   claudeReviewModel / codexReviewModel
               the reviewer subagents of this repo's own review chain on that harness (AGENTS.md, REVIEWS INSIDE THE HARNESS)
+  claudeImpartialityModel
+              the impartiality-check reviewer on Claude (AGENTS.md, IMPARTIALITY CHECK); on Codex it takes codexReviewModel
   claudeAutoCompactWindow
               the auto-compact window (tokens, >= 100000) every Claude session starts with (AGENTS.md, CLAUDE AUTOCOMPACT)
 
@@ -26,8 +28,8 @@
                                    writes (e.g. an Orchestrator's own settings script) are left alone
   models.py sync-agents [--check] [--dir D]
                                    writes (checks) the reviewer model into this repo's (or D's) role files: .claude/agents/*.md
-                                   model / effort (claudeReviewModel), .codex/agents/*.toml model /
-                                   model_reasoning_effort (codexReviewModel)
+                                   model / effort (claudeReviewModel; impartiality-check: claudeImpartialityModel),
+                                   .codex/agents/*.toml model / model_reasoning_effort (codexReviewModel)
   models.py args claude|codex [-- <launcher args>]
                                    default model flags for that harness's launcher (bin/herdr-claude, bin/herdr-codex),
                                    one per line: from the first of p1Model / p2Model on that harness; a flag
@@ -45,7 +47,10 @@ import stat
 import sys
 
 FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models.json")
-ROLES = ("cheapModel", "cheapFallbackModel", "p1Model", "p2Model", "claudeReviewModel", "codexReviewModel")
+ROLES = ("cheapModel", "cheapFallbackModel", "p1Model", "p2Model", "claudeReviewModel", "codexReviewModel",
+         "claudeImpartialityModel")
+# Reviewer roles on a slot of their own (harness, role file name): every other role takes that harness's review slot.
+ROLE_SLOTS = {("claude", "impartiality-check"): "claudeImpartialityModel"}
 ALIASES = {"default", "best", "fable", "opus", "sonnet", "haiku", "opusplan"}
 CLAUDE_SETTINGS = os.path.expanduser("~/.claude/settings.json")
 # Claude Code's built-in sidebar plan plugin, kept off (PLAN MODE PLANS, sync_user).
@@ -178,27 +183,31 @@ def claude_role_set(text, model, effort):
 def sync_agents(check=False, root=None):
     """Writes (checks) the reviewer model of each harness into the role files of _herdr (or of `root`, e.g. the
     Orchestrator home): `model:` / `effort:` of .claude/agents/*.md from claudeReviewModel, `model` /
-    `model_reasoning_effort` of .codex/agents/*.toml from codexReviewModel."""
+    `model_reasoning_effort` of .codex/agents/*.toml from codexReviewModel; a role of ROLE_SLOTS from its own slot.
+    One row per harness (also with no role files) and one per ROLE_SLOTS slot that has role files."""
     data, rows, root = load(), [], root or os.path.dirname(FILE)
-    claude, codex = data["claudeReviewModel"], data["codexReviewModel"]
-    for harness, role, folder, ext, edit in (
-            ("claude", claude, ".claude/agents", ".md", lambda t: claude_role_set(t, claude["model"], claude.get("effort"))),
-            ("codex", codex, ".codex/agents", ".toml", lambda t: codex_set(t, {"model": codex["model"], **(
-                {"model_reasoning_effort": codex["effort"]} if codex.get("effort") else {})}))):
-        stale = []
+    for harness, slot, folder, ext in (("claude", "claudeReviewModel", ".claude/agents", ".md"),
+                                       ("codex", "codexReviewModel", ".codex/agents", ".toml")):
+        groups = {slot: []}
         for name in sorted(os.listdir(os.path.join(root, folder))):
-            if not name.endswith(ext):
-                continue
-            path = os.path.join(root, folder, name)
-            with open(path) as f:
-                text = f.read()
-            new = edit(text)
-            if new != text:
-                stale.append(name)
-                if not check:
-                    write_atomic(path, new)
-        label = f"{harness} reviewer roles {role['model']} {role.get('effort') or 'default effort'}"
-        rows.append((not (check and stale), label + (f" (outdated: {', '.join(stale)})" if check and stale else "")))
+            if name.endswith(ext):
+                groups.setdefault(ROLE_SLOTS.get((harness, name[:-len(ext)]), slot), []).append(name)
+        for role_slot, names in sorted(groups.items(), key=lambda item: item[0] != slot):
+            role, stale = data[role_slot], []
+            for name in names:
+                path = os.path.join(root, folder, name)
+                with open(path) as f:
+                    text = f.read()
+                new = (claude_role_set(text, role["model"], role.get("effort")) if harness == "claude" else
+                       codex_set(text, {"model": role["model"], **(
+                           {"model_reasoning_effort": role["effort"]} if role.get("effort") else {})}))
+                if new != text:
+                    stale.append(name)
+                    if not check:
+                        write_atomic(path, new)
+            what = "reviewer roles" if role_slot == slot else ", ".join(n[:-len(ext)] for n in names)
+            label = f"{harness} {what} {role['model']} {role.get('effort') or 'default effort'}"
+            rows.append((not (check and stale), label + (f" (outdated: {', '.join(stale)})" if check and stale else "")))
     return rows
 
 

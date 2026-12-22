@@ -3,7 +3,7 @@
 // gh calls go to the account that owns the repo: shared `pr-flow.accounts` (pr-flow fills it), else each logged-in
 // account in turn (active first); the one that reads the repo is remembered there. Writes use only that account.
 import { exec, shared, setShared, notify } from "herdr";
-import { acquireOperation } from "./git-operation.js";
+import { acquireOperation, GH_URL_USER } from "./git-operation.js";
 import { cheapModel, cheapEffort } from "./models.js"; // _herdr: models.json
 import { INTEGRATION_BRANCHES } from "./settings.js"; // _herdr: INTEGRATION CONTRACT workflow values
 
@@ -129,7 +129,7 @@ export async function readPrContext(cwd, on) {
 
 export async function pushRepo(root, on, upstream) {
   const args = upstream ? ["push"] : ["push", "-u", "origin", "HEAD"];
-  const r = await exec("sh", ["-c", 'GIT_TERMINAL_PROMPT=0 exec git "$@"', "sh", ...args], { cwd: root, on, timeout: 600_000 });
+  const r = await exec("sh", ["-c", 'GIT_TERMINAL_PROMPT=0 exec git "$@"', "sh", ...GH_URL_USER, ...args], { cwd: root, on, timeout: 600_000 });
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
 }
 
@@ -155,7 +155,7 @@ export async function performPrAction({ root, on, branch, repo, base }, timer, p
       await pushRepo(root, on, upstream.code === 0);
     }
     step("Writing PR…");
-    const fetched = await exec("sh", ["-c", 'GIT_TERMINAL_PROMPT=0 exec git fetch --quiet origin "$1"', "sh", base], { cwd: root, on, timeout: 600_000 });
+    const fetched = await exec("sh", ["-c", 'GIT_TERMINAL_PROMPT=0 exec git "$@"', "sh", ...GH_URL_USER, "fetch", "--quiet", "origin", base], { cwd: root, on, timeout: 600_000 });
     if (fetched.code !== 0) throw new Error((fetched.stderr || fetched.stdout).trim());
     await verify();
     const { title, body } = await prText(root, base);

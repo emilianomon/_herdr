@@ -5,7 +5,7 @@
 // (Rename, Pin / Unpin, New tab, Close). Pin state and helpers: ./tab-pins.js (shared with tab-namer).
 // Resting the pointer on a tab opens the terminal hover card of its terminal below it (./hover-summary.js).
 // Source: _herdr/herdr-mods/herdr-tabs, installed by bin/tab-namer-install.sh. Re-clone (mod.clone {name: "tabs"}) if the shipped tabs mod changes.
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { terminalIcon, isOrchestratorTerminal, displayProgram, isAgentPane } from "./terminal-icon.js";
 import { h_flex, v_flex } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
@@ -17,6 +17,7 @@ import { agentNameBadge } from "./agent-rows.js"; // _herdr: AGENT NAME BADGE
 import { panelOnDemand, isCompact, isPhone, region, setRegion, openPanel, closePanel, fit, fitDialog, responsiveCommand, toggleSidebar, panelShows, viewOf, setView, askFocus } from "./responsive.js"; // _herdr: RESPONSIVE MODES, PANEL VIEWS
 import { toggleQuestions, questionsOpen } from "./questions.js"; // _herdr: QUESTIONS FEED (the Questions button)
 import { openReviewWithChat, orphanChats, pruneChats } from "./review-chat.js"; // _herdr: REVIEW CHAT
+import { spaceIcon } from "./space-icon.js"; // _herdr: SPACE LOGO
 const QUESTIONS = "herdr-questions.open"; // questions.js OPEN (no `as` alias: check-tabs.cjs concatenates the sources): { overlay, seen }
 
 // _herdr: REVIEW DIALOG (git-graph review.js, same names): its open flag { overlay, space, seen } (refreshed every 15 s,
@@ -41,6 +42,14 @@ async function inGitRepo(cwd) {
 const VIEW_COMMAND = /^(toggle|show|expand|collapse)-(notes|review|questions)$/;
 const REVIEW_PANEL = "git-graph.review-panel"; // the contained Review's { space, focus, busy } (review.js, written on a change)
 const NOTES_DIALOG = "space-notes.dialog"; // { overlay, at } of the expanded Notes (space-notes props.view "dialog")
+
+// _herdr: SPACE LOGO: the space colors of the Spaces list (herdr-spaces MARK, shared `space.colors`, default ansi6), for
+// the letter avatar of a space with no favicon.
+const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+const spaceColor = (t, s) => {
+  const c = (shared("space.colors") ?? {})[s?.id] ?? "ansi6";
+  return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
+};
 
 // _herdr: the key bound to an action, for the menu hints.
 const shortcut = (action) => keys().find((b) => b.section === "global" && b.action === action)?.keys ?? "";
@@ -425,6 +434,16 @@ export default class Tabs extends View {
     return this.summaries.wrap(`alias-${candidate.id}`, this.follow.measure(`alias-${candidate.id}`, row), `agent:${candidate.terminal}`, `${space.name} / ${candidate.name}`, t, "top_center");
   }
 
+  // _herdr: SPACE LOGO: the shown space's avatar as its Spaces list row draws it (its project favicon, the Orchestrator
+  // crown, else its color square with the first letter), once before the strip.
+  spaceLogo(space, ps, t) {
+    const icon = spaceIcon(space, ps);
+    return div().id("space-logo").flex_none().mr(4).when(Boolean(space.name), (el) => el.tooltip(space.name))
+      .child(icon ? image(icon).w(18).h(18).rounded(5)
+        : h_flex().size(18).rounded(5).bg(spaceColor(t, space)).items_center().justify_center().text_size(10.5).font_bold()
+          .text_color("#ffffff").child([...(space.name ?? "")][0]?.toUpperCase() ?? "?"));
+  }
+
   // _herdr: PANEL ALWAYS OPEN: the side panel never hides; each space remembers its panel (spec: herdr-dev panels.md).
   // Outside wide mode (RESPONSIVE MODES: the terminal first) the panel opens on demand: it is not shown again here.
   syncPanel(space, panel, body, enabled) {
@@ -650,6 +669,8 @@ export default class Tabs extends View {
       // trackpad swipe through the tab strip changed the focused tab). Scrolling only scrolls the strip.
       // _herdr: SIDEBAR OPEN OR HIDDEN: with the sidebar hidden, its button at the left end shows it again.
       .when(!!sidebar?.hidden, el => el.child(button("sidebar-show", svg("mods/workspace-chrome/sidebar.svg").size(15), toggleSidebar).tooltip("Show sidebar")))
+      // _herdr: SPACE LOGO: fixed left of the strip, so it stays while the tabs scroll.
+      .when(Boolean(space), el => el.child(this.spaceLogo(space, snapshot.panes, t)))
       .child(div().relative().flex_1().min_w(0).h_full()
         .child(this.follow.view("tab-scroll", scrollItems, selected, { horizontal: true, context: space?.id, gap: 3 }))
         .child(div().absolute().bottom(0).left(0).right(0).h(6).child(this.follow.bar())))

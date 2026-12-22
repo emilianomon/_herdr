@@ -102,6 +102,7 @@ function fixture(storage = {}) {
     watchFolder: () => new Promise(() => {}),
     openOverlay: (spec) => { m.overlays.push(plain(spec)); return `ov${m.overlays.length}`; },
     closeOverlay: (id) => { m.closed.push(id); },
+    spaceIcon: (space) => m.icons?.[space.id] ?? null, // SPACE LOGO: space-icon.js
     isPinned: () => false,
     clampIndex: (_space, _id, index) => index, setPin() {}, closeTab: (id) => m.runs.push(["closeTab", id]), isShownTab: (id) => m.shownTab === id,
     run: (command, args) => {
@@ -192,6 +193,31 @@ test("the space's single Orchestrator precedes apps and uses its name, icon and 
   assert.deepEqual(strip.items[0].items.map((n) => n.items[0].key), ["alias-orc-a-hover", "tab-apps-hover", "tab-worker-hover"]);
   assert.deepEqual(m.lookup().map((c) => [c.name, c.program.icon, c.status]), [["alpha", "agent.png", "working"]]);
   assert.deepEqual(m.terminals, before);
+});
+
+test("SPACE LOGO: the shown space's favicon sits right before the tab strip, outside its scroll", () => {
+  const m = fixture();
+  m.icons = { task: "mods/herdr-spaces/favicons/acme.svg" };
+  const bar = m.tabs.render();
+  const at = bar.items.findIndex((n) => n?.key === "space-logo");
+  assert.ok(at >= 0, "the logo is a child of the bar");
+  assert.ok(find(bar.items[at + 1], "tab-scroll"), "the strip follows it");
+  assert.equal(find(find(bar, "tab-scroll"), "space-logo"), null, "not inside the scrolled strip");
+  const logo = bar.items[at];
+  assert.equal(logo.items[0].asset, "mods/herdr-spaces/favicons/acme.svg");
+  assert.deepEqual(logo.style.tooltip, ["[acme10] release conflicts"]);
+});
+
+test("SPACE LOGO: a space with no favicon shows its letter square; the phone bar shows none", () => {
+  const m = fixture();
+  m.shared["space.colors"] = { task: "ansi4" };
+  const square = find(m.tabs.render(), "space-logo").items[0];
+  assert.deepEqual(square.items, ["["]);
+  assert.deepEqual(square.style.bg, ["#5b8def"]);
+  m.spaces[1].name = "release conflicts";
+  assert.deepEqual(find(m.tabs.render(), "space-logo").items[0].items, ["R"]);
+  setMode(m, "phone");
+  assert.equal(find(m.tabs.render(), "space-logo"), null);
 });
 
 test("an agent tab shows its codename badge right after the title; app and Orchestrator tabs show none", () => {
@@ -608,7 +634,7 @@ test("the item buttons sit before PR, outside the strip; no Board button and no 
   const m = fixture();
   find(m.layout, "panel-body").children = ["pr", "jobs"].map(id => ({ id }));
   const bar = m.tabs.render();
-  assert.deepEqual(bar.items.map((n) => n.key).filter(Boolean).slice(0, 4), ["tab-new", "tab-questions", "tab-review", "panel-pr"]);
+  assert.deepEqual(bar.items.map((n) => n.key).filter(Boolean).slice(0, 5), ["space-logo", "tab-new", "tab-questions", "tab-review", "panel-pr"]);
   assert.equal(find(bar, "tab-board"), null);
   for (const command of ["board", "toggle-board", "show-board", "expand-board"]) await m.command(command);
   assert.equal(m.overlays.length, 0);

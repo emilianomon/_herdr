@@ -1,4 +1,4 @@
-// Space favicons. Copied into herdr-spaces, herdr-picker, tab-switcher and herdr-questions by
+// Space favicons. Copied into herdr-spaces, herdr-picker, tab-switcher, herdr-questions and herdr-tabs by
 // bin/tab-namer-install.sh, next to config.js and settings.js (the Settings Orchestrator folder's values).
 // The Orchestrator space (a name in ORC_SPACES) shows the gold crown (orchestrator-space.svg, installed next to this
 // file). Any other space shows its project's favicon in place of its letter avatar: a space named `[<word><N>] ...` or

@@ -8,7 +8,7 @@
 #     herdr-settings, t3-limits, herdr-chrome and herdr-picker),
 #     herdr-picker (clone of the shipped Cmd+P picker with an Actions group), herdr-spaces (clone of the
 #     shipped Spaces list; the shipped agents list is removed from the layout). herdr-spaces,
-#     herdr-picker, tab-switcher and herdr-questions show a space's project favicon on its avatar: each gets herdr-mods/space-icon.js
+#     herdr-picker, tab-switcher, herdr-questions and herdr-tabs (once, before the tab strip) show a space's project favicon on its avatar: each gets herdr-mods/space-icon.js
 #     and a generated config.js; bin/favicon-collect.py copies the collection (the workflow faviconsDir, favicons/)
 #     to <app home>/mods/herdr-spaces/favicons. herdr-spaces also gets
 #     herdr-mods/hover-summary.js: a hover card on each space / terminal row with a Haiku summary (herdr-menu: its row actions)
@@ -125,7 +125,7 @@ for mod in app-link herdr-picker herdr-spaces herdr-tabs herdr-menu tab-namer ta
   cp "$HERDR_DIR/herdr-mods/settings.js" "$APP_HOME/mods/$mod/"  # INTEGRATION CONTRACT: the Orchestrator folder
 done
 for mod in herdr-settings t3-limits herdr-chrome herdr-picker; do cp "$HERDR_DIR/herdr-mods/settings-frame.js" "$APP_HOME/mods/$mod/"; done  # SETTINGS DIALOG
-for mod in herdr-picker herdr-spaces tab-switcher herdr-questions; do cp "$HERDR_DIR/herdr-mods/space-icon.js" "$APP_HOME/mods/$mod/"; done
+for mod in herdr-picker herdr-spaces tab-switcher herdr-questions herdr-tabs; do cp "$HERDR_DIR/herdr-mods/space-icon.js" "$APP_HOME/mods/$mod/"; done
 for mod in herdr-spaces herdr-tabs herdr-menu; do cp "$HERDR_DIR/herdr-mods/hover-summary.js" "$APP_HOME/mods/$mod/"; done
 for mod in herdr-tabs herdr-menu git-graph; do cp "$HERDR_DIR/herdr-mods/review-chat.js" "$APP_HOME/mods/$mod/"; done  # REVIEW CHAT
 cp "$HERDR_DIR/herdr-mods/crown.svg" "$APP_HOME/mods/herdr-tabs/"

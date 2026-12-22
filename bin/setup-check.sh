@@ -80,7 +80,7 @@ check() {
     && ok "herdr-tabs agent-rows.js (agent name badge)" || bad "herdr-tabs agent-rows.js missing or outdated (no tab bar)"
   [ -f "$APP_HOME/mods/herdr-notices/config.js" ] && cmp -s "$HERDR_DIR/herdr-mods/fold-section.js" "$APP_HOME/mods/herdr-notices/fold-section.js" \
     && ok "herdr-notices config.js + fold-section.js" || bad "herdr-notices config.js or fold-section.js missing or outdated"
-  for mod in herdr-picker herdr-spaces tab-switcher herdr-questions; do
+  for mod in herdr-picker herdr-spaces tab-switcher herdr-questions herdr-tabs; do
     cmp -s "$HERDR_DIR/herdr-mods/space-icon.js" "$APP_HOME/mods/$mod/space-icon.js" && [ -f "$APP_HOME/mods/$mod/config.js" ] \
       && ok "$mod space-icon.js + config.js" || bad "$mod space-icon.js / config.js missing or outdated"
   done

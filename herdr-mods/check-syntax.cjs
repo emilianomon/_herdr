@@ -138,6 +138,7 @@ test("WORD WRAP: long diff rows split into visual rows that keep their source ro
   const wrapped = [...view.wrapRows([row("x".repeat(45))], 20)];
   assert.equal(wrapped.map((v) => v.end - v.start).join(), "20,20,5");
   assert.ok(wrapped.every((v) => v.row === wrapped[0].row));
+  assert.deepEqual([...view.wrapRows([row("a"), row("x".repeat(25))], 20)].map((v) => v.index), [0, 1, 1], "each visual row names its source row");
   const spans = [{ text: "const ", kind: "keyword" }, { text: "name", kind: null }, { text: " = 1", kind: "number" }];
   assert.deepEqual([...view.sliceSpans(spans, 4, 12)].map((s) => `${s.kind}:${s.text}`), ["keyword:t ", "null:name", "number: ="]);
   assert.equal(view.sliceSpans(null, 0, 5), null);

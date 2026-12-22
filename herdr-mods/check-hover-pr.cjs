@@ -675,6 +675,7 @@ function actionFixture() {
   Object.assign(env, integration("/workspace/_herdr"), env); // INTEGRATION_BRANCHES (pr.js)
   const context = vm.createContext(env);
   vm.runInContext(source("git-operation.js"), context);
+  m.urlUser = vm.runInContext("GH_URL_USER", context);
   vm.runInContext(source("pr-flow/pr.js") + "\nglobalThis.action = performPrAction; globalThis.readContext = readPrContext;", context);
   m.input = { root: "/repo", on: null, branch: "feature/test", repo: { owner: "owner", slug: "owner/repo" }, base: "release" };
   m.timer = { every: () => ({ cancel() {} }) };
@@ -689,6 +690,10 @@ test("shared PR action pushes, generates, and creates without staging or committ
   assert.equal(pr.url, PR_B);
   const push = m.calls.find((c) => c.args.includes("push"));
   assert.deepEqual(push.args.slice(-4), ["push", "-u", "origin", "HEAD"]);
+  // GIT ACCOUNT OF THE URL: the push and the base fetch carry the URL user's gh account helper (git-operation.js).
+  const fetch = m.calls.find((c) => c.cmd === "sh" && c.args.includes("fetch"));
+  for (const c of [push, fetch]) assert.deepEqual(c.args.slice(3, 5), [...m.urlUser]);
+  assert.deepEqual(fetch.args.slice(-4), ["fetch", "--quiet", "origin", "release"]);
   const create = m.calls.find((c) => c.cmd === "gh" && c.args[1] === "create");
   assert.ok(create.args.includes("release"));
   // cheapModel at its effort: model $4, effort $5, passed to claude -p only when set.
@@ -717,7 +722,7 @@ test("shared PR action stops on push/fetch failures or a changed branch and rele
   for (const failure of ["push", "fetch", "branch"]) {
     const m = actionFixture();
     if (failure === "branch") m.branch = "feature/other";
-    m.override = async (cmd, args) => cmd === "sh" && (failure === "push" ? args.includes("push") : failure === "fetch" && args[1].includes("git fetch"))
+    m.override = async (cmd, args) => cmd === "sh" && (failure === "push" ? args.includes("push") : failure === "fetch" && args.includes("fetch"))
       ? { code: 1, stdout: "", stderr: "Rejected" } : null;
     await assert.rejects(m.action());
     assert.ok(!m.calls.some((c) => c.cmd === "gh" && ["create", "edit"].includes(c.args[1])));

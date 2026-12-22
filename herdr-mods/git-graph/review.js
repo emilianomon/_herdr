@@ -27,7 +27,7 @@ import { agentButton } from "./agent-button.js";
 // REVIEW CHAT: the chat's folder (its context.json), its start, the dialog's re-open and box
 import { CHAT_ROOT, startChat, refitReview, dialogRect } from "./review-chat.js";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js";
-import { acquireOperation, operationBusy } from "./git-operation.js";
+import { acquireOperation, operationBusy, GH_URL_USER } from "./git-operation.js";
 import { DiffDialog } from "./diff-dialog.js";
 // PANEL VIEWS: the contained copy (responsive.js)
 import { copyShown, panelRoot, panelCopyClose, panelCloseButton, viewButton, wantsFocus, carryView, takeCarry, focusLater, viewport, mode } from "./responsive.js";
@@ -53,8 +53,9 @@ export const REVIEW_BEAT_MS = 15000, REVIEW_FRESH_MS = 45000; // a slow beat: ea
 // The open Review dialog's flag, or null: one that stopped refreshing (closed without close(), an app restart) is gone.
 export const reviewOpen = (flag, now = Date.now()) => (flag && typeof flag.seen === "number" && now - flag.seen < REVIEW_FRESH_MS ? flag : null);
 const BRANCH = /^(?!-)[A-Za-z0-9._/-]+$/;
-// FETCH (Review): the shown project's `git fetch` with no prompt (as Manygit's fetch did).
-export const FETCH = ["GCM_INTERACTIVE=0", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "git", "fetch", "--quiet"];
+// FETCH (Review): the shown project's `git fetch` with no prompt (as Manygit's fetch did), with the gh account the
+// remote URL names (GIT ACCOUNT OF THE URL).
+export const FETCH = ["GCM_INTERACTIVE=0", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "git", ...GH_URL_USER, "fetch", "--quiet"];
 const objectId = (s) => typeof s === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
 const trimSlash = (p) => String(p).replace(/\/+$/, "") || "/";
 const inside = (path, dir) => path === dir || path.startsWith(`${dir}/`);
