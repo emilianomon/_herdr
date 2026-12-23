@@ -28,13 +28,16 @@ export async function pendingOrigin(git, branch, head, { root, on } = {}) {
   return count;
 }
 
-export async function runPush(ctx, { exec, generate, timer, progress = () => {}, cache = {}, reconcile = false }) {
+// REVIEW COMMIT NOTE: made gets { sha, branch, subject } of each commit this Push makes (the commit, a finished or
+// reconcile merge, a GH013 recut), also when its push fails after it.
+export async function runPush(ctx, { exec, generate, timer, progress = () => {}, cache = {}, reconcile = false, made = [] }) {
   const branch = ctx.branch ?? ctx.current;
   if (!ctx.root || !branch) throw new Error("Select a repository with a named branch before pushing");
   const lock = acquireOperation(ctx, timer), git = (args) => exec("git", args, { cwd: ctx.root, on: ctx.on, timeout: LONG });
   const network = (args) => exec("sh", ["-c", 'GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=0 exec git "$@"', "sh", ...GH_URL_USER, ...args], { cwd: ctx.root, on: ctx.on, timeout: LONG });
   let expectedHead = ctx.head, origin = ctx.origin;
   const step = (label) => { lock.renew(); progress(label); };
+  const record = (sha, branchName, message) => made.push({ sha, branch: branchName, subject: String(message ?? "").split("\n")[0].trim() });
   const identity = async () => {
     lock.verify();
     const actualBranch = output(await git([...READ, "symbolic-ref", "--quiet", "--short", "HEAD"]));
@@ -160,6 +163,7 @@ export async function runPush(ctx, { exec, generate, timer, progress = () => {},
     const commit = output(await git(["commit-tree", "-S", tree, "-p", target.sha, "-m", message]));
     if (!/^gpgsig /m.test(output(await git([...READ, "cat-file", "commit", commit])))) throw new Error(`${refusal}\n\nGH013 recut: the new commit came out unsigned; check the signing setup and push again`);
     output(await git(["switch", "-q", "-c", name, commit]));
+    record(commit, name, message);
     step("Pushing");
     const r = await network(["-c", "push.followTags=false", "-c", "remote.origin.mirror=false", "push", "--porcelain", "--set-upstream", "origin", `HEAD:refs/heads/${name}`]);
     if (r.code !== 0) throw new Error(`Recut to ${name} (GH013), but its push failed: ${(r.stderr || r.stdout).trim()}`);
@@ -177,8 +181,10 @@ export async function runPush(ctx, { exec, generate, timer, progress = () => {},
       await idle();
       if (output(await git([...READ, "status", "--porcelain=v1", "--untracked-files=all"]))) throw new Error("The working tree changed during fetch; refresh and retry");
       step("Merging origin");
-      output(await git(["merge", "--no-edit", "-m", `🧹 chore: merge origin into current branch`, remoteHead]));
+      const before = expectedHead, mergeSubject = "🧹 chore: merge origin into current branch";
+      output(await git(["merge", "--no-edit", "-m", mergeSubject, remoteHead]));
       expectedHead = output(await git([...READ, "rev-parse", "HEAD"]));
+      if (expectedHead !== before && expectedHead !== remoteHead) record(expectedHead, branch, mergeSubject);
     } else {
       if ((await active(true)).length) await settle();
       const ops = await idle(true);
@@ -223,6 +229,7 @@ export async function runPush(ctx, { exec, generate, timer, progress = () => {},
         step(mergeHead ? "Committing merge" : "Committing");
         output(await git(["commit", "-m", message]));
         expectedHead = output(await git([...READ, "rev-parse", "HEAD"]));
+        record(expectedHead, branch, message);
         if (!mergeHead) { delete cache.message; delete cache.fingerprint; }
       }
     }

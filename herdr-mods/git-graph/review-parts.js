@@ -1,6 +1,6 @@
 // _herdr: REVIEW CHAT IN THE DIALOG (herdr-dev skill, references/panels.md, REVIEW CHAT). The
 // Review dialog is a layout of git-graph copies (review-chat.js reviewSpec): this view is its head (role "review-head":
-// the project tabs and the diff header), its foot ("review-foot": Raw, Fetch, Push) or the chat card
+// the project tabs and the diff header), its foot ("review-foot": Edit, Fetch, Push) or the chat card
 // ("review-chat-card": Start chat). It draws from the main copy (review.js, role "review", the same overlay), which owns
 // every state: it redraws when the main copy did; a press here reaches the main copy through its queue (act) or poke.
 import { div } from "gpui-kit";

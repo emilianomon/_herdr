@@ -12,8 +12,13 @@
 // sessions and screens, closes what is left, ends their whole process trees and lets Cmd+Shift+T
 // (tab-namer.reopen-closed) reopen them. A mod's own terminal.park ends the terminal when its tab goes with it, so the
 // park runs in the script (herdr-app do waits for the core).
+// ORCHESTRATOR CLOSE CONFIRM: a UI close of a tab, pane or space that holds an Orchestrator (a crowned terminal,
+// isOrchestratorTerminal) asks first in the shipped "confirm" dialog (Enter confirms, Esc cancels). Scripted closes
+// never come through here, so they never ask.
 import { shared, setShared, run, openOverlay, spaces, panes, exec, hc } from "herdr";
 import { HERDR_DIR } from "./config.js";
+import { isOrchestratorTerminal } from "./terminal-icon.js";
+import { refreshSettings } from "./settings.js"; // INTEGRATION CONTRACT: the Orchestrator folder isOrchestratorTerminal reads
 import { fitDialog } from "./responsive.js"; // RESPONSIVE MODES + DIALOG MARGIN: the confirm dialogs fit the window in the dialog margin
 
 export const KEY = "herdr-tabs.pinned";
@@ -339,19 +344,25 @@ export function closeTabNow(tabId, history = null) {
   if (target) focusTab(target, all);
 }
 
-// Close a tab; a pinned one asks first (shipped "confirm" dialog, whose OK runs tab-namer.close-pinned-<id>).
-export function closeTab(tabId, history = null) {
-  if (!isPinned(tabId)) return closeTabNow(tabId, history);
-  openOverlay({
-    mod: "confirm",
-    kind: "dialog",
-    ...fitDialog(400, 170),
-    props: {
-      title: "Close pinned tab?",
-      detail: `${nameOf(tabId)} is pinned. Closing it ends its terminals (Cmd+Shift+T reopens them).`,
-      command: { name: `tab-namer.close-pinned-${tabId}` },
-    },
-  });
+// ORCHESTRATOR CLOSE CONFIRM: does a pane of these tabs hold an Orchestrator?
+function orcIn(tabIds, ps = panes()) {
+  refreshSettings();
+  return ps.some((p) => tabIds.has(p.tab) && isOrchestratorTerminal(p));
+}
+
+// Ask before a close in the shipped "confirm" dialog (Enter runs `command`, Esc cancels).
+function confirmClose(title, detail, command) {
+  openOverlay({ mod: "confirm", kind: "dialog", ...fitDialog(400, 170), props: { title, detail, command: { name: command } } });
+}
+
+// Close a tab; one that holds an Orchestrator asks first, a pinned one too unless `askPinned` is off (picker Ctrl+D).
+// The confirm's OK runs tab-namer.close-pinned-<id> (closeTabNow).
+export function closeTab(tabId, history = null, { askPinned = true } = {}) {
+  const orc = orcIn(new Set([tabId]));
+  if (!orc && !(askPinned && isPinned(tabId))) return closeTabNow(tabId, history);
+  confirmClose(orc ? "Close Orchestrator?" : "Close pinned tab?",
+    `${nameOf(tabId)} ${orc ? "holds an Orchestrator" : "is pinned"}. Closing it ends its terminals (Cmd+Shift+T reopens them).`,
+    `tab-namer.close-pinned-${tabId}`);
 }
 
 // The tab of `pane` when that pane is the last one of its space (one tab, one pane), else null.
@@ -363,10 +374,24 @@ function lastPaneTab(pane, all = spaces(), ps = panes()) {
 
 // Close a pane (Cmd+W in a split tab, pane header X, Cmd+Shift+W, the pane menu). Core's pane.close asks before it
 // closes a space, so a space's last pane closes its tab through closeTab instead (LAST TAB CLOSES ITS SPACE WITHOUT
-// ASKING; there a pinned tab still asks). A terminal pane goes to bin/closed.py (parked, recorded); a mod pane closes.
+// ASKING; there a pinned tab still asks). An Orchestrator pane asks first (its OK runs
+// tab-namer.close-orc-pane-<pane id>, closePaneNow); any other pane closes at once.
 export function closePane(pane, history = null) {
   const tab = lastPaneTab(pane);
   if (tab) return closeTab(tab.id, history);
+  const p = panes().find((x) => x.pane === pane);
+  if (p && orcIn(new Set([p.tab]), [p])) {
+    return confirmClose("Close Orchestrator?", "This pane is an Orchestrator. Closing it ends its terminal (Cmd+Shift+T reopens it).",
+      `tab-namer.close-orc-pane-${pane}`);
+  }
+  closePaneNow(pane, history);
+}
+
+// Close a pane now (no ask). A terminal pane goes to bin/closed.py (parked, recorded); a mod pane closes. A space's
+// last pane (a split may have closed while a confirm was open) closes its tab through closeTabNow.
+export function closePaneNow(pane, history = null) {
+  const tab = lastPaneTab(pane);
+  if (tab) return closeTabNow(tab.id, history);
   const ps = panes();
   const p = ps.find((x) => x.pane === pane);
   const space = p && spaces().find((s) => s.tabs.some((c) => c.id === p.tab));
@@ -379,16 +404,10 @@ export function closePane(pane, history = null) {
 export function closeSpace(spaceId) {
   const space = spaces().find((s) => s.id === spaceId);
   if (!space) return;
-  openOverlay({
-    mod: "confirm",
-    kind: "dialog",
-    ...fitDialog(400, 170),
-    props: {
-      title: "Close space?",
-      detail: `"${space.name}" and its ${space.tabs.length} tab(s) close; their terminals end (Cmd+Shift+T reopens them).`,
-      command: { name: `tab-namer.close-space-${spaceId}` },
-    },
-  });
+  const orc = orcIn(new Set(space.tabs.map((c) => c.id)));
+  confirmClose("Close space?",
+    `"${space.name}" and its ${space.tabs.length} tab(s) close${orc ? ", its Orchestrator too" : ""}; their terminals end (Cmd+Shift+T reopens them).`,
+    `tab-namer.close-space-${spaceId}`);
 }
 
 // Close a space now: all its terminals as one entry (one Cmd+Shift+T brings the space back); bin/closed.py closes

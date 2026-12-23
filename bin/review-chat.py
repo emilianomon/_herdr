@@ -13,6 +13,11 @@ instructions to the space's Orchestrator.
                                                    the user's instruction to the space's Orchestrator: a report file and ONE
                                                    line (at most 300 characters); --start: no Orchestrator in the space, so a
                                                    new one starts there with the report (only after the user's yes)
+  review-chat.py commit-note --space S --json NOTE
+                                                   REVIEW COMMIT NOTE: tell the space's Orchestrator the commits a Review
+                                                   Push made (one `Herdr note (not the user):` line; none when the space
+                                                   has no Orchestrator). NOTE: {root, commits: [{sha, branch, subject}],
+                                                   pushed, run, recut: {from, target}} (push-runner.js noteCommits)
   review-chat.py close --space S                   end the space's chat (its space closed or its task ended)
   review-chat.py prune                             end the chats whose space is gone (herdr-tabs, every 30 s when one is)
   review-chat.py deliver --terminal T              the detached worker that delivers queued lines, in order
@@ -537,7 +542,7 @@ def deliver(addr):
         first = pending[0]
         if time.time() - S.mtime(first) > DELIVER_FOR:
             os.replace(first, first[:-4] + ".unsent")
-            alert("Review chat: not delivered", f"{addr}: kept in {first[:-4]}.unsent")
+            alert("Review: not delivered", f"{addr}: kept in {first[:-4]}.unsent")
             continue
         with open(first) as f:
             msg = f.read()
@@ -553,7 +558,7 @@ def deliver(addr):
             time.sleep(5)
     for f in glob.glob(os.path.join(folder, "*.txt")):
         os.replace(f, f[:-4] + ".unsent")
-    alert("Review chat: not delivered", f"{addr} ended: kept in {folder}")
+    alert("Review: not delivered", f"{addr} ended: kept in {folder}")
     return 1
 
 
@@ -593,6 +598,16 @@ def start_orchestrator(space, sp, report, title):
     return addr
 
 
+def post(orc, line):
+    """The line to the Orchestrator now, or queued behind earlier lines (deliver). "sent", or "queued"."""
+    pending = glob.glob(os.path.join(queue_dir(orc), "*.txt"))
+    sent = None if pending else try_send(orc, line)
+    if sent:
+        return "sent" if sent == "send" else "queued"
+    enqueue(orc, line)
+    return "queued"
+
+
 def send(space, text, summary="", start=False, title=None):
     check_space(space)
     if not (text or "").strip():
@@ -613,12 +628,124 @@ def send(space, text, summary="", start=False, title=None):
         addr = start_orchestrator(space, sp, report, title)
         return {"action": "started", "terminal": addr, "report": report}
     line = compose_line(sp.get("name"), text, report)
-    pending = glob.glob(os.path.join(queue_dir(orc), "*.txt"))
-    sent = None if pending else try_send(orc, line)
-    if sent:
-        return {"action": "sent" if sent == "send" else "queued", "terminal": orc, "report": report}
-    enqueue(orc, line)
-    return {"action": "queued", "terminal": orc, "report": report}
+    return {"action": post(orc, line), "terminal": orc, "report": report}
+
+
+# ---------------------------------------------------------------- commit notes to the Orchestrator (REVIEW COMMIT NOTE)
+
+NOTE_HEAD = "Herdr note (not the user): "
+SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+SUBJECT_MIN = 12  # the shortest cut text: a subject cut below this is left out; a cut space name, folder or branch keeps this much
+
+
+def one_line(text):
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def note_commits(note):
+    """The note's commits with a full SHA: [(sha, branch, subject)]."""
+    out = []
+    for c in note.get("commits") or []:
+        if isinstance(c, dict) and isinstance(c.get("sha"), str) and SHA.match(c["sha"]):
+            out.append((c["sha"], one_line(c.get("branch")) or "?", one_line(c.get("subject"))))
+    return out
+
+
+def note_line(space_name, note):
+    """ONE line (at most LINE_MAX): the space, the repo folder, each commit (branch, SHA, subject) and the push result,
+    which always stays whole. A commit on the branch a GH013 recut left reads "(not pushed)", with no subject, after the
+    pushed ones. Too long: the subjects get shorter, then the folder becomes its name, then a not-pushed commit loses its SHA,
+    then it is left out, then the space name, the folder and each branch get shorter (the SHAs stay whole), then the part
+    before the result is cut."""
+    commits = note_commits(note)
+    recut = note.get("recut") if isinstance(note.get("recut"), dict) else {}
+    old_branch, target, run = one_line(recut.get("from")), one_line(recut.get("target")), one_line(note.get("run"))
+    if note.get("pushed"):
+        result = "pushed" + (f" (GH013 recut from origin/{target})" if target else "") + (f" · Actions {run}" if run else "")
+    else:
+        result = "push failed after the commit"
+    tail = f" · {result}"
+    aside = [c for c in commits if old_branch and c[1] == old_branch and note.get("pushed")]
+    shown = [c for c in commits if c not in aside]
+
+    def build(root, subjects, mode, space=None, branches=None):
+        names = branches or [branch for _, branch, _ in shown]
+        parts = [f"{branch} {sha}" + (f' "{s}"' if s else "") for (sha, _, _), branch, s in zip(shown, names, subjects)]
+        if mode == "sha":
+            parts += [f"{branch} {sha} (not pushed)" for sha, branch, _ in aside]
+        elif mode == "branch":
+            parts += [f"{branch} (not pushed)" for _, branch, _ in aside]
+        return f'{NOTE_HEAD}Review commit in space "{space or one_line(space_name)}": ' + (f"{root} · " if root else "") + " + ".join(parts)
+
+    room, root = LINE_MAX - len(tail), one_line(note.get("root"))
+    base = os.path.basename(root.rstrip("/")) or root
+    stages = [(root, "sha"), (base, "sha")] + ([(base, "branch"), (base, "none")] if aside else [])
+    best = None  # with no not-pushed commit to shorten: the fitting head that keeps the most subject text
+    for where, mode in stages:
+        bare = build(where, [""] * len(shown), mode)
+        if len(bare) > room:
+            continue
+        subjects = fit_subjects([s for _, _, s in shown], room - len(bare))
+        head, kept = build(where, subjects, mode), sum(map(len, subjects))
+        if mode != "sha" or all(k or not s for k, (_, _, s) in zip(subjects, shown)):
+            return head + tail
+        if best is None or kept > best[1]:
+            best = (head, kept)
+    if best:
+        return best[0] + tail
+    name, where, branches = one_line(space_name), base, [branch for _, branch, _ in shown]
+
+    def last_head():
+        return build(where, [""] * len(shown), "none", name, branches)
+
+    name = shorten(name, len(last_head()) - room)
+    where = shorten(where, len(last_head()) - room)
+    for at in range(len(branches)):
+        branches[at] = shorten(branches[at], len(last_head()) - room)
+    head = last_head()
+    if len(head) > room:
+        head = head[: max(room - 1, 0)].rstrip() + "…"
+    return (head + tail)[:LINE_MAX]
+
+
+def shorten(text, over):
+    """The text made `over` characters shorter, ending in `…`, never below SUBJECT_MIN characters."""
+    if over <= 0 or len(text) <= SUBJECT_MIN:
+        return text
+    return text[: max(len(text) - over - 1, SUBJECT_MIN - 1)].rstrip() + "…"
+
+
+def fit_subjects(subjects, room):
+    """The subjects in `room` characters (with ' "' and '"' around each): the shortest first, each a fair share of what
+    is left; one cut below SUBJECT_MIN is left out ("")."""
+    out, left = [""] * len(subjects), room
+    order = sorted(range(len(subjects)), key=lambda i: len(subjects[i]))
+    for k, i in enumerate(order):
+        s, share = subjects[i], left // (len(order) - k) - 3
+        if not s or share < 1:
+            continue
+        if len(s) <= share:
+            out[i] = s
+        elif share >= SUBJECT_MIN:
+            out[i] = s[: share - 1].rstrip() + "…"
+        left -= len(out[i]) + 3 if out[i] else 0
+    return out
+
+
+def commit_note(space, note):
+    """The commits a Review Push made, told to the space's Orchestrator (sent, or queued while it shows a dialog or
+    works). No commit, no such local space or no Orchestrator: nothing sent."""
+    check_space(space)
+    if not isinstance(note, dict) or not note_commits(note):
+        return {"action": "none", "why": "no commit"}
+    all_spaces = spaces()
+    sp = space_of(space, all_spaces)
+    if not sp or sp.get("machine"):
+        return {"action": "none", "why": f"no local space {space}"}
+    orc = orchestrator_of(sp, all_spaces, live_rows(), read_context(space).get("orchestrator"))
+    if not orc:
+        return {"action": "none", "why": f"no Orchestrator in {sp.get('name')}"}
+    return {"action": post(orc, note_line(sp.get("name"), note)), "terminal": orc}
 
 
 def split_context(text, summary):
@@ -660,6 +787,9 @@ def main(argv):
     p.add_argument("--summary-file")
     p.add_argument("--start", action="store_true")
     p.add_argument("--title")
+    p = sub.add_parser("commit-note")
+    p.add_argument("--space", required=True)
+    p.add_argument("--json", required=True)
     p = sub.add_parser("close")
     p.add_argument("--space", required=True)
     sub.add_parser("prune")
@@ -689,6 +819,12 @@ def main(argv):
             result = send(a.space or own_space(), body, summary, a.start, a.title)
             print(json.dumps(result))
             return 3 if result["action"] == "none" else 0
+        elif a.cmd == "commit-note":
+            try:
+                note = json.loads(a.json)
+            except ValueError:
+                raise Fail("--json is not JSON")
+            print(json.dumps(commit_note(a.space, note)))
         elif a.cmd == "close":
             print(json.dumps({"ended": close(a.space)}))
         elif a.cmd == "prune":

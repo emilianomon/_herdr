@@ -309,7 +309,7 @@ export class ReviewDialog {
       .finally(() => { this.telling = false; });
   }
 
-  // REVIEW CHAT IN THE DIALOG: the file and Diff / Raw mode the dialog showed before it was re-opened.
+  // REVIEW CHAT IN THE DIALOG: the file and Diff / Edit mode the dialog showed before it was re-opened.
   restoreView(carried, cx) {
     const view = this.views.get(this.at);
     if (!view || !carried) return;
@@ -452,6 +452,7 @@ export class ReviewDialog {
         title = space?.name ?? "";
       } catch (e) { error = String(e?.message ?? e); }
       if (this.closed || gen !== this.gen) return;
+      projects.forEach((p) => this.spaced(p.push));
       this.projects = projects;
       this.error = error;
       this.title = title;
@@ -459,7 +460,7 @@ export class ReviewDialog {
       // PUSH RUNNER: a tab whose Push still runs (started before this copy opened) follows it, shown or not, so its end
       // reads the tab again.
       this.projects.forEach((p, i) => { const live = p.push ? pushJob(p.push.ctx) : null; if (live) this.attachBare(i, p, live); });
-      // The project (and, after a re-open, the file and Diff / Raw mode) an expand, collapse or re-open handed over.
+      // The project (and, after a re-open, the file and Diff / Edit mode) an expand, collapse or re-open handed over.
       const carried = this.spec.carry ?? takeCarry("review"), kept = carried ? this.projects.findIndex((p) => p.root === carried.root) : -1;
       this.spec.carry = null;
       const first = kept >= 0 ? kept : this.projects.findIndex((p) => p.files.length);
@@ -647,13 +648,19 @@ export class ReviewDialog {
   }
 
   // A branch tab whose HEAD and merge base with origin/<target> did not move (the fetch brought nothing for it): its files
-  // are the same, so its view (selection, scroll, search, Raw) stays.
+  // are the same, so its view (selection, scroll, search, Edit) stays.
   async sameBranchDiff(at) {
     const p = this.projects[at];
     if (p?.mode !== "branch" || !p.target) return false;
     const out = async (args) => { const r = await this.git(args, p.root).catch(() => null); return r?.code === 0 ? r.stdout.trim() : null; };
     const [head, base] = await Promise.all([out(["rev-parse", "-q", "--verify", "HEAD^{commit}"]), out(["merge-base", "HEAD", `refs/remotes/origin/${p.target}`])]);
     return this.projects[at] === p && head === p.head && base === p.base;
+  }
+
+  // REVIEW COMMIT NOTE: a push spec's ctx names this Review's space, so the commits its Push makes reach that space's
+  // Orchestrator (push-runner.js noteCommits).
+  spaced(push) {
+    if (push?.ctx) push.ctx.space = this.space;
   }
 
   // Project `at`'s Push state read again (after the fetch on open: origin moved, unpushed commits), in place: the tab
@@ -664,6 +671,7 @@ export class ReviewDialog {
     if (!p?.push || this.closed || pushing()) return;
     const push = await pushSpec(p.root, p.branch, p.head, p.push.dirty ?? 0, this.git).catch(() => null);
     if (!push || this.closed || this.projects[at] !== p || pushing()) return;
+    this.spaced(push);
     p.push = push;
     const view = this.views.get(at);
     if (view?.spec.push) view.spec.push = push;
@@ -682,6 +690,7 @@ export class ReviewDialog {
     old.reloading = false;
     if (this.closed || this.projects[at] !== old) return;
     if (this.holdReload(at)) { old.reloadPending = true; cx.notify(); return; }
+    this.spaced(fresh.push);
     this.projects[at] = fresh;
     this.views.get(at)?.close();
     this.views.delete(at);

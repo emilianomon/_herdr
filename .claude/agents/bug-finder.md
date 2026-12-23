@@ -2,7 +2,7 @@
 name: bug-finder
 description: "Reviews task implementation and affected behavior for correctness, unmet requirements and failure-path bugs; reports evidence and focused corrections without editing files."
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 ---
 

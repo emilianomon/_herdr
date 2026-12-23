@@ -137,7 +137,7 @@ def model_settings(data):
     if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}", model):
         raise ValueError("Choose a model or enter its model ID")
     if models.is_alias(model):
-        raise ValueError("Enter a specific model version, e.g. claude-opus-5-5, not an alias")
+        raise ValueError("Enter a specific model version, e.g. claude-opus-5-6, not an alias")
     if not isinstance(effort, str) or not re.fullmatch(r"[a-z0-9_-]{0,30}", effort):
         raise ValueError("Invalid reasoning effort")
     known = next((item for item in model_catalog().get(harness, []) if item["id"] == model), None)

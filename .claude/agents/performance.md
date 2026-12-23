@@ -2,7 +2,7 @@
 name: performance
 description: "Reviews task changes for performance regressions, repeated work and resource growth; reports evidence and focused corrections without editing files."
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 ---
 

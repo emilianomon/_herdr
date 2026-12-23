@@ -2,7 +2,7 @@
 name: unused-code
 description: "Reviews task changes and repository references for unused code and artifacts, then reports evidence for removal; does not edit files."
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 ---
 

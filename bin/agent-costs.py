@@ -36,18 +36,20 @@ VERSION = 2
 M = 1_000_000
 
 # USD per 1M tokens. Claude: (input, output, cache read); writes are 1.25x (5m) and 2x (1h) of input.
-# Source: Anthropic pricing as of 2026-11 (claude-api skill). Matched by longest prefix of the model id.
+# Source: Anthropic pricing as of 2026-12 (claude-api skill). Matched by longest prefix of the model id.
 CLAUDE_PRICES = {
     "claude-fable-5-1": (10.00, 50.00, 0.25),
     "claude-mythos-5-1": (10.00, 50.00, 0.25),
     "claude-fable-5": (10.00, 50.00, 1.00),
     "claude-mythos-5": (10.00, 50.00, 1.00),
+    "claude-opus-5-6": (4.00, 20.00, 0.20),
     "claude-opus-5-5": (4.00, 20.00, 0.20),
     "claude-opus-5": (5.00, 25.00, 0.50),
     "claude-opus-4-8": (5.00, 25.00, 0.50),
     "claude-opus-4-7": (5.00, 25.00, 0.50),
     "claude-opus-4-6": (5.00, 25.00, 0.50),
     "claude-opus-4-5": (5.00, 25.00, 0.50),
+    "claude-sonnet-5-6": (2.00, 10.00, 0.10),
     "claude-sonnet-5-5": (2.00, 10.00, 0.20),
     "claude-sonnet-5": (2.00, 10.00, 0.20),
     "claude-sonnet-4-6": (3.00, 15.00, 0.30),

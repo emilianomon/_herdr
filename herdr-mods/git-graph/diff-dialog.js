@@ -266,7 +266,7 @@ export class DiffDialog {
     });
   }
 
-  // The whole text of `file` at the shown version (Raw and COPY FILE): the working tree for an uncommitted file, else
+  // The whole text of `file` at the shown version (Edit and COPY FILE): the working tree for an uncommitted file, else
   // `git show` (a deleted file: its last version). { text } or { error }.
   async readFile(file) {
     const { root, on, commit } = this.spec;
@@ -284,7 +284,7 @@ export class DiffDialog {
     } catch (e) { return { error: `Can't open this file: ${e?.message ?? e}` }; }
   }
 
-  // COPY FILE (panels.md): the copy icon at the diff pane's top right copies the shown file's whole text, as Raw shows
+  // COPY FILE (panels.md): the copy icon at the diff pane's top right copies the shown file's whole text, as Edit shows
   // it, read again on each click (line endings kept); only the last click's read is copied; a check
   // for 1.5 s, an error for 3 s (its tooltip).
   copyFile(cx) {
@@ -301,7 +301,7 @@ export class DiffDialog {
     });
   }
 
-  // COPY FILE: the shown pane (diff or Raw) with the copy icon over its top right, clear of the scrollbar; a press on
+  // COPY FILE: the shown pane (diff or Edit) with the copy icon over its top right, clear of the scrollbar; a press on
   // the icon starts no diff text selection.
   withCopy(t, pane) {
     const file = this.files[this.index];
@@ -316,7 +316,7 @@ export class DiffDialog {
   }
 
   attach(raw, text) {
-    // WORD WRAP (panels.md): Raw wraps long lines too.
+    // WORD WRAP (panels.md): Edit wraps long lines too.
     const code = newEditor(text, raw.path, true, { soft_wrap: true });
     raw.code = code;
     code.on("focus", () => { raw.focused = true; });
@@ -355,10 +355,10 @@ export class DiffDialog {
     // REVIEW CHAT IN THE DIALOG: the foot part spans the dialog's width, its buttons stay on one row.
     const wrap = !this.spec.parts && (this.split.stacked() || (this.split.vertical && (this.split.total ?? 0) < STACK_BELOW)), error = this.pushState?.error ?? this.spec.fetch?.error?.() ?? null;
     return h_flex().when(!wrap, (e) => e.h(48)).when(wrap, (e) => e.py(8).flex_wrap()).flex_none().px(14).gap(8).items_center().justify_end().border_t(1).border_color(t.border)
-      // RAW ON THE RIGHT: a Push or Fetch error at the footer's left, Raw with the other buttons at its right.
+      // RAW ON THE RIGHT: a Push or Fetch error at the footer's left, Edit with the other buttons at its right.
       .when(Boolean(error), (e) => e.child(div().id("git-diff-push-error").flex_1().min_w(0).truncate().text_size(11)
         .text_color(t.ansi1).tooltip(error).child(error)))
-      .child(agentButton(t, "git-diff-raw", this.showingRaw() ? "Diff" : "Raw", false, this.act((cx) => this.toggleMode(cx))))
+      .child(agentButton(t, "git-diff-raw", this.showingRaw() ? "Diff" : "Edit", false, this.act((cx) => this.toggleMode(cx))))
       // REVIEW CHAT: the contained Review's Chat (spec.chat) expands it to the dialog, where the space's chat shows beside or below the diff.
       .when(Boolean(this.spec.chat), (e) => e.child(agentButton(t, "git-diff-chat", "Chat", false, () => this.spec.chat())
         .tooltip("Ask about the code or send instructions to the Orchestrator: the Review dialog with its chat")))
@@ -414,7 +414,7 @@ export class DiffDialog {
     return (_e, cx) => { if (this.spec.act) this.spec.act(fn); else fn(cx); };
   }
 
-  // REVIEW DIALOG FETCH: the footer's Fetch, right of Raw (and the contained Review's Chat) and left of Push (spec.fetch: { busy(), error(), run(cx) },
+  // REVIEW DIALOG FETCH: the footer's Fetch, right of Edit (and the contained Review's Chat) and left of Push (spec.fetch: { busy(), error(), run(cx) },
   // the shown project only); a failure shows at the footer's left.
   fetchButton(t) {
     const { busy, error, run } = this.spec.fetch, on = busy(), failed = error();
@@ -470,7 +470,7 @@ export class DiffDialog {
     cx.notify();
   }
 
-  // DIFF TEXT SELECTION: Cmd+C and Cmd+A act on the diff only while it shows (not in the search, Raw or a stacked
+  // DIFF TEXT SELECTION: Cmd+C and Cmd+A act on the diff only while it shows (not in the search, Edit or a stacked
   // view's open file list).
   diffShown() {
     return !this.searchFocused && !this.showingRaw() && !(this.split.stacked() && this.split.listOpen);

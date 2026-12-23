@@ -348,8 +348,12 @@ test("a GH013 refusal recuts the work onto <branch>-v2 from the target and pushe
   m.git("config", "gpg.format", "ssh"); m.git("config", "user.signingkey", `${key}.pub`); m.git("config", "commit.gpgsign", "true");
   const ranges = [];
   m.generate = async (input) => { m.generated++; ranges.push(input.range ?? null); return "✨ feature: add work"; };
-  const result = await m.pushModule.runPush(m.context(), { exec: m.exec, generate: m.generate, timer: m.timer, cache: m.cache, progress: (s) => m.stages.push(s) });
+  const made = [];
+  const result = await m.pushModule.runPush(m.context(), { exec: m.exec, generate: m.generate, timer: m.timer, cache: m.cache, progress: (s) => m.stages.push(s), made });
   assert.equal(result.branch, "feature/test-v2");
+  // REVIEW COMMIT NOTE: the recut commit on the new branch (the old branch's commit was made by the refused Push above).
+  assert.deepEqual(made.map((c) => c.branch), ["feature/test-v2"]);
+  assert.equal(made[0].sha, m.git("rev-parse", "HEAD"));
   assert.equal(JSON.stringify(result.recut), JSON.stringify({ from: "feature/test", target: "release" }));
   assert.equal(m.git("branch", "--show-current"), "feature/test-v2");
   assert.equal(m.git("rev-parse", "HEAD^"), m.git("rev-parse", "origin/release"));
@@ -469,7 +473,7 @@ test("uncommitted files are sorted by full path, untracked files included", () =
 // PUSH RUNNER: push-runner.js with the stubs of env (runPush, pipelineFor, exec, notify); its job registry is its own.
 function runnerModule(env = {}) {
   return load("push-runner.js", "makeJob, pushJob, queueJob, runJob, watchJob, unwatchJob, failJob, PushRunner", {
-    div: element, exec: async () => ({ code: 1, stdout: "", stderr: "" }), notify() {}, generateMessage: async () => "m", READ: [],
+    div: element, exec: async () => ({ code: 1, stdout: "", stderr: "" }), notify() {}, generateMessage: async () => "m", READ: [], HERDR_DIR: "/h",
     runPush: async () => { throw new Error("runPush not stubbed"); }, pipelineFor: async () => null,
     operationId: ({ root, on }) => JSON.stringify([on ?? null, root]), ...env });
 }
@@ -710,12 +714,16 @@ const dialogUi = { div: element, h_flex: element, v_flex: element, image: elemen
 
 const PUSH = { ctx: { root: "/repo", on: null, current: "feature/x", head: "a" }, enabled: true };
 
-test("the diff dialog footer has Raw and a primary Push, only in a local repo; no Prompt or Explain; Chat only with its hook", () => {
+test("the diff dialog footer has Edit and a primary Push, only in a local repo; no Prompt or Explain; Chat only with its hook", () => {
   const primary = [];
-  const { d } = diffDialog({ ...dialogUi, agentButton: (t, id, text, isPrimary, ...rest) => { primary.push([id, isPrimary]); return stubButton(t, id, text, isPrimary, ...rest); } }, { push: PUSH });
+  const { d, cx } = diffDialog({ ...dialogUi, agentButton: (t, id, text, isPrimary, ...rest) => { primary.push([id, isPrimary]); return stubButton(t, id, text, isPrimary, ...rest); } }, { push: PUSH });
   const nodes = descendants(d.render()), ids = nodes.map((n) => n.styles.id?.[0]).filter((id) => /^git-diff-(raw|prompt|chat|push|explain)$/.test(id));
   assert.deepEqual(ids, ["git-diff-raw", "git-diff-push"]);
   assert.deepEqual(primary.filter(([id]) => id !== "git-diff-raw"), [["git-diff-push", true]]);
+  const label = () => descendants(d.render()).find((n) => n.styles.id?.[0] === "git-diff-raw").children[0];
+  assert.equal(label(), "Edit", "the whole-file button reads Edit");
+  d.toggleMode(cx);
+  assert.equal(label(), "Diff", "in the Edit view it reads Diff");
   // REVIEW CHAT: the contained Review's footer has Chat (its spec.chat hook: the dialog with the chat), left of Push.
   let chats = 0;
   const contained = diffDialog({ ...dialogUi }, { push: PUSH, chat: () => chats++ }).d;
@@ -805,7 +813,7 @@ test("the diff dialog header has Fork right of VS Code, opening the repo root, o
   const headed = diffDialog({ ...dialogUi }, { heading: "Diff from feature/x to origin/release" }).d;
   assert.ok(nodeIds(headed).includes("graph-diff-heading"));
   assert.ok(texts(headed).includes("Diff from feature/x to origin/release") && !texts(headed).includes("b"), "the heading replaces the file name");
-  // FETCH (Review): a footer button right of Raw and left of Push, none in the header; a click runs the hook; busy
+  // FETCH (Review): a footer button right of Edit and left of Push, none in the header; a click runs the hook; busy
   // shows a spinner and takes no click; a failure shows at the footer's left.
   const runs = [];
   let busy = false, failed = null;
@@ -824,7 +832,7 @@ test("the diff dialog header has Fork right of VS Code, opening the repo root, o
   failed = "could not resolve host";
   const note = descendants(review.render()).find((n) => n.styles.id?.[0] === "git-diff-push-error");
   assert.ok(note.children.includes("could not resolve host"));
-  // RAW ON THE RIGHT: the error at the footer's left, then Raw, Fetch and Push.
+  // RAW ON THE RIGHT: the error at the footer's left, then Edit, Fetch and Push.
   const fids = nodeIds(review).filter((id) => /^git-diff-(push-error|raw|fetch|push)$/.test(id));
   assert.deepEqual(fids, ["git-diff-push-error", "git-diff-raw", "git-diff-fetch", "git-diff-push"]);
 });
@@ -976,6 +984,74 @@ test("PUSH RUNNER: held by another tab, a failed pinned job stays failed, and a 
   assert.equal(view.pushing(), true);
   view.close();
   pr.close();
+});
+
+// REVIEW COMMIT NOTE: runPush lists each commit it makes (sha, branch, subject), also when its push fails after it.
+test("REVIEW COMMIT NOTE: runPush records its commit and a finished merge, never a push alone", async (t) => {
+  const m = fixture(t);
+  m.write("a", "one");
+  m.override = async (program, args) => program === "sh" && args.includes("push") ? { code: 1, stdout: "", stderr: "network unavailable" } : null;
+  const made = [];
+  await assert.rejects(m.push({ made }), /network unavailable/);
+  assert.equal(JSON.stringify(made), JSON.stringify([{ sha: m.git("rev-parse", "HEAD"), branch: "feature/test", subject: "✨ feature: add test content" }]));
+  m.override = null;
+  const retry = [];
+  await m.push({ made: retry });
+  assert.deepEqual(retry, [], "a push of commits already made records none");
+  const merged = fixture(t); await diverge(merged, "same\n", "same\n");
+  assert.equal(merging(merged).status, 0);
+  const mergeMade = [];
+  await merged.push({ made: mergeMade });
+  assert.deepEqual(mergeMade.map((c) => [c.sha, c.subject]), [[merged.git("rev-parse", "HEAD"), "🧹 chore: merge other into feature/test"]]);
+});
+
+test("REVIEW COMMIT NOTE: a reconcile records its merge commit, not a fast-forward", async (t) => {
+  const m = fixture(t); m.write("base", "one"); await m.push();
+  const base = m.context().head;
+  m.write("remote", "remote\n"); m.git("add", "-A"); m.git("commit", "-m", "remote work"); m.git("push", "origin", "HEAD");
+  m.git("reset", "--hard", base);
+  m.write("local", "local\n");
+  await assert.rejects(m.push(), (error) => error.reconcile === true);
+  const made = [];
+  await m.push({ reconcile: true, made });
+  assert.deepEqual(made.map((c) => [c.sha, c.branch, c.subject]), [[m.git("rev-parse", "HEAD"), "feature/test", "🧹 chore: merge origin into current branch"]]);
+  const ff = fixture(t); ff.write("base", "one"); await ff.push();
+  const start = ff.context().head;
+  ff.write("remote", "remote\n"); ff.git("add", "-A"); ff.git("commit", "-m", "remote work"); ff.git("push", "origin", "HEAD");
+  ff.git("reset", "--hard", start);
+  const ffMade = [];
+  await ff.pushModule.runPush({ ...ff.context(), head: start }, { exec: ff.exec, generate: ff.generate, timer: ff.timer, cache: {}, progress() {}, reconcile: true, made: ffMade });
+  assert.deepEqual(ffMade, [], "a fast-forward makes no commit");
+});
+
+test("REVIEW COMMIT NOTE: a job that made a commit tells its Review space's Orchestrator, pushed or failed", async () => {
+  const SHA = "a".repeat(40), RUN = "https://example.test/actions/runs/1";
+  const bench = (opts) => {
+    const execs = [], spawned = [];
+    const runner = runnerModule({
+      exec: async (program, args) => { execs.push([program, ...args]); return { code: 0, stdout: "", stderr: "" }; },
+      runPush: async (ctx, o) => {
+        if (opts.commit) o.made.push({ sha: SHA, branch: "feature/x", subject: "✨ feature: add x" });
+        if (opts.fail) throw new Error("offline");
+        return { ...ctx, branch: "feature/x", head: SHA, ...(opts.recut ? { recut: { from: "feature/w", target: "release" } } : {}) };
+      },
+      pipelineFor: async () => ({ message: "Pushed · GitHub Actions", url: RUN }) });
+    const cx = { notify() {}, timer: null };
+    cx.spawn = (fn) => spawned.push(fn(cx));
+    const job = runner.makeJob({ root: "/repo", on: null, current: "feature/x", head: "b", ...(opts.space ? { space: opts.space } : {}) });
+    runner.runJob(job, cx, () => {});
+    return Promise.all(spawned).then(() => execs.filter(([program, , verb]) => program === "python3" && verb === "commit-note"));
+  };
+  const [pushed] = await bench({ commit: true, space: "sp1" });
+  assert.deepEqual(pushed.slice(0, 5), ["python3", "/h/bin/review-chat.py", "commit-note", "--space", "sp1"]);
+  assert.equal(pushed[5], "--json");
+  assert.deepEqual(JSON.parse(pushed[6]), { root: "/repo", commits: [{ sha: SHA, branch: "feature/x", subject: "✨ feature: add x" }], pushed: true, run: RUN, recut: null });
+  const [failed] = await bench({ commit: true, space: "sp1", fail: true });
+  assert.deepEqual([JSON.parse(failed[6]).pushed, JSON.parse(failed[6]).run], [false, null], "a commit whose push failed still counts");
+  const [recut] = await bench({ commit: true, space: "sp1", recut: true });
+  assert.deepEqual(JSON.parse(recut[6]).recut, { from: "feature/w", target: "release" });
+  assert.deepEqual(await bench({ commit: false, space: "sp1" }), [], "a push with no commit: no note");
+  assert.deepEqual(await bench({ commit: true }), [], "a job with no Review space: no note");
 });
 
 test("Edit shows only for a file in a local repo that is not deleted", () => {
@@ -1928,7 +2004,7 @@ test("DIFF TEXT SELECTION: tabs copy as tabs; the window listeners are drawn onl
   assert.ok(!plain.on_mouse_down, "the PR viewer (no selection) draws no selection handlers");
 });
 
-test("DIFF TEXT SELECTION: Cmd+A selects the diff, Cmd+C copies it; a step or Raw clears it", async () => {
+test("DIFF TEXT SELECTION: Cmd+A selects the diff, Cmd+C copies it; a step or Edit clears it", async () => {
   const { d, cx, jobs } = diffDialog();
   await Promise.all(jobs);
   const copied = [];
@@ -1947,17 +2023,17 @@ test("DIFF TEXT SELECTION: Cmd+A selects the diff, Cmd+C copies it; a step or Ra
   assert.equal(key("c", { platform: true }), false, "a stacked view's open file list: no copy of the hidden diff");
   d.split.listOpen = false;
   d.toggleMode(cx);
-  assert.equal(d.textSel.text(), "", "Raw clears it");
+  assert.equal(d.textSel.text(), "", "Edit clears it");
   d.searchFocused = true;
   d.mode = "diff";
   assert.equal(key("a", { platform: true }), false, "the search keeps its own Cmd+A");
 });
 
-// COPY FILE: the copy icon over the diff pane's top right copies the shown file's whole text as Raw shows it (working
-// tree, `git show` for a commit, the parent's for a deleted file; read again on each click, also in Raw; only the last
+// COPY FILE: the copy icon over the diff pane's top right copies the shown file's whole text as Edit shows it (working
+// tree, `git show` for a commit, the parent's for a deleted file; read again on each click, also in Edit; only the last
 // click's read is copied); a check, then back; a binary file copies nothing and shows why; a press on it starts no
 // text selection; a stacked dialog has it too; none in a remote dialog.
-test("COPY FILE: the copy icon copies the whole shown file, as Raw shows it", async () => {
+test("COPY FILE: the copy icon copies the whole shown file, as Edit shows it", async () => {
   const { rawArgs } = load("git.js", "rawArgs", { exports: {} });
   const reads = [], shows = [], copied = [], timers = [];
   const disk = { "/repo/b": "line 1\nline 2\n", "/repo/c": "a\0b" };
@@ -1979,7 +2055,7 @@ test("COPY FILE: the copy icon copies the whole shown file, as Raw shows it", as
   assert.equal(timers.at(-1)[0], 1500);
   timers.at(-1)[1]({ notify() {} });
   assert.equal(d.copied, null, "the check goes back to the copy icon");
-  // In Raw: the same text, read again (line endings as on disk).
+  // In Edit: the same text, read again (line endings as on disk).
   d.toggleMode(cx);
   await Promise.all(jobs);
   const before = reads.length;

@@ -2,7 +2,7 @@
 name: style-guide
 description: "Reviews task changes against applicable repository code and style conventions, then reports violations with evidence; does not edit files."
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 ---
 

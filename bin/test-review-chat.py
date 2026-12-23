@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Checks of bin/review-chat.py (REVIEW CHAT). Run: python3 -B bin/test-review-chat.py"""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -297,6 +299,100 @@ class GitTests(Base):
                 R.git_read(self.tmp.name, "diff", [bad])
         with self.assertRaises(R.Fail):
             R.git_read(os.path.join(self.tmp.name, "none"), "log", [])
+
+
+class CommitNoteTests(Base):
+    SHA1, SHA2 = "a" * 40, "b" * 40
+    RUN = "https://github.com/acme/web/actions/runs/123456789"
+
+    def note(self, **extra):
+        return {"root": "/w/acme-web-3", "commits": [{"sha": self.SHA1, "branch": "feature/x", "subject": "✨ feature: add a  thing"}],
+                "pushed": True, "run": self.RUN, "recut": None, **extra}
+
+    def test_line_names_space_folder_branch_sha_subject_and_run(self):
+        line = R.note_line("[acme3] mobile layout", self.note())
+        self.assertEqual(line, f'Herdr note (not the user): Review commit in space "[acme3] mobile layout": /w/acme-web-3 · '
+                               f'feature/x {self.SHA1} "✨ feature: add a thing" · pushed · Actions {self.RUN}')
+
+    def test_failed_push_and_no_run(self):
+        self.assertTrue(R.note_line("s", self.note(pushed=False)).endswith(" · push failed after the commit"))
+        self.assertTrue(R.note_line("s", self.note(run=None)).endswith(" · pushed"))  # no run URL (another host, no gh): no Actions part
+
+    def test_recut_shows_both_commits_and_its_target(self):
+        commits = [{"sha": self.SHA1, "branch": "feature/x", "subject": "a"}, {"sha": self.SHA2, "branch": "feature/x-v2", "subject": "b"}]
+        line = R.note_line("s", self.note(commits=commits, recut={"from": "feature/x", "target": "release"}))
+        self.assertIn(f'feature/x-v2 {self.SHA2} "b" + feature/x {self.SHA1} (not pushed)', line)  # pushed first
+        self.assertIn("pushed (GH013 recut from origin/release) · Actions", line)
+        failed = R.note_line("s", self.note(commits=commits, pushed=False, recut={"from": "feature/x", "target": "release"}))
+        self.assertNotIn("(not pushed)", failed)  # the result already says the push failed
+
+    def test_the_result_and_run_stay_whole(self):
+        run = "https://github.com/acme-org/acme-web-name/actions/runs/12345678901"
+        for sha in ("a" * 40, "c" * 64):
+            old, new = sha, sha.replace(sha[0], "d")
+            commits = [{"sha": old, "branch": "feature/mobile-layout", "subject": "✨ feature: add the mobile layout"},
+                       {"sha": new, "branch": "feature/mobile-layout-v2", "subject": "✨ feature: add the mobile layout"}]
+            line = R.note_line("[acme3] mobile layout", self.note(root="/w/acme-web-name-3", commits=commits, run=run,
+                                                                  recut={"from": "feature/mobile-layout", "target": "release"}))
+            self.assertLessEqual(len(line), R.LINE_MAX)
+            self.assertTrue(line.endswith(f" · pushed (GH013 recut from origin/release) · Actions {run}"), line)
+            self.assertIn(f"feature/mobile-layout-v2 {new}", line)  # the pushed recut commit stays whole
+            self.assertNotIn(old[:12], line.replace(f"{old} (not pushed)", ""))  # the old branch's SHA only whole, with its mark
+        old, new = "1" * 40, "2" * 40
+        branch = "feature/" + "-".join(["proj", "1234", "checkout", "mobile", "layout", "redesign"])
+        commits = [{"sha": old, "branch": branch, "subject": "a"}, {"sha": new, "branch": branch + "-v2", "subject": "b"}]
+        long = R.note_line("[abc3] checkout mobile layout", self.note(root="/w/acme-platform-web-app-3", commits=commits,
+                                                                      run=run, recut={"from": branch, "target": "release"}))
+        self.assertLessEqual(len(long), R.LINE_MAX)
+        self.assertIn(new, long)  # the space name, folder and branch get shorter before the pushed SHA is touched
+        self.assertTrue(long.endswith(f" · pushed (GH013 recut from origin/release) · Actions {run}"), long)
+        huge = R.note_line("x" * 400, self.note())
+        self.assertLessEqual(len(huge), R.LINE_MAX)
+        self.assertTrue(huge.endswith(f" · pushed · Actions {self.RUN}"))
+        self.assertIn("…", huge)
+
+    def test_long_parts_fit_the_line(self):
+        long = self.note(root="/w/" + "deep/" * 30 + "acme-web-3", commits=[
+            {"sha": self.SHA1, "branch": "feature/" + "x" * 40, "subject": "✨ feature: " + "word " * 40},
+            {"sha": self.SHA2, "branch": "feature/" + "x" * 40 + "-v2", "subject": "✨ feature: " + "word " * 40}])
+        line = R.note_line("[acme3] mobile layout", long)
+        self.assertLessEqual(len(line), R.LINE_MAX)
+        self.assertIn(": acme-web-3 · ", line)  # the folder name once the path does not fit
+        self.assertIn(self.SHA1, line)
+        short = R.note_line("s", self.note(commits=[{"sha": self.SHA1, "branch": "b", "subject": "word " * 80}]))
+        self.assertLessEqual(len(short), R.LINE_MAX)
+        self.assertIn("…", short)
+        self.assertTrue(short.endswith(self.RUN))
+
+    def test_sends_to_the_spaces_orchestrator(self):
+        sent = []
+        with patch.object(R, "try_send", side_effect=lambda addr, msg, g=None: sent.append((addr, msg)) or "send"):
+            out = R.commit_note("spT", self.note())
+        self.assertEqual(out, {"action": "sent", "terminal": "tOrc"})
+        self.assertTrue(sent[0][1].startswith('Herdr note (not the user): Review commit in space "[acme3] mobile layout"'))
+
+    def test_queues_while_it_cannot_take_it(self):
+        with patch.object(R, "try_send", return_value=None), patch.object(subprocess, "Popen") as popen:
+            out = R.commit_note("spT", self.note())
+        self.assertEqual(out["action"], "queued")
+        queued = [f for f in os.listdir(R.queue_dir("tOrc")) if f.endswith(".txt")]
+        self.assertEqual(len(queued), 1)
+        self.assertTrue(Path(R.queue_dir("tOrc"), queued[0]).read_text().startswith("Herdr note (not the user): "))
+        popen.assert_called_once()
+
+    def test_nothing_without_an_orchestrator_a_commit_or_a_local_space(self):
+        with patch.object(R, "try_send", side_effect=AssertionError("no send")), patch.object(subprocess, "Popen", side_effect=AssertionError("no queue")):
+            self.assertEqual(R.commit_note("spN", self.note())["action"], "none")
+            self.assertEqual(R.commit_note("spT", self.note(commits=[{"sha": "abc", "branch": "b"}]))["action"], "none")
+            self.assertEqual(R.commit_note("spR", self.note())["action"], "none")
+            self.assertEqual(R.commit_note("spGone", self.note())["action"], "none")
+
+    def test_cli(self):
+        with patch.object(R, "commit_note", return_value={"action": "none"}) as note, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(R.main(["commit-note", "--space", "spT", "--json", json.dumps(self.note())]), 0)
+        self.assertEqual(note.call_args.args[1]["root"], "/w/acme-web-3")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(R.main(["commit-note", "--space", "spT", "--json", "{"]), 1)
 
 
 class ContextTests(Base):

@@ -12,11 +12,14 @@ import { runPush, pipelineFor } from "./push.js";
 import { generateMessage } from "./commit-message.js";
 import { operationId } from "./git-operation.js";
 import { READ } from "./git.js";
+import { HERDR_DIR } from "./config.js";
 
 const RUNNERS = new Set(); // the live runner copies (one in the layout; the newest takes new jobs)
 const JOBS = new Map(); // operationId -> the newest job of that repo, while it runs
 const TICK_MS = 40;
 const TELL_MS = 1500;
+const NOTE_SCRIPT = `${HERDR_DIR}/bin/review-chat.py`;
+const NOTE_MS = 60000;
 // One macOS notification: the Herdr Notify bundle (as bin/session.py mac_notify), else osascript with the text as
 // arguments (no quoting of an error message into a script).
 const NOTIFY_SH = 'tool="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/data/herdr-notify/Herdr Notify Orchestrator.app/Contents/MacOS/terminal-notifier"; '
@@ -74,15 +77,26 @@ function tell(job) {
   exec("sh", ["-c", NOTIFY_SH, "sh", title, body], { timeout: 30000 }).catch(() => {});
 }
 
+// REVIEW COMMIT NOTE: a job that made a commit tells its Review space's Orchestrator, pushed or not (bin/review-chat.py
+// commit-note: one `Herdr note (not the user):` line; none when the space has no Orchestrator). Fire and forget.
+function noteCommits(job) {
+  const space = job.ctx.space, commits = job.made ?? [];
+  if (!space || !commits.length) return;
+  const recut = job.result?.recut ? { from: job.result.recut.from, target: job.result.recut.target } : null;
+  const note = { root: job.ctx.root, commits, pushed: job.pushed, run: job.status?.url ?? null, recut };
+  exec("python3", [NOTE_SCRIPT, "commit-note", "--space", space, "--json", JSON.stringify(note)], { timeout: NOTE_MS }).catch(() => {});
+}
+
 // Run the job in cx's copy (push.js runPush, then its Actions run). onEnd(cx, job): the owner's own end (a pinned job);
 // with none, a job no shown dialog follows ends in a notification (after TELL_MS, so a dialog re-opened by a refit,
 // which follows the job again, gets none). A job already ended (its runner or copy closed) is left as it is.
 export function runJob(job, cx, onEnd = null) {
   const { state } = job;
   job.running = true;
+  job.made = [];
   cx.spawn(async (cx) => {
     try {
-      const result = await runPush(job.ctx, { exec, generate: generateMessage, timer: cx.timer, reconcile: job.reconcile,
+      const result = await runPush(job.ctx, { exec, generate: generateMessage, timer: cx.timer, reconcile: job.reconcile, made: job.made,
         progress: (label) => { if (state.busy) { state.label = label; job.rev++; cx.notify(); } } });
       if (!state.busy) return;
       job.status = await pipelineFor(result, exec).catch(() => null);
@@ -98,6 +112,7 @@ export function runJob(job, cx, onEnd = null) {
     } finally {
       if (state.busy) {
         end(job);
+        try { noteCommits(job); } catch { /* the note never holds up the end */ }
         if (onEnd) onEnd(cx, job);
         else if (!seen(job)) {
           if (cx.timer?.after) cx.timer.after(TELL_MS, () => { if (!seen(job)) tell(job); });

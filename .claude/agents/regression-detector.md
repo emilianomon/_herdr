@@ -2,7 +2,7 @@
 name: regression-detector
 description: "Detects previously working behavior broken by task changes or review fixes; reports evidence and focused corrections without editing files."
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 ---
 

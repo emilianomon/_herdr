@@ -2,10 +2,11 @@
 //   p1Model / p2Model = { harness, model, effort }   agents
 //   cheapModel = { harness: "claude", model, effort }     quick `claude -p` routines (commit message, PR text), run at its effort
 //   claudeReviewModel / codexReviewModel  _herdr's own reviewer subagents per harness (bin/models.py sync-agents)
+//   claudeImpartialityModel  the impartiality-check reviewer on Claude (bin/models.py sync-agents)
 import { readTextFile } from "herdr";
 import { HERDR_DIR } from "./config.js";
 
-const ROLES = ["cheapModel", "cheapFallbackModel", "p1Model", "p2Model", "claudeReviewModel", "codexReviewModel"];
+const ROLES = ["cheapModel", "cheapFallbackModel", "p1Model", "p2Model", "claudeReviewModel", "codexReviewModel", "claudeImpartialityModel"];
 const ALIASES = new Set(["default", "best", "fable", "opus", "sonnet", "haiku", "opusplan"]);
 const isAlias = (model) => typeof model === "string" && ALIASES.has(model.trim().toLowerCase().replace(/\[1m\]$/, ""));
 
