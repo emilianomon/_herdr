@@ -9,13 +9,15 @@ Every mod works on its own. The Orchestrator features (Cmd+Shift+O, the PR panel
 > [!WARNING]
 > **Use Claude Opus 5.5 or higher for both prompts below.** The agent reads this whole repository, runs its installer and changes your Herdr, Claude Code and Codex settings. Do not use a smaller or older model. Check it with `/model` before you send each prompt.
 
+These mods need **macOS**: Herdr also has builds for other systems, but the mods are not supported there.
+
 ### 1. Install Herdr and the mods
-1. **Download Herdr**: [Herdr.dmg](https://releases.herdr.dev/app/Herdr.dmg) (macOS, Apple silicon; other options on the [download page](https://herdr.dev/download/)). Drag it to Applications and open it. Or install it from a terminal:
+1. **Download Herdr**: [Herdr.dmg](https://releases.herdr.dev/app/Herdr.dmg) (macOS, Apple silicon; from the [download page](https://herdr.dev/download/)). Drag it to Applications and open it. Or install it from a terminal:
 
    ```sh
    curl -fsSL https://releases.herdr.dev/app/install.sh | sh
    ```
-2. **Prepare the tools**: [Claude Code](https://claude.com/claude-code) (signed in, on a plan with Opus), the Xcode Command Line Tools (`xcode-select --install`; they bring `git` and Python 3), [Homebrew](https://brew.sh), [Node](https://nodejs.org) and the [GitHub CLI](https://cli.github.com) (`gh auth login`). Codex is optional.
+2. **Prepare the tools**: [Claude Code](https://claude.com/claude-code) (signed in, on a plan with Opus), the Xcode Command Line Tools (`xcode-select --install`; they bring `git` and Python 3) and [Homebrew](https://brew.sh). Optional: the [GitHub CLI](https://cli.github.com) (`gh auth login`; for the PR panel and a private repository in part 2), [Node](https://nodejs.org) (for the mod checks) and Codex.
 3. **Start Claude Code inside Herdr**: click the `+` in the tab bar and choose Claude Code.
 4. **Choose the model**: type `/model` and pick Opus 5.5 or higher.
 5. **Send this prompt**, with the two `<...>` values filled in:
@@ -29,15 +31,15 @@ Every mod works on its own. The Orchestrator features (Cmd+Shift+O, the PR panel
    0. Check your own model first. If you are not Claude Opus 5.5 or higher, stop and tell me to switch with /model.
    1. Clone the repository into that folder. If its folder already exists there, stop and ask me.
    2. Read README.md, AGENTS.md, .agents/skills/herdr-setup/SKILL.md, models.json, bin/install.sh, bin/tab-namer-install.sh and bin/setup-check.sh in full, and the other files they lead you to. Run nothing from the repository yet.
-   3. Check what this machine has: macOS, the Herdr window open, hc, herdr-app, Claude Code, Codex (optional), Python 3, Node, git, gh, Homebrew and the Xcode Command Line Tools. Tell me what is missing and how to install it.
-   4. Tell me in the chat, not in a plan dialog, what the installer will change outside the repository (~/.config/herdr-app, ~/.claude, ~/.codex, ~/.local/bin, the app icon, a Homebrew package), which of my current settings it replaces, and that Herdr will then approve agent plans by itself until I turn that off. Wait for my OK.
-   5. After my OK, back up first: run `python3 bin/herdr-backup.py backup`, and copy ~/.claude/settings.json and ~/.codex/config.toml, when they exist, to a dated folder outside the repository.
-   6. Run `bin/setup-check.sh --fix` with the Herdr window open. Fix the cause of each ❌ on this machine until it ends with `setup ok`. Ask me before you replace a key binding of my own. Do not change the repository's files to make a check pass.
+   3. If this is not macOS, stop and tell me. Check the required tools: the Herdr window open, hc, herdr-app, Claude Code, Python 3, git, Homebrew and the Xcode Command Line Tools. Check the optional ones: gh, Node and Codex. Tell me what is missing, what it is for and how to install it.
+   4. Tell me, with your question tool or in the chat but not in a plan dialog, what the installer will change outside the repository (~/.config/herdr-app, ~/.claude, ~/.codex, ~/.local/bin, the app icon, a Homebrew package), which of my current settings, mods and layouts it replaces, and that Herdr will then approve agent plans by itself until I turn that off. Wait for my OK.
+   5. After my OK, back up first: run `python3 bin/herdr-backup.py backup`, and copy ~/.claude/settings.json, ~/.codex/config.toml, ~/.config/herdr-app/mods and ~/.config/herdr-app/layouts, when they exist, to a dated folder outside the repository.
+   6. Run `bin/setup-check.sh --fix` with the Herdr window open. Fix the cause of each ❌ on this machine until it ends with `setup ok`. Ask me before you replace a key binding of my own; if I keep mine, its ❌ line may stay. Do not change the repository's files to make a check pass: if a ❌ needs that, stop and tell me.
    7. Leave the automatic account features off. Never commit, push or open a PR, and never ask me for a password or token: tell me which logins I must do myself.
    8. Finish with a short report: what was installed, where the backups are, each ⚠️ line of the check and what I still have to do. Then tell me to go on with "2. Set the Orchestrator folder" in the README.
    ```
 
-This part is done when the check ends with `setup ok`. From then on Herdr approves agent plans by itself (AUTO-APPROVE PLANS); the switch in the Spaces heading turns that off.
+This part is done when the check ends with `setup ok`, or when its only ❌ lines are key bindings you chose to keep. From then on Herdr approves agent plans by itself (AUTO-APPROVE PLANS); the switch in the Spaces heading turns that off.
 
 ### 2. Set the Orchestrator folder
 The mods work now, but the Orchestrator features (Cmd+Shift+O, the PR panel's Fix button, job runs) stay off until Herdr knows the path of your **Orchestrator folder**: the folder with your agent instructions and `bin/herdr-provider`. Set it with the prompt below, which also creates the folder if you have none, or by hand in [Settings > Orchestrator](#settings--orchestrator).
@@ -53,21 +55,21 @@ Configure my Orchestrator folder in Herdr. The Herdr mods are already installed.
 Herdr mods repository: <path of the folder you cloned in part 1>
 Orchestrator folder: <path of your Orchestrator folder, existing or new>
 
-Ask me every question and every OK in the chat, never in a plan dialog: Herdr approves plan dialogs by itself.
+Ask me every question and every OK with your question tool (or in the chat), never in a plan dialog: Herdr approves plan dialogs by itself.
 
 0. Check your own model first. If you are not Claude Opus 5.5 or higher, stop and tell me to switch with /model.
-1. In the mods repository, read README.md ("Settings > Orchestrator" and "Orchestrator provider") and AGENTS.md (INTEGRATION CONTRACT). Run `bin/setup-check.sh`: it must end with `setup ok`. If not, stop and tell me.
-2. Look at the Orchestrator folder. If it has files, tell me what is there and never overwrite one without my OK.
-3. Recommend that I keep it in a private GitHub repository of my own, and ask me which account and name to use, or whether I prefer a simple folder.
+1. In the mods repository, read README.md ("Settings > Orchestrator" and "Orchestrator provider") and AGENTS.md (INTEGRATION CONTRACT). Run `bin/setup-check.sh`: it must end with `setup ok`, or its only ❌ lines are key bindings I chose to keep. If not, stop and tell me.
+2. Look at the Orchestrator folder. If it has files, tell me what is there and never overwrite one without my OK. If it already has an AGENTS.md and an executable bin/herdr-provider whose `workflow` prints a JSON object with values, skip step 4. In step 5 add only what is missing. If it has a remote, tell me whether that repository is private.
+3. If it is not in a private repository yet, recommend that I keep it in a private GitHub repository of my own, and ask me which account and name to use, or whether I prefer a simple folder. The private repository needs `gh`: if it is missing or not logged in, first tell me how to set it up.
 4. Ask me, one question at a time, what you need to write it: the folder that holds my projects, my protected branches, the branches my PRs go to, and how I want the Orchestrator to work.
 5. Show me the files you will add, then create them after my OK:
    - AGENTS.md: the Orchestrator's role and my rules, with a CLAUDE.md that holds only `@AGENTS.md`.
    - bin/herdr-provider, executable: `workflow` prints my values as JSON (at least `workspace`), and any verb it does not answer exits 64.
    - .gitignore: `.env`, `*.local.*` and `.session/`.
-6. If I chose the repository: show me the list of files for the first commit and check that none holds a password, token or key. After my OK, make one commit, create the repository with `gh repo create --private` and push once. Confirm with `gh repo view --json visibility` that it is private. If the folder already has a remote, do not replace it or push to it without asking me.
+6. If I chose a new repository: show me the list of files for the first commit and check that none holds a password, token or key. After my OK, make one commit, create the repository with `gh repo create --private` and push once. Confirm with `gh repo view --json visibility` that it is private. If the folder already has a remote, do not replace it or push to it without asking me.
 7. Set the path: `python3 bin/herdr-settings.py set orchestrator-folder <Orchestrator folder>` in the mods repository. Then `python3 bin/herdr-settings.py status` must show my folder with `exists`, `provider` and `workflow` true and an empty `error`.
-8. Run `bin/setup-check.sh` again: it must end with `setup ok` and say `Orchestrator folder and provider found`.
-9. Finish with a short report: the Orchestrator path, the repository link and its visibility, and what I still have to do. Then tell me to press Cmd+Shift+O to start my first Orchestrator.
+8. Run `bin/setup-check.sh` again: the result must be as in step 1, with the line `Orchestrator folder and provider found`.
+9. Finish with a short report: the Orchestrator path, the repository link and its visibility, and what I still have to do. Then tell me to press Cmd+Shift+O, or to click `+` in the tab bar and choose Orchestrator, to start my first Orchestrator.
 ```
 
 ## Manual install
