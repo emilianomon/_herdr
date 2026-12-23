@@ -4,13 +4,79 @@ Mods and scripts for [Herdr](https://herdr.dev) (`herdr-app`, `hc`): a Spaces si
 
 Every mod works on its own. The Orchestrator features (Cmd+Shift+O, the PR panel's Fix button, provider links, app links, job runs, review projects) turn on when the user points Herdr at an **Orchestrator folder**: a folder of agent instructions that also answers the provider verbs below.
 
-## Install
+## Installation
+
+> [!WARNING]
+> **Use Claude Opus 5.5 or higher for both prompts below.** The agent reads this whole repository, runs its installer and changes your Herdr, Claude Code and Codex settings. Do not use a smaller or older model. Check it with `/model` before you send each prompt.
+
+### 1. Install Herdr and the mods
+1. **Download Herdr**: [Herdr.dmg](https://releases.herdr.dev/app/Herdr.dmg) (macOS, Apple silicon; other options on the [download page](https://herdr.dev/download/)). Drag it to Applications and open it. Or install it from a terminal:
+
+   ```sh
+   curl -fsSL https://releases.herdr.dev/app/install.sh | sh
+   ```
+2. **Prepare the tools**: [Claude Code](https://claude.com/claude-code) (signed in, on a plan with Opus), the Xcode Command Line Tools (`xcode-select --install`; they bring `git` and Python 3), [Homebrew](https://brew.sh), [Node](https://nodejs.org) and the [GitHub CLI](https://cli.github.com) (`gh auth login`). Codex is optional.
+3. **Start Claude Code inside Herdr**: click the `+` in the tab bar and choose Claude Code.
+4. **Choose the model**: type `/model` and pick Opus 5.5 or higher.
+5. **Send this prompt**, with the two `<...>` values filled in:
+
+   ```text
+   Mirror this Herdr setup on my machine.
+
+   Repository: <URL of the GitHub page you are reading>
+   Clone it into: <the folder where you keep your repositories>
+
+   0. Check your own model first. If you are not Claude Opus 5.5 or higher, stop and tell me to switch with /model.
+   1. Clone the repository into that folder. If its folder already exists there, stop and ask me.
+   2. Read README.md, AGENTS.md, .agents/skills/herdr-setup/SKILL.md, models.json, bin/install.sh, bin/tab-namer-install.sh and bin/setup-check.sh in full, and the other files they lead you to. Run nothing from the repository yet.
+   3. Check what this machine has: macOS, the Herdr window open, hc, herdr-app, Claude Code, Codex (optional), Python 3, Node, git, gh, Homebrew and the Xcode Command Line Tools. Tell me what is missing and how to install it.
+   4. Tell me in the chat, not in a plan dialog, what the installer will change outside the repository (~/.config/herdr-app, ~/.claude, ~/.codex, ~/.local/bin, the app icon, a Homebrew package), which of my current settings it replaces, and that Herdr will then approve agent plans by itself until I turn that off. Wait for my OK.
+   5. After my OK, back up first: run `python3 bin/herdr-backup.py backup`, and copy ~/.claude/settings.json and ~/.codex/config.toml, when they exist, to a dated folder outside the repository.
+   6. Run `bin/setup-check.sh --fix` with the Herdr window open. Fix the cause of each ❌ on this machine until it ends with `setup ok`. Ask me before you replace a key binding of my own. Do not change the repository's files to make a check pass.
+   7. Leave the automatic account features off. Never commit, push or open a PR, and never ask me for a password or token: tell me which logins I must do myself.
+   8. Finish with a short report: what was installed, where the backups are, each ⚠️ line of the check and what I still have to do. Then tell me to go on with "2. Set the Orchestrator folder" in the README.
+   ```
+
+This part is done when the check ends with `setup ok`. From then on Herdr approves agent plans by itself (AUTO-APPROVE PLANS); the switch in the Spaces heading turns that off.
+
+### 2. Set the Orchestrator folder
+The mods work now, but the Orchestrator features (Cmd+Shift+O, the PR panel's Fix button, job runs) stay off until Herdr knows the path of your **Orchestrator folder**: the folder with your agent instructions and `bin/herdr-provider`. Set it with the prompt below, which also creates the folder if you have none, or by hand in [Settings > Orchestrator](#settings--orchestrator).
+
+> [!TIP]
+> **Keep this folder in a private GitHub repository of your own, not in a simple folder.** You get a history of your rules, a way to undo a bad change, a backup and the same setup on another machine. Keep it private: it describes your projects and accounts.
+
+Send this prompt to Claude Code inside Herdr, again on Opus 5.5 or higher, with the two `<...>` values filled in:
+
+```text
+Configure my Orchestrator folder in Herdr. The Herdr mods are already installed.
+
+Herdr mods repository: <path of the folder you cloned in part 1>
+Orchestrator folder: <path of your Orchestrator folder, existing or new>
+
+Ask me every question and every OK in the chat, never in a plan dialog: Herdr approves plan dialogs by itself.
+
+0. Check your own model first. If you are not Claude Opus 5.5 or higher, stop and tell me to switch with /model.
+1. In the mods repository, read README.md ("Settings > Orchestrator" and "Orchestrator provider") and AGENTS.md (INTEGRATION CONTRACT). Run `bin/setup-check.sh`: it must end with `setup ok`. If not, stop and tell me.
+2. Look at the Orchestrator folder. If it has files, tell me what is there and never overwrite one without my OK.
+3. Recommend that I keep it in a private GitHub repository of my own, and ask me which account and name to use, or whether I prefer a simple folder.
+4. Ask me, one question at a time, what you need to write it: the folder that holds my projects, my protected branches, the branches my PRs go to, and how I want the Orchestrator to work.
+5. Show me the files you will add, then create them after my OK:
+   - AGENTS.md: the Orchestrator's role and my rules, with a CLAUDE.md that holds only `@AGENTS.md`.
+   - bin/herdr-provider, executable: `workflow` prints my values as JSON (at least `workspace`), and any verb it does not answer exits 64.
+   - .gitignore: `.env`, `*.local.*` and `.session/`.
+6. If I chose the repository: show me the list of files for the first commit and check that none holds a password, token or key. After my OK, make one commit, create the repository with `gh repo create --private` and push once. Confirm with `gh repo view --json visibility` that it is private. If the folder already has a remote, do not replace it or push to it without asking me.
+7. Set the path: `python3 bin/herdr-settings.py set orchestrator-folder <Orchestrator folder>` in the mods repository. Then `python3 bin/herdr-settings.py status` must show my folder with `exists`, `provider` and `workflow` true and an empty `error`.
+8. Run `bin/setup-check.sh` again: it must end with `setup ok` and say `Orchestrator folder and provider found`.
+9. Finish with a short report: the Orchestrator path, the repository link and its visibility, and what I still have to do. Then tell me to press Cmd+Shift+O to start my first Orchestrator.
+```
+
+## Manual install
 1. Install Herdr and open its window.
 2. Clone this repo anywhere and run `bin/install.sh` from it. It installs the mods into `~/.config/herdr-app/mods/` (copies; `HERDR_APP_HOME` overrides the app home), builds the layout `herdr` from the shipped `main`, adds the keys that are still free, links the launchers `herdr-claude` / `herdr-codex` into `~/.local/bin`, writes the agent defaults of `models.json` into the user's Claude Code and Codex settings, and sets the app icon and the notifier.
 3. `bin/setup-check.sh --fix` must end with `setup ok`. After a mod change: `bin/tab-namer-install.sh` (must end with `check passed`).
 4. Optional: add `source <this repo>/bin/env-guard.zsh` to `~/.zshenv` (TRANSCRIPTS in `AGENTS.md`).
 
-Needs: Herdr, Python 3, Node (mod checks), `git`, `gh` (PR panel, space menu PRs), Claude Code and / or Codex.
+Needs: Herdr, Python 3, Node (mod checks), `git`, `gh` (PR panel, space menu PRs), Homebrew and the Xcode Command Line Tools (notifier), Claude Code and / or Codex.
 
 ## Settings > Orchestrator
 Open **Settings (mods)** from Cmd+Shift+P or the gear in the sidebar header: a dialog centered in the window over a dimmed background, with the tabs Orchestrator and Subscriptions (a tab click swaps the dialog; Esc closes it). Tab **Orchestrator**: the folder field, Browse, Clear, Save, Reload provider and a status line (folder found, provider found, workflow values read). The same from a shell:
@@ -130,9 +196,10 @@ Kept in sync with the `herdr-dev` skill specs (`references/`; README IN SYNC rul
 | Item | Mod | What it does |
 |---|---|---|
 | Tab bar | `herdr-tabs` (clone of `tabs`) | Agent name badge after the title (the agent's hc name, also as tooltip; `agent-rows.js`), own right-click menu, pinned tabs (pin icon, kept first, closing one asks first; an Orchestrator alias before every real tab of a space whose Orchestrator lives elsewhere), buttons in the order Notes, Questions, Review, PR, Jobs (icons only, the label as tooltip; PR: open-PR badge; the Files panel is removed; a `⋯` Panels menu on a phone-width window); scrolling the tab strip only scrolls it, never switches the tab |
-| Tab close focus | `tab-pins.js` + `tab-namer` | When the shown tab closes (Cmd+W, X, menu Close, pinned confirm, terminal exit, scripted close), the last active tab that still exists shows next, in any space, not the next tab of the strip; a background close moves no focus. Checks: `node --test herdr-mods/check-tab-close.cjs` |
-| Closed terminals | `tab-pins.js` + `tab-namer` + `herdr-menu` + `bin/closed.py` | Every close from the UI (Cmd+W, the X, menu Close, pane header X, Cmd+Shift+W, picker Ctrl+D, the pane menu's Close pane, the space menu's Close) records the closed terminals (agent session, mode, model, shell screen, app command) and ends their whole process trees, background and `nohup` jobs too; Cmd+Shift+T reopens them. Scripted closes (`herdr-app do`, an Orchestrator's cleanup, shutdown) are not recorded. Checks: `node --test herdr-mods/check-tab-close.cjs`, `python3 -B bin/test-closed.py` |
-| Last tab closes its space | `tab-pins.js` + `tab-namer` + `app-link` + `herdr-picker` | Closing the last tab or last pane of a space (Cmd+W, the tab X, menu Close, pane header X, Cmd+Shift+W = `tab-namer.close-pane`, picker Ctrl+D) closes the space with no "close space?" ask (`tab.close` with `confirmed`; `closePane` routes a space's last pane through `closeTab`). A pinned tab keeps its own confirm. Checks: `node --test herdr-mods/check-tab-close.cjs` |
+| Tab close focus | `tab-pins.js` + `tab-namer` | When the shown tab closes (Cmd+W, X, menu Close, pinned and Orchestrator confirms, terminal exit, scripted close), the last active tab that still exists shows next, in any space, not the next tab of the strip; a background close moves no focus. Checks: `node --test herdr-mods/check-tab-close.cjs` |
+| Closed terminals | `tab-pins.js` + `tab-namer` + `herdr-menu` + `bin/closed.py` | Every close from the UI (Cmd+W, the X, menu Close, pane header X, Cmd+Shift+W, picker Ctrl+D, the pane menu's Close pane, the space menu's Close) records the closed terminals (agent session, mode, model, shell screen, app command) and ends their whole process trees, background and `nohup` jobs too; Cmd+Shift+T reopens them. An Orchestrator asks first (Orchestrator close confirm). Scripted closes (`herdr-app do`, an Orchestrator's cleanup, shutdown) are not recorded. Checks: `node --test herdr-mods/check-tab-close.cjs`, `python3 -B bin/test-closed.py` |
+| Last tab closes its space | `tab-pins.js` + `tab-namer` + `app-link` + `herdr-picker` | Closing the last tab or last pane of a space (Cmd+W, the tab X, menu Close, pane header X, Cmd+Shift+W = `tab-namer.close-pane`, picker Ctrl+D) closes the space with no "close space?" ask (`tab.close` with `confirmed`; `closePane` routes a space's last pane through `closeTab`). A pinned tab and an Orchestrator keep their own confirm. Checks: `node --test herdr-mods/check-tab-close.cjs` |
+| Orchestrator close confirm | `tab-pins.js` + `tab-namer` + `herdr-picker` + `terminal-icon.js` | Every UI close of a tab, pane or space that holds an Orchestrator (a crowned terminal: an agent in the Orchestrator folder or a terminal with live hc children) asks first in the shipped confirm dialog: Enter closes, Esc cancels (Cmd+W, Cmd+Shift+W, the X, the tab / pane / space menus' Close, picker Ctrl+D). Scripted closes (an Orchestrator's cleanup, shutdown, jobs, `herdr-app do`) and core's palette never ask; no Orchestrator folder and no hc children: nothing asks. Checks: `node --test herdr-mods/check-tab-close.cjs` |
 | Orchestrator crown | `terminal-icon.js` | Small gold crown at the top center of Orchestrator icons in tabs, terminal rows, pane headers, aliases and hover-card buttons. Orchestrator = an agent in the Settings Orchestrator folder, or any terminal (agent, shell, app) with live hc children; a shell gets the generic terminal icon with the crown. Recent tabs adds the crowned icon beside the project avatar. |
 | Panel views | `herdr-tabs` + `responsive.js` + `git-graph/review.js`, `herdr-questions`, `space-notes` | Notes, Review and Questions each show contained (their side panel child; in medium / tablet the panel card over the terminals); Notes and Review also expanded (their full dialog). The contained Review lists its files above the diff (30/70, a draggable divider, double click resets). An expand button at the top right of the contained header opens the dialog, a collapse button in the dialog header goes back; the view used last is kept for all spaces (contained first) and the switch keeps the item's state (shown project, unsaved note). Buttons, Cmd+R / E and Cmd+Shift+P open the item in its view; contained copies read their data only while shown. Phone: one full-window view per item. Checks: `node --test herdr-mods/herdr-tabs/check-tabs.cjs` |
 | Space notes | `herdr-tabs` + `space-notes` | The Notes button (right of `+`, left of Questions) opens the side panel's Notes: the shown space's Markdown note (editor only, Markdown colors, soft wrap), autosaved 600 ms after the last key. Closing the space (while Herdr runs) moves its note to a trash purged after 7 days; a shutdown keeps it and the restored space with the same name gets it back; remote spaces have none. Agents write it when asked (`bin/space-note.py append`, SPACE NOTES BY AGENTS); the open panel shows their text at once. Cmd+Shift+P "Open notes" opens the panel. |
@@ -252,4 +319,4 @@ python3 -B bin/check-agnostic.py
 ```
 
 ## Setup on a new machine
-Clone this repo, then `/herdr-setup` (or the Install steps above). A backup of the old machine's Herdr state: `python3 bin/herdr-backup.py backup` there, copy the file over, `python3 bin/herdr-backup.py restore` here with Herdr quit. Subscription accounts are not backed up: add them again in Settings > Subscriptions.
+Clone this repo, then `/herdr-setup` (or the Manual install steps above). A backup of the old machine's Herdr state: `python3 bin/herdr-backup.py backup` there, copy the file over, `python3 bin/herdr-backup.py restore` here with Herdr quit. Subscription accounts are not backed up: add them again in Settings > Subscriptions.

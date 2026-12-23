@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const { integration } = require("./integration-fixture.cjs");
+const { integration, unregistered } = require("./integration-fixture.cjs");
 
 const strip = (file) => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^import .*;.*$/gm, "").replace(/^export (default )?/gm, "");
 
@@ -55,7 +55,7 @@ function world({ spaces, shown, tab, pinned = {}, alias = null }) {
 
 function pins(m) {
   vm.createContext(m.context);
-  return vm.runInContext(`${strip("responsive.js")}\n${strip("terminal-icon.js")}\n${strip("tab-pins.js")}\n({ closeTab, closeTabNow, closeTarget, closePane, closeSpace, closeSpaceNow })`, m.context);
+  return vm.runInContext(`${strip("responsive.js")}\n${strip("terminal-icon.js")}\n${strip("tab-pins.js")}\n({ closeTab, closeTabNow, closeTarget, closePane, closePaneNow, closeSpace, closeSpaceNow })`, m.context);
 }
 
 // tab-namer's track() and lastTab() on the same world (other tick work stubbed).
@@ -304,4 +304,100 @@ test("a record that cannot start ends the terminals", async () => {
   pins(m).closeTab("b");
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(JSON.parse(JSON.stringify(m.kills)), [["kill", "t1"]]);
+});
+
+// ORCHESTRATOR CLOSE CONFIRM: a UI close of an Orchestrator (an agent in the Orchestrator folder, the fixture's "/h",
+// or a local terminal with a live hc child) asks first in the shipped "confirm" dialog (Enter confirms, Esc cancels).
+const orcAgent = { program: { agent: true }, cwd: "/h/sub" };
+const asked = (m) => m.overlays.map((o) => [o.mod, o.kind, o.props.title, o.props.command.name]);
+
+test("an unpinned tab holding an Orchestrator agent asks first; its OK is the recorded tab close", () => {
+  const m = withTerminals(world({ spaces: { s1: ["a", "b"] }, shown: "s1", tab: "a" }), [
+    { pane: "p1", tab: "b", terminal: "t1", ...orcAgent }, { pane: "p2", tab: "a", terminal: "t2" }]);
+  const p = pins(m);
+  p.closeTab("b");
+  assert.deepEqual(asked(m), [["confirm", "dialog", "Close Orchestrator?", "tab-namer.close-pinned-b"]]);
+  assert.match(m.overlays[0].props.detail, /^"tab b" holds an Orchestrator\./);
+  assert.equal(m.runs.length + m.execs.length, 0);
+  p.closeTabNow("b");
+  assert.deepEqual(recorded(m)[0].tabs[0].terminals, ["t1"]);
+  p.closeTab("a");
+  assert.equal(m.overlays.length, 1);
+});
+
+test("a shell with a live hc child is an Orchestrator too; a pinned Orchestrator tab asks once, as an Orchestrator", () => {
+  const m = withTerminals(world({ spaces: { s1: ["a", "b"] }, shown: "s1", tab: "a", pinned: { b: "s1" } }), [
+    { pane: "p1", tab: "b", terminal: "t1" }, { pane: "p2", tab: "a", terminal: "t2" }]);
+  m.context.terminals = () => [{ state: "live", parent: "t2" }];
+  const p = pins(m);
+  p.closeTab("a");
+  p.closeTab("b");
+  assert.deepEqual(asked(m).map((x) => x[2]), ["Close Orchestrator?", "Close pinned tab?"]);
+  m.panes[0] = { ...m.panes[0], ...orcAgent };
+  p.closeTab("b");
+  assert.deepEqual(asked(m)[2], ["confirm", "dialog", "Close Orchestrator?", "tab-namer.close-pinned-b"]);
+});
+
+test("askPinned off (picker Ctrl+D): a pinned tab closes at once, an Orchestrator tab still asks", () => {
+  const m = withTerminals(world({ spaces: { s1: ["a", "b", "c"] }, shown: "s1", tab: "a", pinned: { b: "s1", c: "s1" } }), [
+    { pane: "p1", tab: "b", terminal: "t1" }, { pane: "p2", tab: "c", terminal: "t2", ...orcAgent }]);
+  const p = pins(m);
+  p.closeTab("b", null, { askPinned: false });
+  assert.equal(m.overlays.length, 0);
+  assert.deepEqual(recorded(m)[0].tabs[0].terminals, ["t1"]);
+  p.closeTab("c", null, { askPinned: false });
+  assert.deepEqual(asked(m), [["confirm", "dialog", "Close Orchestrator?", "tab-namer.close-pinned-c"]]);
+  assert.equal(m.execs.length, 1);
+});
+
+test("closePane: an Orchestrator pane in a split asks; closePaneNow records it; other panes close at once", () => {
+  const m = withTerminals(world({ spaces: { s1: ["a"], s2: ["x"] }, shown: "s1", tab: "a" }), [
+    { pane: "p1", tab: "a", terminal: "t1", ...orcAgent }, { pane: "p2", tab: "a", terminal: "t2" }, { pane: "p4", tab: "x", terminal: "t4" }]);
+  const p = pins(m);
+  p.closePane("p1");
+  assert.deepEqual(asked(m), [["confirm", "dialog", "Close Orchestrator?", "tab-namer.close-orc-pane-p1"]]);
+  assert.equal(m.runs.length + m.execs.length, 0);
+  p.closePaneNow("p1");
+  assert.equal(recorded(m)[0].kind, "pane");
+  assert.deepEqual(recorded(m)[0].tabs[0].terminals, ["t1"]);
+  p.closePane("p2");
+  assert.equal(m.overlays.length, 1);
+  assert.deepEqual(recorded(m)[1].tabs[0].terminals, ["t2"]);
+});
+
+test("closePane on a space's last pane that is an Orchestrator asks once (the tab confirm); closePaneNow then closes the tab", () => {
+  const m = withTerminals(world({ spaces: { s1: ["a"], s2: ["x"] }, shown: "s2", tab: "x" }), [
+    { pane: "p1", tab: "a", terminal: "t1", ...orcAgent }, { pane: "p4", tab: "x", terminal: "t4" }]);
+  const p = pins(m);
+  p.closePane("p1");
+  assert.deepEqual(asked(m), [["confirm", "dialog", "Close Orchestrator?", "tab-namer.close-pinned-a"]]);
+  p.closePaneNow("p1");
+  assert.equal(recorded(m)[0].kind, "tab");
+  assert.equal(m.overlays.length, 1);
+});
+
+test("closeSpace names the Orchestrator it holds", () => {
+  const m = withTerminals(world({ spaces: { s1: ["a", "b"], s2: ["x"] }, shown: "s2", tab: "x" }), [
+    { pane: "p1", tab: "a", terminal: "t1" }, { pane: "p2", tab: "b", terminal: "t2", ...orcAgent }, { pane: "p3", tab: "x", terminal: "t3" }]);
+  m.spaces[0].name = "work";
+  m.spaces[1].name = "other";
+  const p = pins(m);
+  p.closeSpace("s1");
+  p.closeSpace("s2");
+  assert.deepEqual(asked(m).map((x) => x[3]), ["tab-namer.close-space-s1", "tab-namer.close-space-s2"]);
+  assert.equal(m.overlays[0].props.detail, '"work" and its 2 tab(s) close, its Orchestrator too; their terminals end (Cmd+Shift+T reopens them).');
+  assert.equal(m.overlays[1].props.detail, '"other" and its 1 tab(s) close; their terminals end (Cmd+Shift+T reopens them).');
+});
+
+test("HERDR IS PUBLIC: no Orchestrator folder and no hc children, nothing asks; a remote terminal never asks", () => {
+  const m = world({ spaces: { s1: ["a", "b", "c"] }, shown: "s1", tab: "a" });
+  Object.assign(m.context, unregistered("/h"));
+  withTerminals(m, [{ pane: "p1", tab: "b", terminal: "t1", ...orcAgent }, { pane: "p2", tab: "a", terminal: "t2" }]);
+  pins(m).closeTab("b");
+  assert.equal(m.overlays.length, 0);
+  assert.equal(m.execs.length, 1);
+  const r = withTerminals(world({ spaces: { s1: ["a", "b"] }, shown: "s1", tab: "a" }), [{ pane: "p1", tab: "b", terminal: "box/t1", ...orcAgent }]);
+  r.context.terminals = () => [{ state: "live", parent: "box/t1" }];
+  pins(r).closeTab("b");
+  assert.equal(r.overlays.length, 0);
 });

@@ -330,7 +330,7 @@ function recordClose(entry) {
     .catch(kill);
 }
 
-// Close a tab now (no pinned ask). Terminals: bin/closed.py parks them and closes what is left of the tab (mod panes);
+// Close a tab now (no pinned or Orchestrator ask). Terminals: bin/closed.py parks them and closes what is left of the tab (mod panes);
 // no terminal: tab.close at once. With `history` (tab-namer), the shown tab's close shows the last active tab in the
 // same UI turn (no blink). LAST TAB CLOSES ITS SPACE WITHOUT ASKING: `confirmed` skips core's
 // "close space?" ask (closed.py sends it too).
@@ -374,7 +374,7 @@ function lastPaneTab(pane, all = spaces(), ps = panes()) {
 
 // Close a pane (Cmd+W in a split tab, pane header X, Cmd+Shift+W, the pane menu). Core's pane.close asks before it
 // closes a space, so a space's last pane closes its tab through closeTab instead (LAST TAB CLOSES ITS SPACE WITHOUT
-// ASKING; there a pinned tab still asks). An Orchestrator pane asks first (its OK runs
+// ASKING; there a pinned or Orchestrator tab still asks). An Orchestrator pane asks first (its OK runs
 // tab-namer.close-orc-pane-<pane id>, closePaneNow); any other pane closes at once.
 export function closePane(pane, history = null) {
   const tab = lastPaneTab(pane);

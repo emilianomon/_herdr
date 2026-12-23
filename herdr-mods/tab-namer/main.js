@@ -218,7 +218,8 @@ export default class TabNamer extends View {
         }
         const orcPane = /^close-orc-pane-(.+)$/.exec(String(c));
         if (orcPane) {
-          try { closePaneNow(orcPane[1], this.history); }
+          // a pane gone while its confirm was open: nothing to close (never a stale pane.close)
+          try { if (panes().some((p) => p.pane === orcPane[1])) closePaneNow(orcPane[1], this.history); }
           catch (e) { console.log(`tab-namer: close-orc-pane failed: ${e}`); }
         }
         const space = /^close-space-(.+)$/.exec(String(c));

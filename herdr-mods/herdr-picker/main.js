@@ -21,7 +21,7 @@ import { agents, spaces, terminals, panes, run, hc, exec, focused, notify, known
 import { spaceIcon } from "./space-icon.js";
 import { AGENTS, defaultAgent, otherAgent, setDefaultAgent } from "./default-agent.js";
 import { displayProgram } from "./terminal-icon.js";
-import { closeTab } from "./tab-pins.js"; // _herdr: Ctrl+D records the tab (CLOSED TERMINALS); an Orchestrator asks first
+import { closeTab } from "./tab-pins.js"; // _herdr: Ctrl+D records the tab (CLOSED TERMINALS); an Orchestrator asks first (ORCHESTRATOR CLOSE CONFIRM)
 import { openPanel, FORCE, viewport } from "./responsive.js"; // _herdr: RESPONSIVE MODES
 import { hasOrchestrator, refreshSettings } from "./settings.js"; // _herdr: the Settings Orchestrator folder
 import { openSettings } from "./settings-frame.js"; // _herdr: SETTINGS DIALOG
