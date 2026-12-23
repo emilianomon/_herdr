@@ -1,7 +1,8 @@
 // Key command "tab-namer.reopen-closed" (cmd-shift-t, keys.json; CLOSED TERMINALS): reopens the
 // most recently closed tab, pane or space (_herdr/bin/closed.py reopen, detached; ./tab-pins.js records every UI close).
-// Key commands "tab-namer.close-pinned-<tab id>" / "tab-namer.close-space-<space id>": the OK of the pinned-tab and
-// space close dialogs (./tab-pins.js closeTab / closeSpace). At app start it runs closed.py sweep once.
+// Key commands "tab-namer.close-pinned-<tab id>" / "tab-namer.close-orc-pane-<pane id>" / "tab-namer.close-space-<space id>":
+// the OK of the tab (pinned or Orchestrator), Orchestrator pane and space close dialogs (./tab-pins.js closeTab /
+// closePane / closeSpace; ORCHESTRATOR CLOSE CONFIRM). At app start it runs closed.py sweep once.
 // Key command "tab-namer.orc-tab" (cmd-shift-o): a new Orchestrator on p1Model's harness
 // (./default-agent.js orchestratorAgent; usage never picks it) in a new tab of the Orchestrator space (named as one of
 // settings.js ORC_SPACES; none: a new space ORC_SPACES[0], never another space), folder ORCHESTRATOR_DIR (the Settings
@@ -58,7 +59,7 @@
 import { View, div } from "gpui-kit";
 import { show_fps_monitor, hide_fps_monitor, fps_monitor_visible } from "gpui-fps";
 import { spaces, panes, agents, terminals, focused, theme, run, nextCommand, setShared, shared, readTextFile, writeTextFile, home, exec, checking, notify, window, layout } from "herdr";
-import { KEY as PINS, SPACE_KEY as SPACE_PINS, closeTab, closeTabNow, closePane, closeSpaceNow, focusTab, order, pruned, pins, spacePins, respacePins, ORDER_KEY as SPACE_ORDER, spaceRanks, respaceOrder, adoptSpaceOrder, PRIORITY_KEY as SPACE_PRIORITY, respacePriorities, spacePriorities, setSpacePriority, spaceGroup, ACTIVITY_KEY as SPACE_ACTIVITY, spaceActivity, markSpaceStops, respaceActivity, loadingSpaces } from "./tab-pins.js";
+import { KEY as PINS, SPACE_KEY as SPACE_PINS, closeTab, closeTabNow, closePane, closePaneNow, closeSpaceNow, focusTab, order, pruned, pins, spacePins, respacePins, ORDER_KEY as SPACE_ORDER, spaceRanks, respaceOrder, adoptSpaceOrder, PRIORITY_KEY as SPACE_PRIORITY, respacePriorities, spacePriorities, setSpacePriority, spaceGroup, ACTIVITY_KEY as SPACE_ACTIVITY, spaceActivity, markSpaceStops, respaceActivity, loadingSpaces } from "./tab-pins.js";
 import { HERDR_DIR } from "./config.js"; // written by bin/tab-namer-install.sh
 import { ORCHESTRATOR_DIR, ORC_SPACES, refreshSettings, watchSettings } from "./settings.js"; // INTEGRATION CONTRACT
 import { panelOverlay } from "./responsive.js"; // RESPONSIVE MODES: the panel overlay
@@ -214,6 +215,11 @@ export default class TabNamer extends View {
         if (pinned) {
           try { closeTabNow(pinned[1], this.history); }
           catch (e) { console.log(`tab-namer: close-pinned failed: ${e}`); }
+        }
+        const orcPane = /^close-orc-pane-(.+)$/.exec(String(c));
+        if (orcPane) {
+          try { closePaneNow(orcPane[1], this.history); }
+          catch (e) { console.log(`tab-namer: close-orc-pane failed: ${e}`); }
         }
         const space = /^close-space-(.+)$/.exec(String(c));
         if (space) {

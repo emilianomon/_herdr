@@ -21,7 +21,7 @@ import { agents, spaces, terminals, panes, run, hc, exec, focused, notify, known
 import { spaceIcon } from "./space-icon.js";
 import { AGENTS, defaultAgent, otherAgent, setDefaultAgent } from "./default-agent.js";
 import { displayProgram } from "./terminal-icon.js";
-import { closeTabNow } from "./tab-pins.js"; // _herdr: Ctrl+D records the tab (CLOSED TERMINALS)
+import { closeTab } from "./tab-pins.js"; // _herdr: Ctrl+D records the tab (CLOSED TERMINALS); an Orchestrator asks first
 import { openPanel, FORCE, viewport } from "./responsive.js"; // _herdr: RESPONSIVE MODES
 import { hasOrchestrator, refreshSettings } from "./settings.js"; // _herdr: the Settings Orchestrator folder
 import { openSettings } from "./settings-frame.js"; // _herdr: SETTINGS DIALOG
@@ -498,7 +498,7 @@ export default class Picker extends View {
         else if (k === "d" && e.modifiers.control) {
           if (sel?.kind === "ctx") {
             this.close();
-            closeTabNow(sel.ctx.id);
+            closeTab(sel.ctx.id, null, { askPinned: false });
           }
         } else return;
         cx.stop_propagation();

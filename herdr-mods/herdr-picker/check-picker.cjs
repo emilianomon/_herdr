@@ -43,7 +43,7 @@ const ctx = vm.createContext({
   props: () => ({ overlay: "ov1" }), closeOverlay: (id) => m.closed.push(id),
   shared: () => null, setShared() {}, layout: () => ({ id: "root", children: [] }),
   window: Object.assign(() => ({ platform: "macos" }), { viewport_size: () => m.size }),
-  spaceIcon: () => null, displayProgram: (a) => ({ name: a.name }), closeTabNow() {},
+  spaceIcon: () => null, displayProgram: (a) => ({ name: a.name }), closeTab() {},
   AGENTS: { claude: { label: "Claude", launcher: "herdr-claude" } }, defaultAgent: () => "claude", otherAgent: () => "claude", setDefaultAgent() {},
 });
 vm.runInContext(strip("../responsive.js"), ctx);
