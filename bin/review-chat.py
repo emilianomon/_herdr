@@ -44,9 +44,11 @@ os.environ.pop("HC_TERMINAL_ID", None)  # sends carry no <hc from=...> wrapper (
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import integration  # noqa: E402  (the Settings Orchestrator folder: where a new Orchestrator starts, its provider)
 import models  # noqa: E402
+import owners  # noqa: E402
 import session as S  # noqa: E402
+from owners import is_orchestrator, space_terminals  # noqa: E402
 
-LABEL = "review.chat"
+LABEL = owners.CHAT_LABEL
 CHAT_ROOT = os.path.join(S.WORKSPACE, ".review-chat")  # under the workspace (trusted folder), outside the repos
 REPORTS = integration.VALUES["reportDir"] or os.path.join(integration.SESSION_DIR, "review-chat")  # the requests a chat sends
 VALID_ID = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -111,12 +113,8 @@ def spaces():
     return ls["spaces"]
 
 
-def space_of(space, all_spaces=None):
-    return next((s for s in (all_spaces if all_spaces is not None else spaces()) if s.get("id") == space), None)
-
-
-def space_terminals(sp):
-    return [t["terminal"] for tab in sp.get("tabs") or [] for t in tab.get("terminals") or [] if t.get("terminal")]
+def space_of(space):
+    return next((s for s in spaces() if s.get("id") == space), None)
 
 
 def task_of(name):
@@ -126,27 +124,12 @@ def task_of(name):
     return {"slug": slug} if isinstance(slug, str) and slug else None
 
 
-def is_orchestrator(row):
-    return bool(row) and integration.in_orchestrator_home(row.get("cwd")) and bool(models.harness_of_app(row.get("agent"))) \
-        and LABEL not in (row.get("labels") or {})
-
-
-def orchestrator_of(sp, all_spaces, live, prefer=None):
+def orchestrator_of(sp, live, prefer=None):
     """The space's Orchestrator, as herdr-mods/hover-summary.js orchestratorOf finds it: prefer when it is a live one (the
-    Review writes it to context.json: the Orchestrator the user looked at, else orchestratorOf), else the first Orchestrator
-    tab of the space, else the Orchestrator most of the space's terminals report to (their hc parent)."""
+    Review writes it to context.json: the Orchestrator the user looked at, else orchestratorOf), else owners.orchestrator_of."""
     if prefer and is_orchestrator(live.get(prefer)):  # the one the Review named (the shown Orchestrator, or orchestratorOf)
         return prefer
-    mine = space_terminals(sp)
-    own = next((a for a in mine if is_orchestrator(live.get(a))), None)
-    if own:
-        return own
-    votes = {}
-    for a in mine:
-        parent = (live.get(a) or {}).get("parent")
-        if parent and is_orchestrator(live.get(parent)):
-            votes[parent] = votes.get(parent, 0) + 1
-    return max(votes, key=votes.get) if votes else None
+    return owners.orchestrator_of(space_terminals(sp), live)
 
 
 def live_rows():
@@ -259,8 +242,7 @@ def start_chat(space, prefer):
     have = sorted(a for a in chat_terminals(live, space))
     if have:
         return {"terminal": have[0], "started": False}
-    all_spaces = spaces()
-    sp = space_of(space, all_spaces)
+    sp = space_of(space)
     if not sp:
         raise Fail(f"no space {space}")
     if sp.get("machine"):
@@ -270,7 +252,7 @@ def start_chat(space, prefer):
     ctx_path = os.path.join(folder, "context.json")
     if not os.path.exists(ctx_path):
         write_json(ctx_path, {"space": space, "spaceName": sp.get("name"), "task": (task or {}).get("slug"),
-                              "orchestrator": orchestrator_of(sp, all_spaces, live, prefer), "projects": [], "shown": None})
+                              "orchestrator": orchestrator_of(sp, live, prefer), "projects": [], "shown": None})
     name = chat_name(sp, live)
     argv = [S.HC, "run", "--json", "--bg", "--no-parent", "--no-notify", "--cwd", folder,
             "--label", f"{LABEL}={space}", "--label", "agent.harness=claude", *(["--name", name] if name else []),
@@ -612,15 +594,14 @@ def send(space, text, summary="", start=False, title=None):
     check_space(space)
     if not (text or "").strip():
         raise Fail("--text is empty")
-    all_spaces = spaces()
-    sp = space_of(space, all_spaces)
+    sp = space_of(space)
     if not sp:
         raise Fail(f"no space {space}")
     live = live_rows()
     ctx = read_context(space)
     task = task_of(sp.get("name"))
     chat = next(iter(sorted(chat_terminals(live, space))), None)
-    orc = orchestrator_of(sp, all_spaces, live, ctx.get("orchestrator"))
+    orc = orchestrator_of(sp, live, ctx.get("orchestrator"))
     if not orc and not start:
         return {"action": "none", "why": f"no Orchestrator in {sp.get('name')}: ask the user, then run again with --start --title"}
     report = write_report(space, sp, task, chat, text, summary, ctx)
@@ -738,11 +719,10 @@ def commit_note(space, note):
     check_space(space)
     if not isinstance(note, dict) or not note_commits(note):
         return {"action": "none", "why": "no commit"}
-    all_spaces = spaces()
-    sp = space_of(space, all_spaces)
+    sp = space_of(space)
     if not sp or sp.get("machine"):
         return {"action": "none", "why": f"no local space {space}"}
-    orc = orchestrator_of(sp, all_spaces, live_rows(), read_context(space).get("orchestrator"))
+    orc = orchestrator_of(sp, live_rows(), read_context(space).get("orchestrator"))
     if not orc:
         return {"action": "none", "why": f"no Orchestrator in {sp.get('name')}"}
     return {"action": post(orc, note_line(sp.get("name"), note)), "terminal": orc}

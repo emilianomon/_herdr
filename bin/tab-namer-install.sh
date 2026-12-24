@@ -11,7 +11,7 @@
 #     herdr-picker, tab-switcher, herdr-questions and herdr-tabs (once, before the tab strip) show a space's project favicon on its avatar: each gets herdr-mods/space-icon.js
 #     and a generated config.js; bin/favicon-collect.py copies the collection (the workflow faviconsDir, favicons/)
 #     to <app home>/mods/herdr-spaces/favicons. herdr-spaces also gets
-#     herdr-mods/hover-summary.js: a hover card on each space / terminal row with a Haiku summary (herdr-menu: its row actions)
+#     herdr-mods/hover-summary.js: a hover card on each space / terminal row with a Haiku summary (herdr-menu: its row actions; herdr-questions: the summary on its cards)
 #     (bin/space-summary.py), and herdr-mods/agent-rows.js (its terminal rows, status marks and badges; herdr-tabs gets it too, for the agent name badge) and herdr-mods/uncommitted.js (uncommitted file counts). herdr-tabs (clone of the shipped tab bar with pinned tabs): it, tab-namer,
 #     herdr-spaces (tab and space pins), app-link (pane header X, closePane), herdr-picker (Ctrl+D) and herdr-menu (clone of
 #     the shipped context menu, the layout's terminal_menu: its Close items are recorded for Cmd+Shift+T) get
@@ -126,7 +126,7 @@ for mod in app-link herdr-picker herdr-spaces herdr-tabs herdr-menu tab-namer ta
 done
 for mod in herdr-settings t3-limits herdr-chrome herdr-picker; do cp "$HERDR_DIR/herdr-mods/settings-frame.js" "$APP_HOME/mods/$mod/"; done  # SETTINGS DIALOG
 for mod in herdr-picker herdr-spaces tab-switcher herdr-questions herdr-tabs; do cp "$HERDR_DIR/herdr-mods/space-icon.js" "$APP_HOME/mods/$mod/"; done
-for mod in herdr-spaces herdr-tabs herdr-menu; do cp "$HERDR_DIR/herdr-mods/hover-summary.js" "$APP_HOME/mods/$mod/"; done
+for mod in herdr-spaces herdr-tabs herdr-menu herdr-questions; do cp "$HERDR_DIR/herdr-mods/hover-summary.js" "$APP_HOME/mods/$mod/"; done
 for mod in herdr-tabs herdr-menu git-graph; do cp "$HERDR_DIR/herdr-mods/review-chat.js" "$APP_HOME/mods/$mod/"; done  # REVIEW CHAT
 cp "$HERDR_DIR/herdr-mods/crown.svg" "$APP_HOME/mods/herdr-tabs/"
 rm -f "$APP_HOME/mods/herdr-tabs/notion.svg"  # the Notion menu icon (removed with the task registry links)
@@ -148,7 +148,7 @@ rm -f "$APP_HOME/mods/tab-namer/questions.js" "$APP_HOME/mods/herdr-picker/quest
 for mod in tab-namer herdr-picker pr-flow; do cp "$HERDR_DIR/herdr-mods/default-agent.js" "$APP_HOME/mods/$mod/"; done
 rm -f "$APP_HOME/mods/git-graph/default-agent.js"  # the Review's Prompt used it (removed)
 for mod in tab-namer git-graph pr-flow; do cp "$HERDR_DIR/herdr-mods/models.js" "$APP_HOME/mods/$mod/"; done  # models.json reader
-for mod in app-link herdr-spaces herdr-tabs herdr-menu; do cp "$HERDR_DIR/herdr-mods/git-head.js" "$APP_HOME/mods/$mod/"; done
+for mod in app-link herdr-spaces herdr-tabs herdr-menu herdr-questions; do cp "$HERDR_DIR/herdr-mods/git-head.js" "$APP_HOME/mods/$mod/"; done
 for mod in git-graph pr-flow; do cp "$HERDR_DIR/herdr-mods/git-operation.js" "$APP_HOME/mods/$mod/"; done
 for mod in git-graph pr-flow; do cp "$HERDR_DIR/herdr-mods/open-vscode.js" "$APP_HOME/mods/$mod/"; rm -f "$APP_HOME/mods/$mod/open-cursor.js"; done  # Open in VS Code (open-cursor.js: its old name)
 for mod in git-graph pr-flow herdr-picker; do cp "$HERDR_DIR/herdr-mods/vscode.svg" "$APP_HOME/mods/$mod/"; done  # VS Code icon

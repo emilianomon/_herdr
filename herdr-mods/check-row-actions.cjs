@@ -29,7 +29,7 @@ const URL_B = "https://docs.example/specs/2";
 
 function fixture(realBranchHelper = false) {
   const program = { agent: true, name: "Codex" };
-  const m = { now: 10000, jobs: [], calls: [], writes: [], branches: { "/w/server-1": "feature/a", "/w/portal-1": "feature/b" },
+  const m = { now: 10000, shared: {}, jobs: [], calls: [], writes: [], branches: { "/w/server-1": "feature/a", "/w/portal-1": "feature/b" },
     origins: { "/w/server-1": "https://github.com/Owner/Server.git", "/w/portal-1": "git@github.com:Owner/Portal.git" },
     provider: { "space-info --space [acme1] batch": { task: "batch", links: [{ title: "Batch issue", url: URL_A, kind: "issue" },
       { title: "Batch spec", url: URL_B, kind: "doc" }] } },
@@ -44,7 +44,7 @@ function fixture(realBranchHelper = false) {
     HoverCard: { new: element }, Popup: { new: (_id, trigger) => element().child(trigger) },
     ...integration("/w/herdr", { provider: m.provider }, "/w/orchestrator"), Date: { now: () => m.now },
     spaces: () => m.spaces, panes: () => m.panes, terminals: () => m.terminals,
-    shared: (key) => (key === "pr-flow.branches" ? m.prs ?? null : key === "pr-flow.accounts" ? m.accounts ?? null : null), setShared() {}, run: (command, args) => m.calls.push({ command, args }), appWindow: () => ({ platform: "macos" }),
+    shared: (key) => (key === "pr-flow.branches" ? m.prs ?? null : key === "pr-flow.accounts" ? m.accounts ?? null : m.shared[key] ?? null), setShared: (key, value) => { m.shared[key] = value; }, run: (command, args) => m.calls.push({ command, args }), appWindow: () => ({ platform: "macos" }),
     localStorage: { getItem: () => null, setItem() {} },
     readTextFile: async (file) => {
       if (file.endsWith("/.git/HEAD")) {
@@ -66,6 +66,7 @@ function fixture(realBranchHelper = false) {
       m.calls.push({ command, args, cwd: options?.cwd });
       if (command === "git") return { code: 0, stdout: m.origins[options.cwd] ?? "" };
       if (command === "python3" && String(args[0]).endsWith("/bin/space-prs.py")) return m.prsReply ?? { code: 1, stdout: "" };
+      if (command === "python3" && m.summaryRun) return m.summaryRun(args);
       if (command === "python3") return { code: 1, stdout: "", stderr: "Summary unavailable" };
       return { code: 0, stdout: "" };
     },
@@ -315,6 +316,7 @@ test("summary results from an obsolete turn cannot replace cached text", async (
   const environment = {
     ...integration("/w/herdr", {}, "/w/orchestrator"), localStorage: { getItem: () => null, setItem() {} },
     spaces: () => m.spaces, panes: () => m.panes, terminals: () => m.terminals,
+    shared: () => null, setShared() {},
     exec: () => new Promise(r => { resolve = r; }),
   };
   const context = vm.createContext(environment);
@@ -354,3 +356,136 @@ test("ordinary hover polling retains metadata and avoids unchanged redraws", asy
   assert.equal(notifications, 0);
 });
 
+// CARD SUMMARIES and SHARED TERMINAL SUMMARIES (hover-summary.js fill, entry, share).
+const SUMMARIES = "hover.terminal-summaries";
+const runs = (m) => m.calls.filter((c) => c.command === "python3").map((c) => c.args.at(-1));
+
+test("fill: missing summaries in order, two at a time, the next as one ends; the text is shared", async () => {
+  const m = fixture(), ends = {};
+  m.shared[SUMMARIES] = { gone: { fp: "x", text: "Closed terminal", at: m.now }, portal: "broken" };
+  m.summaryRun = (args) => new Promise((resolve) => { ends[args.at(-1)] = resolve; });
+  const fill = (cx) => m.h.fill(["orc", "missing", "vps/t1", "server", "portal"], cx, fill);
+  fill(m.cx);
+  assert.deepEqual(runs(m), ["orc", "server"]);
+  fill(m.cx);
+  assert.equal(runs(m).length, 2);
+  ends.orc({ code: 0, stdout: "Goal of orc\n" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(runs(m), ["orc", "server", "portal"]);
+  assert.equal(m.h.terminalSummary("orc").text, "Goal of orc");
+  assert.deepEqual(Object.keys(m.shared[SUMMARIES]), ["orc"]);
+  ends.server({ code: 0, stdout: "Goal of server" });
+  ends.portal({ code: 0, stdout: "Goal of portal" });
+  await m.flush();
+  assert.deepEqual(Object.keys(m.shared[SUMMARIES]).sort(), ["orc", "portal", "server"]);
+  assert.equal(runs(m).length, 3);
+});
+
+test("a summary another mod shared is used with no run, on the hover card too; the newest text wins", async () => {
+  const m = fixture();
+  m.shared[SUMMARIES] = { server: { fp: JSON.stringify([["server", null]]), text: "Shared goal", at: m.now } };
+  m.h.fill(["server"], m.cx);
+  m.h.want("agent:server", ["server"], ["--terminal", "server"], m.cx);
+  await m.flush();
+  assert.deepEqual(runs(m), []);
+  assert.equal(m.h.terminalSummary("server").text, "Shared goal");
+  assert.match(textOf(m.card()), /Shared goal/);
+  m.h.cache["agent:server"] = { fp: "own", text: "Own goal", at: m.now + 1 };
+  assert.equal(m.h.terminalSummary("server").text, "Own goal");
+});
+
+test("a failure here is over once another mod shares the current text", async () => {
+  const m = fixture(), hover = async () => { m.h.want("agent:server", ["server"], ["--terminal", "server"], m.cx); await m.flush(); };
+  await hover();
+  assert.match(textOf(m.card()), /Summary failed/);
+  m.shared[SUMMARIES] = { server: { fp: JSON.stringify([["server", null]]), text: "Shared goal", at: m.now } };
+  let notifications = 0;
+  m.cx.notify = () => notifications++;
+  for (let poll = 0; poll < 2; poll++) m.h.make("agent:server", ["server"], ["--terminal", "server"], m.cx);
+  assert.equal(notifications, 1);
+  assert.match(textOf(m.card()), /Shared goal Updated/);
+  assert.equal(runs(m).length, 1);
+});
+
+test("fill: a text is written again only after a new turn and 10 minutes", async () => {
+  const m = fixture();
+  m.summaryRun = async () => ({ code: 0, stdout: "Goal" });
+  const step = async () => { m.h.fill(["server"], m.cx); await m.flush(); return runs(m).length; };
+  assert.equal(await step(), 1);
+  m.now += 11 * 60000;
+  assert.equal(await step(), 1); // no new turn
+  m.terminals[1].turn = 1;
+  assert.equal(await step(), 2);
+  m.terminals[1].turn = 2;
+  m.now += 9 * 60000;
+  assert.equal(await step(), 2);
+  assert.equal(m.h.terminalSummary("server").text, "Goal");
+  m.now += 60000;
+  assert.equal(await step(), 3);
+});
+
+test("fill: failures in a row wait 30 s, 2, 8, then 30 minutes; a success starts over", async () => {
+  const m = fixture();
+  const step = async () => { m.h.fill(["server"], m.cx); await m.flush(); return runs(m).length; };
+  assert.equal(await step(), 1);
+  assert.deepEqual({ ...m.h.terminalSummary("server") }, { text: "", error: "Summary unavailable" });
+  let n = 1;
+  for (const wait of [30, 120, 480, 1800, 1800]) {
+    m.now += wait * 1000 - 1;
+    assert.equal(await step(), n);
+    m.now += 1;
+    if (wait === 1800 && n === 5) m.summaryRun = async () => ({ code: 0, stdout: "Goal" });
+    assert.equal(await step(), ++n);
+  }
+  assert.deepEqual({ ...m.h.terminalSummary("server") }, { text: "Goal", error: "" });
+  assert.equal(m.h.failed["agent:server"], undefined);
+});
+
+test("fill: a turn that ends during each run starts no run after run, on success or failure", async () => {
+  for (const [reply, expected] of [[{ code: 0, stdout: "Goal" }, 2], [{ code: 1, stdout: "", stderr: "down" }, 3]]) {
+    const m = fixture(), done = (cx) => m.h.fill(["server"], cx, done);
+    m.summaryRun = async () => { m.now += 10000; m.terminals[1].turn = (m.terminals[1].turn ?? 0) + 1; return reply; };
+    for (const end = m.now + 11 * 60000; m.now < end; m.now += 4000) { done(m.cx); await m.flush(); }
+    assert.equal(runs(m).length, expected);
+    assert.equal(m.h.terminalSummary("server").text, reply.stdout);
+  }
+});
+
+test("fill: a run that ends late leaves the newer text of another mod, on success or failure", async () => {
+  for (const reply of [{ code: 0, stdout: "Old goal" }, { code: 1, stdout: "", stderr: "down" }]) {
+    const m = fixture();
+    m.summaryRun = async () => {
+      m.now += 5000;
+      m.shared[SUMMARIES] = { server: { fp: "newer", text: "New goal", at: m.now } };
+      m.now += 5000;
+      return reply;
+    };
+    m.h.fill(["server"], m.cx);
+    await m.flush();
+    assert.equal(m.shared[SUMMARIES].server.text, "New goal");
+    assert.equal(m.h.terminalSummary("server").text, "New goal");
+    assert.equal(m.h.terminalSummary("server").error, "");
+  }
+});
+
+test("fill: a terminal closed during its run leaves no summary", async () => {
+  const m = fixture();
+  m.summaryRun = async () => { m.terminals.splice(1, 1); return { code: 0, stdout: "Late" }; };
+  m.h.fill(["server"], m.cx);
+  await m.flush();
+  assert.equal(m.h.terminalSummary("server").text, "");
+  assert.equal(m.shared[SUMMARIES], undefined);
+});
+
+test("a closed view starts no run and shares nothing", async () => {
+  const m = fixture();
+  let end;
+  m.summaryRun = () => new Promise((resolve) => { end = resolve; });
+  m.h.fill(["server"], m.cx, () => assert.fail("no next run"));
+  m.h.close();
+  end({ code: 0, stdout: "Late" });
+  await m.flush();
+  m.h.fill(["orc"], m.cx);
+  assert.deepEqual(runs(m), ["server"]);
+  assert.equal(m.shared[SUMMARIES], undefined);
+});

@@ -1,5 +1,5 @@
 // _herdr: the checked-out branch of a folder from its git HEAD file: no git process, reads run off the UI thread
-// (readTextFile). Shared by app-link (pane header) and hover-summary.js (hover cards and right-click actions in herdr-spaces, herdr-tabs, herdr-menu);
+// (readTextFile). Shared by app-link (pane header) and hover-summary.js (hover cards and right-click actions in herdr-spaces, herdr-tabs, herdr-menu; card summaries in herdr-questions);
 // bin/tab-namer-install.sh copies this file into those mods.
 //   branchOf(cwd) -> "<branch>", "detached <sha7>" on a detached HEAD, null outside a git repo.
 // Main clone: <repo>/.git/HEAD. Worktree: <worktree>/.git is a file "gitdir: <path>", HEAD is <path>/HEAD.

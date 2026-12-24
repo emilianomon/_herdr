@@ -6,8 +6,8 @@
 // Data: bin/questions.py scan (every SCAN_MS while open; read-only): the meta models it reads (Claude AskUserQuestion,
 // Codex request_user_input, plan approvals, tool permissions, other option dialogs, an unread screen as the fallback,
 // an Orchestrator's question set: QUESTION SETS, answered as a whole and sent back to that Orchestrator; never a
-// question asked only in reply text: QUESTIONS ONLY IN THE QUESTION TOOL) and who is shown (questions only of Orchestrators and top-level agents: a
-// child's question reaches the user through its Orchestrator). An answer: bin/questions.py answer, which reads the
+// question asked only in reply text: QUESTIONS ONLY IN THE QUESTION TOOL) and who is shown (questions only of agents with
+// no owner: QUESTION OWNERS, bin/owners.py). An answer: bin/questions.py answer, which reads the
 // dialog again and refuses a changed one.
 // Keys: Up / Down: rows (options, free text, a multi-select's Next) through every question and widget; Enter: pick and
 // go on (the last answer sends the widget); Space: toggle a multi-select option; 1-9: pick that option; Tab /
@@ -26,8 +26,9 @@
 // All, P1 ... P5, No priority under the header, with counts; several at once, kept in shared herdr-questions.filter for
 // every copy; keys and FIRST STAYS FIRST work on the shown items only. LATER: a widget's Later button (or L) sends it
 // to the end of the whole feed, in the order sent back; kept in shared herdr-questions.later for every copy until it is
-// sent or leaves the feed (questions.js). Source: _herdr/herdr-mods/herdr-questions, installed by
-// bin/tab-namer-install.sh.
+// sent or leaves the feed (questions.js). CARD SUMMARIES: under its head row each card shows its terminal's hover-card
+// summary (hover-summary.js), written without a hover for the cards shown. Source: _herdr/herdr-mods/herdr-questions,
+// installed by bin/tab-namer-install.sh.
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, ScrollHandle } from "gpui-base";
 import { spaces, panes, terminals, run, theme, shared, setShared, exec, props, closeOverlay, window } from "herdr";
@@ -36,6 +37,7 @@ import { terminalIcon, displayProgram } from "./terminal-icon.js";
 import { spacePriorities } from "./tab-pins.js";
 import { openNotice } from "./notices.js";
 import { spaceIcon } from "./space-icon.js";
+import { HoverSummaries } from "./hover-summary.js"; // CARD SUMMARIES
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // SENDING LAYER: the stepped spinner (spinner.js)
 // PANEL VIEWS (responsive.js)
 import { copyShown, panelRoot, panelCopyClose, panelCloseButton, closePanel, wantsFocus, focusLater } from "./responsive.js";
@@ -65,6 +67,7 @@ export default class Questions extends View {
     this.overlay = props()?.overlay ?? null;
     this.handle = cx.focus_handle();
     this.spin = new SpinPool(cx, 2); // SENDING LAYER: one spinner a widget being sent
+    this.summaries = new HoverSummaries(); // CARD SUMMARIES
     if (!this.inPanel) {
       this.handle.focus();
       cx.timer.after(30, () => this.handle.focus());
@@ -130,6 +133,7 @@ export default class Questions extends View {
   close() {
     this.closed = true;
     try { this.spin?.stop(); } catch {}
+    this.summaries?.close();
     try { this.scroll?.release(); } catch {}
     try { this.input?.release(); } catch {}
     if (this.inPanel) { if (props()?.panelOverlay) panelCopyClose(); return; } // PANEL OVERLAY
@@ -165,8 +169,16 @@ export default class Questions extends View {
       }
       if (this.closed) return;
       cx.notify();
+      this.fillSummaries(cx);
       if (this.again) { this.again = false; this.scan(cx); }
     });
+  }
+
+  // CARD SUMMARIES: the shown cards' summaries (the filter's, in feed order), after a scan, a filter change and each run;
+  // only while this copy shows and the window is seen.
+  fillSummaries(cx) {
+    if (this.closed || !this.items || (this.inPanel && !copyShown("questions")) || window()?.visible === false) return;
+    this.summaries.fill(flatItems(this.groups()).map((i) => i.terminal), cx, (cx) => this.fillSummaries(cx));
   }
 
   // A new scan: items kept in their order, drafts and errors of gone items dropped, the cursor kept on its item.
@@ -241,6 +253,7 @@ export default class Questions extends View {
     this.cursor = keepCursor(flat, this.cursor, this.order, this.stepFn());
     this.order = flat.map((i) => i.id);
     this.scrollToCursor();
+    this.fillSummaries(cx);
     cx.notify();
   }
 
@@ -536,7 +549,7 @@ export default class Questions extends View {
     const box = v_flex().id(`qitem-${item.id}`).flex_none().min_w(0).rounded(8).border(1)
       .border_color(selected ? t.accent : t.border).bg(t.background).p(12).gap(8)
       .on_click((_e, cx) => { this.picked = item.id; if (!selected) { this.cursor = { item: item.id, q: this.shownStep(item), row: 0 }; cx.notify(); } })
-      .child(h_flex().min_w(0).gap(6).items_center()
+      .child(v_flex().min_w(0).gap(3).child(h_flex().min_w(0).gap(6).items_center()
         .when(Boolean(icon), (el) => el.child(icon))
         .child(div().flex_none().px(5).rounded(4).border(1).border_color(kindColor).text_size(10).text_color(kindColor).child(kind))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(tabOf(item) || item.terminal))
@@ -553,7 +566,8 @@ export default class Questions extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); this.sendToEnd(item, cx); })))
         .child(h_flex().id(`qopen-${item.id}`).flex_none().px(6).py(1).rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
           .text_size(10.5).text_color(t.muted).tooltip("Show its terminal (⌘O)").child("Open")
-          .on_click((_e, cx) => { cx.stop_propagation(); this.showTerminal(item); })));
+          .on_click((_e, cx) => { cx.stop_propagation(); this.showTerminal(item); })))
+        .when(!item.terminal.includes("/"), (el) => el.child(this.summary(t, item)))); // local terminals, as the hover cards
     if (item.kind === "permission" && item.detail) box.child(this.code(t, item, item.detail, 3));
     if (item.kind === "set" && item.title) box.child(div().min_w(0).whitespace_normal().text_size(13).font_semibold().child(item.title));
     if ((item.kind === "plan" || item.kind === "set" || item.kind === "fallback") && item.detail) box.child(this.code(t, item, item.detail, DETAIL_LINES));
@@ -571,6 +585,15 @@ export default class Questions extends View {
       .child(div().text_size(11.5).text_color("#ffffff").child("Sending…")));
     if (error) box.child(div().whitespace_normal().text_size(11).text_color(t.ansi1).child(error));
     return box;
+  }
+
+  // CARD SUMMARIES: what the tab is for, right below the head row. Two lines are always kept, so a text that arrives
+  // moves no option row under the pointer (only one longer than that does).
+  summary(t, item) {
+    const { text, error } = this.summaries.terminalSummary(item.terminal);
+    return div().id(`qsummary-${item.id}`).min_w(0).min_h(36).whitespace_normal().text_size(11).text_color(text ? t.muted : t.dim)
+      .when(Boolean(!text && error), (el) => el.tooltip(error))
+      .child(text || (error ? "No summary" : "Summarizing…"));
   }
 
   code(t, item, text, lines) {

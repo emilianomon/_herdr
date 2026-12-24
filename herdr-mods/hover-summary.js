@@ -1,10 +1,11 @@
-// Hover summaries (_herdr). Copied into herdr-spaces, herdr-tabs and herdr-menu by bin/tab-namer-install.sh, next to
-// the generated config.js with the _herdr path.
+// Hover summaries (_herdr). Copied into herdr-spaces, herdr-tabs, herdr-menu and herdr-questions by
+// bin/tab-namer-install.sh, next to the generated config.js with the _herdr path.
 // Resting the pointer for 3 s (CARD AFTER 3 S) on a space row or a terminal row (herdr-spaces) or a tab (herdr-tabs)
 // opens a card with ONE paragraph on what it has worked on and is working on now, written by Claude Haiku through
-// bin/space-summary.py (agents' session transcripts, screens, branches). Made on hover only, then cached
+// bin/space-summary.py (agents' session transcripts, screens, branches). Made on hover, then cached
 // (localStorage) until the fingerprint changes: a terminal finishes a turn, or terminals are added /
-// removed. One run per key at a time.
+// removed. One run per key at a time. A terminal's summary is also shared by every mod (SHARED TERMINAL SUMMARIES), and
+// the Questions cards show it without a hover (CARD SUMMARIES, fill).
 // A terminal's card (agent row, plain terminal row, tab) shows its branch under the title (`⎇ <branch>`, from the
 // HEAD file, git-head.js). The card holds no actions (RIGHT-CLICK ACTIONS): "Go to <Orchestrator
 // tab>" (orchestratorOf), the space's links (Orchestrator provider verb space-info) and the open PR (shared
@@ -22,12 +23,21 @@ import { openPanel, isPhone, fitWidth } from "./responsive.js"; // RESPONSIVE MO
 const SCRIPT = `${HERDR_DIR}/bin/space-summary.py`;
 const STORE = "hover.summaries.v3"; // v3: work done only, no state (older ones dropped)
 const KEEP = 7 * 24 * 3600 * 1000; // entries unused this long are dropped
+// SHARED TERMINAL SUMMARIES: localStorage is one mod's own, so a terminal's summary also goes to this shared entry,
+// { <address>: { fp, text, at } }: a terminal summarized by one mod gets no second run (or other wording) in another.
+const SHARED = "hover.terminal-summaries";
+const RETRY_MS = 30 * 1000; // after a failed run
+// CARD SUMMARIES (fill): a Questions panel stays open for hours, so a text is written again at most this often, and
+// failures in a row wait longer.
+const FILL_KEEP = 10 * 60 * 1000, FILL_RETRY = [RETRY_MS, 2 * 60 * 1000, 8 * 60 * 1000, 30 * 60 * 1000];
 const OPEN_MS = 3000; // CARD AFTER 3 S: a card opens only after the pointer rests this long
 // POINTER GUARD (tab cards stayed stuck after the pointer left them): GPUI sends a hover exit
 // only on a mouse move inside the window, so an open card also checks the pointer itself this often.
 const GUARD_MS = 150;
 // Half-open, as GPUI's hitbox test (the far edge pixel is outside, where exitEdge reports an exit).
 const within = (p, b) => Boolean(p && b) && p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
+
+const isEntry = (e) => Boolean(e) && typeof e.text === "string" && Number.isFinite(e.at);
 
 const load = () => {
   try {
@@ -483,7 +493,7 @@ export class HoverSummaries {
     this.locating = new Map();
     this.locationReads = new Map();
     this.hover = null;
-    this.retryAt = {};
+    this.failed = {}; // key -> { n, at }: failed runs in a row, the last one's time
     this.closed = false;
     this.visible = new Set();
     const now = Date.now();
@@ -635,8 +645,62 @@ export class HoverSummaries {
     const snapshot = sidebarSnapshot();
     // The branch line only: a terminal card's own folder (the actions are read by the right-click menus, rowActions).
     this.locateMany(new Set(key.startsWith("agent:") ? [key.slice(6)] : []), cx, refresh === true, snapshot);
-    const fp = fingerprint(addresses, snapshot.byAddress);
-    if (this.cache[key]?.fp === fp || this.busy.has(key) || this.busy.size >= 2 || Date.now() < (this.retryAt[key] ?? 0)) return;
+    this.make(key, addresses, args, cx, snapshot.byAddress);
+  }
+
+  // The newest summary of a key: this mod's own or, for a terminal, the shared one.
+  entry(key) {
+    const own = this.cache[key];
+    const other = key.startsWith("agent:") ? shared(SHARED)?.[key.slice(6)] : null;
+    return isEntry(other) && !(own?.at >= other.at) ? other : own;
+  }
+
+  // SHARED TERMINAL SUMMARIES: entries of closed terminals and those older than KEEP go at each write.
+  share(address, entry) {
+    const live = new Set(terminals().filter((x) => !x.state || x.state === "live").map((x) => x.address));
+    const kept = Object.entries(shared(SHARED) ?? {}).filter(([a, e]) => live.has(a) && isEntry(e) && Date.now() - e.at <= KEEP);
+    setShared(SHARED, { ...Object.fromEntries(kept), [address]: entry });
+  }
+
+  // CARD SUMMARIES: the summaries of `addresses` (the Questions cards, in order) without a hover: missing ones, and those
+  // older than FILL_KEEP whose terminal finished a turn since. `done(cx)` runs after each run, to start the next ones.
+  fill(addresses, cx, done) {
+    if (this.closed) return;
+    const byAddress = new Map(terminals().map((x) => [x.address, x]));
+    for (const address of addresses) {
+      if (!byAddress.has(address) || address.includes("/")) continue; // gone, or on another machine
+      const key = `agent:${address}`, entry = this.entry(key), failed = this.failed[key];
+      if (entry && Date.now() - entry.at < FILL_KEEP) continue;
+      if (failed && Date.now() < failed.at + FILL_RETRY[Math.min(failed.n, FILL_RETRY.length) - 1]) continue;
+      this.make(key, [address], ["--terminal", address], cx, byAddress, { card: true, done });
+    }
+  }
+
+  // What a Questions card shows of a terminal: { text, error }, both empty while its first run is due or running.
+  terminalSummary(address) {
+    const key = `agent:${address}`;
+    return { text: this.entry(key)?.text ?? "", error: this.errors[key] ?? "" };
+  }
+
+  // One run of bin/space-summary.py, when the text is missing or stale; at most two at a time. A turn that ends during the
+  // run makes its result obsolete, except for a Questions card (`card`): a terminal that keeps finishing turns would start
+  // one run after another there, so its text and its failure count (FILL_KEEP, FILL_RETRY) while it is open and no other
+  // mod shared a newer text meanwhile.
+  make(key, addresses, args, cx, byAddress, { card = false, done } = {}) {
+    const fp = fingerprint(addresses, byAddress), failed = this.failed[key];
+    // Current text, also one another mod shared: an older failure here is over.
+    if (this.entry(key)?.fp === fp) {
+      const shown = this.errors[key];
+      delete this.errors[key];
+      delete this.failed[key];
+      if (shown) cx.notify();
+      return;
+    }
+    if (this.busy.has(key) || this.busy.size >= 2 || (failed && Date.now() < failed.at + RETRY_MS)) return;
+    const started = Date.now();
+    const counts = () => !this.closed && (card
+      ? terminals().some((x) => x.address === addresses[0]) && !(this.entry(key)?.at > started)
+      : fingerprint(addresses) === fp);
     this.busy.add(key);
     delete this.errors[key];
     cx.spawn(async (cx) => {
@@ -644,18 +708,20 @@ export class HoverSummaries {
         const r = await exec("python3", [SCRIPT, ...args]);
         const text = r.stdout.trim();
         if (r.code !== 0 || !text) throw new Error((r.stderr || r.stdout).trim().split("\n").pop() || `exit ${r.code}`);
-        if (this.closed || fingerprint(addresses) !== fp) return;
+        if (!counts()) return;
         this.cache[key] = { fp, text, at: Date.now() };
         this.save();
+        delete this.failed[key];
+        if (key.startsWith("agent:")) this.share(key.slice(6), this.cache[key]);
       } catch (e) {
-        if (!this.closed && fingerprint(addresses) === fp) {
+        if (counts()) {
           this.errors[key] = String(e.message ?? e);
-          this.retryAt[key] = Date.now() + 30000;
+          this.failed[key] = { n: (this.failed[key]?.n ?? 0) + 1, at: Date.now() };
         }
       }
       finally {
         this.busy.delete(key);
-        if (!this.closed) cx.notify();
+        if (!this.closed) { cx.notify(); done?.(cx); }
       }
     });
     cx.notify();
@@ -724,7 +790,7 @@ export class HoverSummaries {
   }
 
   card(id, key, title, t, anchor) {
-    const entry = this.cache[key];
+    const entry = this.entry(key);
     // A terminal's card: its branch (HEAD file, read on hover by locate).
     const branch = key.startsWith("agent:") ? this.where[key.slice(6)]?.branch ?? null : null;
     const busy = this.busy.has(key);

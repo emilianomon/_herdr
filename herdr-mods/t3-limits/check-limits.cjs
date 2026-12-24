@@ -778,8 +778,8 @@ test("Claude: a snapshot older than the windows shown keeps them", async () => {
 test("rotation: the tab shows the Auto rotate switch with its last decision and flips it", async () => {
   const m = accountMachine();
   const status = (enabled) => ({ stdout: JSON.stringify({ runner: { lastTick: m.now - 60000 }, providers: { claude: {
-    enabled, hold: null, decision: { action: "alert", reason: "Work 5h 85%, no better account" },
-    lastSwitch: { from: "bbbbbbbbbbbb", to: "aaaaaaaaaaaa", at: m.now - 600000, reason: "Side 5h 81%" } } } }) });
+    enabled, hold: null, decision: { action: "alert", reason: "Work 5h 99%, no free account" },
+    lastSwitch: { from: "bbbbbbbbbbbb", to: "aaaaaaaaaaaa", at: m.now - 600000, reason: "Side 5h 99%" } } } }) });
   let on = true;
   featurePrograms(m, { "account-rotate.py status": () => status(on),
     "account-rotate.py feature claude enabled off": () => { on = false; return { stdout: "{}" }; },
@@ -788,7 +788,7 @@ test("rotation: the tab shows the Auto rotate switch with its last decision and 
   await m.openSubs();
   const words = texts(m.section("claude")).join(" ");
   assert.equal(texts(find(m.tree, "limits-feature-claude-enabled-btn"))[0], "On");
-  assert.ok(words.includes("Rotated to Work 10m ago: Side 5h 81%") && words.includes("Work 5h 85%, no better account"), words);
+  assert.ok(words.includes("Rotated to Work 10m ago: Side 5h 99%") && words.includes("Work 5h 99%, no free account"), words);
   m.click("limits-feature-claude-enabled-btn");
   await m.settle();
   assert.ok(plain(m.execs).some((e) => e.join(" ").includes("account-rotate.py feature claude enabled off")));
@@ -856,7 +856,7 @@ test("an account request whose command reached another copy still runs once", as
 
 test("rotation: a last round older than 5 min shows in the tab", async () => {
   const m = accountMachine();
-  const status = { stdout: JSON.stringify({ runner: { lastTick: m.now - 12 * 60000 }, providers: { claude: { enabled: true, hold: null, decision: { action: "stay", reason: "under the limits" } } } }) };
+  const status = { stdout: JSON.stringify({ runner: { lastTick: m.now - 12 * 60000 }, providers: { claude: { enabled: true, hold: null, decision: { action: "stay", reason: "manual choice held" } } } }) };
   featurePrograms(m, { "account-rotate.py status": () => status });
   await m.start();
   await m.openSubs();
@@ -865,7 +865,7 @@ test("rotation: a last round older than 5 min shows in the tab", async () => {
 
 test("rotation: no round at all for 5 min shows in the tab", async () => {
   const m = accountMachine();
-  const status = { stdout: JSON.stringify({ runner: { lastTick: null }, providers: { claude: { enabled: true, hold: null, decision: { action: "stay", reason: "under the limits" } } } }) };
+  const status = { stdout: JSON.stringify({ runner: { lastTick: null }, providers: { claude: { enabled: true, hold: null, decision: { action: "stay", reason: "manual choice held" } } } }) };
   featurePrograms(m, { "account-rotate.py status": () => status });
   await m.start();
   await m.openSubs();

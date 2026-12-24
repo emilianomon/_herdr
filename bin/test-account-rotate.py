@@ -41,13 +41,14 @@ def views(spec, ps=None, now=NOW):
     return [R.view("claude", acct(aid, live), ps, now, FAMS) for aid, (live, _) in spec.items()], ps
 
 
-class Tiers(unittest.TestCase):
-    def test_tiers_and_exclusions(self):
-        vs, _ = views({"a": (True, windows(10, 10)), "b": (False, windows(96, 10)), "c": (False, windows(10, 85)),
+class States(unittest.TestCase):
+    def test_states_and_exclusions(self):
+        vs, _ = views({"a": (True, windows(98.9, 98.9)), "b": (False, windows(99, 10)), "c": (False, windows(10, 99)),
                        "d": (False, windows(10, 100)), "e": (False, None)})
-        self.assertEqual([v["tier"] for v in vs], ["A", "B", "C", None, None])
-        self.assertEqual(vs[3]["why"], "at its limit")
+        self.assertEqual([v["state"] for v in vs], ["free", "limit", "limit", "limit", None])
+        self.assertEqual([v["hard"] for v in vs], [False, False, False, True, False])
         self.assertEqual(vs[4]["why"], "not read yet")
+        self.assertTrue(R.HOT_LONG < R.HOT_SHORT < R.LIMIT < R.HARD)
 
     def test_stale_reading_and_pending_login_are_excluded(self):
         ps = {"readings": {"a": {"windows": windows(), "checkedAt": NOW - R.STALE - M}}}
@@ -55,117 +56,100 @@ class Tiers(unittest.TestCase):
         self.assertEqual(R.view("claude", acct("a", pending=True), ps, NOW, FAMS)["why"], "sign-in pending")
 
     def test_window_past_its_reset_counts_empty(self):
-        vs, _ = views({"a": (True, windows(95, 10, five_reset=-M))})
-        self.assertEqual(vs[0]["tier"], "A")
-        self.assertEqual(vs[0]["short"], 0)
+        vs, _ = views({"a": (True, windows(100, 10, five_reset=-M)), "b": (False, windows(10, 100, week_reset=-M))})
+        self.assertEqual([(v["state"], v["raw"]) for v in vs], [("free", 10), ("free", 10)])
+        self.assertIsNone(vs[1]["longReset"])
 
     def test_model_windows_gate_only_for_families_in_use(self):
-        ws = windows(10, 10, model=("opus", 90))
-        self.assertEqual(R.view("claude", acct("a"), {"readings": {"a": {"windows": ws, "checkedAt": NOW}}}, NOW,
-                                {"opus"})["tier"], "C")
-        self.assertEqual(R.view("claude", acct("a"), {"readings": {"a": {"windows": ws, "checkedAt": NOW}}}, NOW,
-                                {"sonnet"})["tier"], "A")
+        ps = {"readings": {"a": {"windows": windows(10, 10, model=("opus", 99)), "checkedAt": NOW}}}
+        self.assertEqual(R.view("claude", acct("a"), ps, NOW, {"opus"})["state"], "limit")
+        self.assertEqual(R.view("claude", acct("a"), ps, NOW, {"sonnet"})["state"], "free")
 
     def test_monthly_spend_marks_extra_usage_but_does_not_gate(self):
-        vs, _ = views({"a": (True, windows(10, 10, extra=95))})
+        vs, _ = views({"a": (True, windows(10, 10, extra=99))})
         self.assertTrue(vs[0]["extra"])
-        self.assertEqual(vs[0]["tier"], "A")
+        self.assertEqual(vs[0]["state"], "free")
 
-    def test_burn_rate_projects_the_live_account(self):
-        ps = {"history": {"a": [[NOW - 10 * M, {"five_hour": 74}], [NOW - M, {"five_hour": 92}]]}}
-        vs, _ = views({"a": (True, windows(92, 10))}, ps)
-        self.assertEqual(vs[0]["tier"], "B")  # 2 points a minute x HORIZON passes 95
-        self.assertGreater(vs[0]["short"], 95)
+    def test_a_monthly_limit_gates_but_never_sets_the_order(self):
+        def codex(monthly, week_reset=3 * D):
+            ws = [R.win("primary", "5h", 5, NOW + H, 300), R.win("secondary", "Weekly", 5, week_reset and NOW + week_reset, 10080),
+                  R.win("individual", "Monthly credit limit", monthly, NOW + D, 43200)]
+            return R.view("codex", acct("a"), {"readings": {"a": {"windows": ws, "checkedAt": NOW}}}, NOW, FAMS)
+        self.assertEqual((codex(20)["state"], codex(20)["longReset"]), ("free", NOW + 3 * D))
+        self.assertIsNone(codex(20, week_reset=None)["longReset"])
+        self.assertEqual(codex(99)["state"], "limit")
+        only = [R.win("primary", "Monthly", 5, NOW + D, 43200)]  # a plan with no weekly window comes last
+        v = R.view("codex", acct("a"), {"readings": {"a": {"windows": only, "checkedAt": NOW}}}, NOW, FAMS)
+        self.assertEqual((v["state"], v["longReset"]), ("free", None))
 
-    def test_5h_rotates_at_95_and_weekly_at_80(self):
-        vs, _ = views({"a": (True, windows(94, 79)), "b": (False, windows(95, 10)), "c": (False, windows(10, 80))})
-        self.assertEqual([v["tier"] for v in vs], ["A", "B", "C"])
-        self.assertTrue(R.SOFT_LONG < R.SOFT_SHORT < R.HARD)
-        self.assertTrue(R.HOT_SHORT < R.SOFT_SHORT and R.HOT_LONG < R.SOFT_LONG)
-
-    def test_rate_ignores_points_before_a_reset(self):
-        hist = [[NOW - 20 * M, {"w": 90}], [NOW - 10 * M, {"w": 2}], [NOW - M, {"w": 11}]]
-        self.assertAlmostEqual(R.rate(hist, "w", NOW), 1.0)
-        self.assertEqual(R.rate([[NOW - M, {"w": 5}], [NOW, {"w": 9}]], "w", NOW), 0.0)  # span too short
+    def test_a_window_that_has_not_started_has_no_reset(self):
+        def reset(used, at, mins=10080):
+            ws = [R.win("secondary", "Weekly", used, at, mins)]
+            return R.view("codex", acct("a"), {"readings": {"a": {"windows": ws, "checkedAt": NOW - 9 * M}}}, NOW, FAMS)["longReset"]
+        self.assertIsNone(reset(0, NOW - 9 * M + 7 * D))  # unused: the reading's time plus 7 days, moving with it
+        self.assertEqual(reset(1, NOW - 9 * M + 7 * D), NOW - 9 * M + 7 * D)
+        self.assertEqual(reset(0, NOW + 6 * D), NOW + 6 * D)
 
 
 class Decide(unittest.TestCase):
-    def decide(self, spec, ps=None, working=False):
+    def decide(self, spec, ps=None):
         vs, ps = views(spec, ps)
-        return R.decide(vs, ps, NOW, lambda: working)
+        return R.decide(vs, ps)
 
-    def test_live_in_tier_a_stays(self):
-        d = self.decide({"a": (True, windows(70, 50)), "b": (False, windows(0, 0))})
+    def test_soonest_weekly_reset_wins_whatever_the_use(self):
+        d = self.decide({"a": (True, windows(90, 98, week_reset=D)), "b": (False, windows(0, 0, week_reset=5 * D))})
         self.assertEqual(d["action"], "stay")
-        d = self.decide({"a": (True, windows(90, 20)), "b": (False, windows(0, 0))})
-        self.assertEqual(d["action"], "stay")  # a 5h at 90 is still under its 95
+        d = self.decide({"a": (True, windows(0, 0, week_reset=5 * D)), "b": (False, windows(90, 98, week_reset=D)),
+                         "c": (False, windows(0, 0, week_reset=2 * D))})
+        self.assertEqual((d["action"], d["to"], d["kind"]), ("switch", "b", "preferred"))
+        self.assertEqual(d["reason"], "B's weekly window ends first")
 
-    def test_out_of_a_goes_to_the_best_a(self):
-        d = self.decide({"a": (True, windows(96, 20)), "b": (False, windows(10, 60, week_reset=5 * D)),
-                         "c": (False, windows(10, 50, week_reset=2 * D))})
-        self.assertEqual((d["action"], d["to"], d["kind"]), ("switch", "c", "limit"))
+    def test_leaves_at_99_of_either_window_for_the_next_soonest_free_one(self):
+        others = {"b": (False, windows(10, 60, week_reset=5 * D)), "c": (False, windows(10, 50, week_reset=2 * D)),
+                  "d": (False, windows(99, 5, week_reset=30 * H)), "e": (False, windows(5, 99, week_reset=30 * H)),
+                  "f": (False, None)}
+        for five, week, reason in ((99, 20, "A 5h 99%"), (20, 99, "A weekly 99%")):
+            d = self.decide({"a": (True, windows(five, week, week_reset=D)), **others})
+            self.assertEqual((d["action"], d["to"], d["kind"], d["reason"]), ("switch", "c", "limit", reason))
+        self.assertEqual(self.decide({"a": (True, windows(98.9, 98.9, week_reset=D)), **others})["action"], "stay")
 
-    def test_under_prefer_comes_before_soonest_reset(self):
-        d = self.decide({"a": (True, windows(96, 20)), "b": (False, windows(10, 75, week_reset=D)),
-                         "c": (False, windows(10, 30, week_reset=5 * D))})
+    def test_returns_once_the_5h_window_clears_even_right_after_a_switch(self):
+        live = (True, windows(40, 40, week_reset=5 * D))
+        ps = {"lastSwitch": {"at": NOW - M}}
+        spec = {"a": (False, windows(99, 40, five_reset=M, week_reset=D)), "b": live}
+        self.assertEqual(self.decide(spec, ps)["action"], "stay")
+        spec["a"] = (False, windows(99, 40, five_reset=-M, week_reset=D))  # the same reading, its reset time passed
+        d = self.decide(spec, ps)
+        self.assertEqual((d["action"], d["to"], d["kind"]), ("switch", "a", "preferred"))
+
+    def test_equal_resets_keep_the_live_account_else_the_lowest_weekly(self):
+        near = 3 * D - R.SAME_RESET
+        self.assertEqual(self.decide({"a": (True, windows(50, 50)), "b": (False, windows(0, 0, week_reset=near))})["action"],
+                         "stay")
+        self.assertEqual(self.decide({"a": (True, windows(50, 50)), "b": (False, windows(0, 0, week_reset=near - M))})["to"],
+                         "b")
+        d = self.decide({"a": (True, windows(99, 20)), "b": (False, windows(10, 60, week_reset=near)),
+                         "c": (False, windows(10, 30))})
         self.assertEqual(d["to"], "c")
-        d = self.decide({"a": (True, windows(96, 20)), "b": (False, windows(88, 30, week_reset=D)),
-                         "c": (False, windows(84, 30, week_reset=5 * D))})
-        self.assertEqual(d["to"], "c")  # a 5h at 85+ is not preferred
 
-    def test_running_5h_window_breaks_a_tie(self):
-        d = self.decide({"a": (True, windows(96, 20)), "b": (False, windows(0, 30, five_reset=None)),
-                         "c": (False, windows(5, 30))})
-        self.assertEqual(d["to"], "c")
+    def test_an_account_with_no_weekly_reset_comes_last(self):
+        none, some = windows(0, 0, week_reset=None), windows(50, 50, week_reset=6 * D)
+        self.assertEqual(self.decide({"a": (True, none), "b": (False, some)})["to"], "b")
+        self.assertEqual(self.decide({"a": (True, some), "b": (False, none)})["action"], "stay")
+        self.assertEqual(self.decide({"a": (True, windows(99, 5)), "b": (False, none)})["to"], "b")
+        self.assertEqual(self.decide({"a": (True, none), "b": (False, none)})["action"], "stay")
 
-    def test_spend_the_5h_before_the_weekly(self):
-        d = self.decide({"a": (True, windows(10, 85)), "b": (False, windows(96, 40)), "c": (False, windows(10, 82))})
-        self.assertEqual((d["action"], d["to"], d["kind"]), ("switch", "b", "limit"))
+    def test_no_free_account_alerts_and_stops_only_at_the_hard_limit_on_extra_usage(self):
+        full = (False, windows(100, 20))
+        for live, stop in ((windows(100, 20, extra=0), True), (windows(99, 20, extra=0), False), (windows(100, 20), False)):
+            d = self.decide({"a": (True, live), "b": full})
+            self.assertEqual((d["action"], d["stop"]), ("alert", stop))
 
-    def test_lowest_5h_among_tier_b(self):
-        d = self.decide({"a": (True, windows(10, 90)), "b": (False, windows(99, 40)), "c": (False, windows(96, 40))})
-        self.assertEqual(d["to"], "c")
-
-    def test_lateral_move_needs_ten_points_and_no_dwell(self):
-        spec = {"a": (True, windows(10, 95)), "b": (False, windows(10, 84))}
-        self.assertEqual(self.decide(spec)["action"], "switch")
-        self.assertEqual(self.decide({"a": (True, windows(10, 90)), "b": (False, windows(10, 84))})["action"], "alert")
-        self.assertEqual(self.decide(spec, {"lastSwitch": {"at": NOW - 5 * M}})["action"], "alert")
-        self.assertEqual(self.decide({"a": (True, windows(99, 20)), "b": (False, windows(95, 20))})["action"], "switch")
-        self.assertEqual(self.decide({"a": (True, windows(97, 20)), "b": (False, windows(95, 20))})["action"], "alert")
-        burning = {"history": {"a": [[NOW - 10 * M, {"five_hour": 74}], [NOW - M, {"five_hour": 92}]]}}
-        self.assertEqual(self.decide({"a": (True, windows(92, 20)), "b": (False, windows(95, 20))}, burning)["action"],
-                         "alert")  # projected 98, but only 92 used: 95 is no gain
-
-    def test_limit_switch_ignores_dwell(self):
-        d = self.decide({"a": (True, windows(96, 20)), "b": (False, windows(5, 5))}, {"lastSwitch": {"at": NOW - M}})
-        self.assertEqual(d["action"], "switch")
-
-    def test_nothing_better_alerts_and_stops_on_extra_usage(self):
-        d = self.decide({"a": (True, windows(100, 20, extra=0)), "b": (False, windows(100, 20))})
-        self.assertEqual(d["action"], "alert")
-        self.assertTrue(d["stop"])
-        d = self.decide({"a": (True, windows(100, 20)), "b": (False, windows(100, 20))})
-        self.assertFalse(d["stop"])
-
-    def test_never_switches_to_an_account_at_its_limit(self):
-        d = self.decide({"a": (True, windows(90, 85)), "b": (False, windows(100, 10))})
-        self.assertEqual(d["action"], "alert")
-
-    def test_proactive_switch_when_idle(self):
-        spec = {"a": (True, windows(10, 20, week_reset=5 * D)), "b": (False, windows(0, 40, week_reset=10 * H))}
-        d = self.decide(spec)
-        self.assertEqual((d["action"], d["to"], d["kind"]), ("switch", "b", "proactive"))
-        self.assertEqual(self.decide(spec, working=True)["action"], "stay")
-        self.assertEqual(self.decide(spec, {"lastSwitch": {"at": NOW - M}})["action"], "stay")
-        self.assertEqual(self.decide({"a": spec["a"], "b": (False, windows(0, 75, week_reset=10 * H))})["action"], "stay")
-        self.assertEqual(self.decide({"a": spec["a"], "b": (False, windows(75, 40, week_reset=10 * H))})["action"], "stay")
-
-    def test_manual_choice_holds_while_in_tier_a(self):
-        spec = {"a": (True, windows(10, 20, week_reset=5 * D)), "b": (False, windows(0, 40, week_reset=10 * H))}
+    def test_manual_choice_holds_until_its_limit(self):
+        spec = {"a": (True, windows(98, 98, week_reset=5 * D)), "b": (False, windows(0, 40, week_reset=D))}
         self.assertEqual(self.decide(spec, {"hold": "a"})["reason"], "manual choice held")
-        d = self.decide({"a": (True, windows(96, 20)), "b": (False, windows(0, 0))}, {"hold": "a"})
-        self.assertEqual(d["action"], "switch")
+        spec["a"] = (True, windows(99, 20, week_reset=5 * D))
+        self.assertEqual(self.decide(spec, {"hold": "a"})["to"], "b")
 
     def test_unread_live_account_waits(self):
         self.assertEqual(self.decide({"a": (True, None), "b": (False, windows())})["action"], "wait")
@@ -329,11 +313,11 @@ class Migrate(unittest.TestCase):
             p.stop()
 
     def pending(self, at=NOW - M, **kw):
-        return {"pending": {"from": "a", "to": "b", "at": at, "fromRaw": 80, "terminals": list(self.terms), "done": {},
+        return {"pending": {"from": "a", "to": "b", "at": at, "terminals": list(self.terms), "done": {},
                             **kw}}
 
-    def old(self, tier="B", raw=80):
-        return [{"id": "a", "tier": tier, "raw": raw}]
+    def old(self, state="limit", raw=80, spend=0.0, at=NOW):
+        return [{"id": "a", "state": state, "raw": raw, "spend": spend, "checkedAt": at}]
 
     def test_claude_follows_the_switch_only_limited_agents_continue(self):
         ps = self.pending()
@@ -356,7 +340,7 @@ class Migrate(unittest.TestCase):
         R.migrate("claude", ps, self.old(), {}, NOW, False)
         self.assertEqual(self.calls, [], "a terminal is told once")
         self.calls.clear()
-        R.migrate("codex", self.pending(), self.old("A", 50), {}, NOW, True)
+        R.migrate("codex", self.pending(), self.old("free", 50), {}, NOW, True)
         self.assertFalse([c for c in self.calls if c[0] == "run"], "only Claude sessions are tied to an account")
 
     def test_claude_refused_message_waits_while_account_moves_are_off(self):
@@ -369,19 +353,58 @@ class Migrate(unittest.TestCase):
         self.assertEqual([r for r in rows if r["terminal"] == "t1"], [{"terminal": "t1", "action": "wait", "why": "account moves off"}])
 
     def test_claude_escalates_when_the_old_account_keeps_rising(self):
-        ps = self.pending(at=NOW - R.FOLLOW_GRACE)
-        R.migrate("claude", ps, self.old("B", 83), {}, NOW, False)
-        self.assertTrue(ps["pending"]["escalated"])
-        self.assertEqual(sorted(c[1] for c in self.calls if c[0] == "relaunch"), ["t1", "t2", "t4"])
+        # (use, extra usage) in the first settled reading and at FOLLOW_GRACE; a move at 99 can only see 100.
+        for base, later, want in (((99, 0), (100, 0), True), ((80, 0), (83, 0), True), ((100, 5), (100, 6), True),
+                                  ((80, 0), (82, 0), False), ((99, 0), (99, 0), False), ((100, 5), (100, 5), False)):
+            self.calls.clear()
+            at = NOW - R.FOLLOW_GRACE
+            ps = self.pending(at=at)
+            R.migrate("claude", ps, self.old("limit", 50, at=at + M), {}, at + M, False)  # not settled yet
+            self.assertNotIn("base", ps["pending"])
+            R.migrate("claude", ps, self.old("limit", *base, at=at + 2 * M), {}, at + 2 * M, False)
+            self.assertNotIn("escalated", ps["pending"])
+            R.migrate("claude", ps, self.old("limit", *later), {}, NOW, False)
+            self.assertEqual(ps["pending"].get("escalated", False), want, (base, later))
+            # t4, stopped by the limit, was told to continue in the first round.
+            self.assertEqual(sorted(c[1] for c in self.calls if c[0] == "relaunch"), ["t1", "t2"] if want else [])
+
+    def test_a_switch_back_keeps_each_agents_own_account(self):
+        def at(addr, pid):
+            return addr, {**term(addr, "working"), "foreground": {"argv": ["codex"], "pid": pid}}
+        # a -> b before: t1 was relaunched, t2 waits or was skipped (the same process), t5 was resumed by hand (on b).
+        known = {t: {"on": "a", "pid": n} for t, n in (("t1", 1), ("t2", 2), ("t5", 5), ("t9", 9))}
+        now = [at("t1", 11), at("t2", 2), at("t4", 4), at("t5", 15)]
+        on = lambda got: {a: o["on"] for a, o in got.items()}
+        got = R.origins("codex", known, "b", now)
+        self.assertEqual(on(got), {"t1": "b", "t2": "a", "t4": "b", "t5": "b"})
+        # b -> c: only the turn on a, which is at its limit, is stopped.
+        self.terms = dict(now)
+        ps = {"origins": got, "pending": {"from": "b", "to": "c", "at": NOW, "terminals": list(got), "done": {}}}
+        vs = self.old("limit") + [{"id": "b", "state": "free", "raw": 5, "spend": 0.0, "checkedAt": NOW}]
+        R.migrate("codex", ps, vs, {}, NOW, False)
+        self.assertEqual([c[1] for c in self.calls if c[0] == "relaunch"], ["t2"])
+        # Claude agents follow the login, and an older version kept no accounts: all run on the one being left.
+        self.assertEqual(set(on(R.origins("claude", known, "b", now)).values()), {"b"})
+        self.assertEqual(set(on(R.origins("codex", None, "b", now)).values()), {"b"})
+
+    def test_an_unread_old_account_keeps_the_urgency_it_had(self):
+        for state, stopped in (("free", []), ("limit", ["t2"])):
+            self.calls.clear()
+            ps = self.pending()
+            ps["pending"]["terminals"] = ["t2"]
+            with patch.object(R.S, "relaunch", lambda a, **kw: (False, "a draft is in its input box", False)):
+                R.migrate("codex", ps, self.old(state), {}, NOW, False)
+            R.migrate("codex", ps, self.old(None), {}, NOW, False)
+            self.assertEqual([c[1] for c in self.calls if c[0] == "relaunch"], stopped)
 
     def test_relaunch_mode_waits_for_working_turns_unless_urgent(self):
         ps = self.pending()
-        R.migrate("codex", ps, self.old("A", 50), {}, NOW, False)
+        R.migrate("codex", ps, self.old("free", 50), {}, NOW, False)
         self.assertEqual(sorted(c[1] for c in self.calls), ["t1", "t4"])
         self.assertEqual([c[2]["message"] for c in self.calls if c[1] == "t4"], [R.LIMIT_MESSAGE])
         self.calls.clear()
         state = {}
-        R.migrate("codex", self.pending(), self.old("B"), state, NOW, False)
+        R.migrate("codex", self.pending(), self.old("limit"), state, NOW, False)
         t2 = [c for c in self.calls if c[1] == "t2"][0][2]
         self.assertEqual((t2["interrupt"], t2["message"]), (True, R.MOVED_MESSAGE))
         self.assertIn("t1", state["relaunched"])
@@ -393,7 +416,7 @@ class Migrate(unittest.TestCase):
         with patch.object(R.S, "relaunch", lambda a, **kw: results.get(a, (False, "turn running", False))), \
                 patch.object(R, "notify", lambda t, m: notes.append(m)):
             ps = self.pending()
-            rows = R.migrate("codex", ps, self.old("A", 50), {}, NOW, False)
+            rows = R.migrate("codex", ps, self.old("free", 50), {}, NOW, False)
         self.assertEqual(notes, ["resume it by hand in t1: herdr-claude --resume x"])
         self.assertEqual({r["terminal"]: r["action"] for r in rows}, {"t1": "failed", "t2": "wait", "t3": "wait",
                                                                        "t4": "skipped"})
@@ -405,7 +428,7 @@ class Migrate(unittest.TestCase):
                 patch.object(R.S, "sh", lambda args, timeout=30: sh.append(args) or (0, "", "")), \
                 patch.object(R, "notify", lambda t, m, group="herdr-rotation": notes.append((m, group))):
             ps = self.pending()
-            rows = R.migrate("codex", ps, self.old("B"), {}, NOW, False)
+            rows = R.migrate("codex", ps, self.old("limit"), {}, NOW, False)
         self.assertEqual(sorted(g for _, g in notes), ["herdr-rotation-t1", "herdr-rotation-t2", "herdr-rotation-t4"])
         notes = [m for m, _ in notes]
         self.assertEqual([a[2] for a in sh if a[1] == "interrupt"], ["t2"], "only the working turn is stopped")
@@ -535,7 +558,7 @@ class Tick(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         out = Path(self.dir.name)
         self.accounts = [acct("a", live=True), acct("b")]
-        self.reads = {"a": windows(96, 20), "b": windows(5, 5)}
+        self.reads = {"a": windows(99, 20), "b": windows(5, 5)}
         self.switched = []
         self.notes = []
 
@@ -600,11 +623,29 @@ class Tick(unittest.TestCase):
         R.STATE.write_text(json.dumps({"providers": {"claude": {"lastLive": "b"}}}))
         self.reads["a"] = windows(10, 20, week_reset=5 * D)
         self.reads["b"] = windows(0, 40, week_reset=10 * H)
-        self.patches.append(patch.object(R, "harness_terminals", lambda p: []))
-        self.patches[-1].start()
         res = R.tick()
         self.assertEqual(res["providers"][0]["decision"]["reason"], "manual choice held")
         self.assertEqual(self.switched, [])
+        state = json.loads(R.STATE.read_text())
+        state["providers"]["claude"]["readings"]["a"].update(checkedAt=0, nextAt=9e15)  # unread for a moment: still held
+        R.STATE.write_text(json.dumps(state))
+        self.assertEqual(R.tick()["providers"][0]["decision"]["action"], "wait")
+        self.assertEqual(json.loads(R.STATE.read_text())["providers"]["claude"]["hold"], "a")
+
+    def test_goes_back_to_the_soonest_reset_once_its_5h_window_clears(self):
+        now = R.now_ms()
+        self.reads = {"a": windows(99, 20, five_reset=now - NOW + H, week_reset=now - NOW + D),
+                      "b": windows(5, 5, five_reset=now - NOW + H, week_reset=now - NOW + 5 * D)}
+        self.assertEqual(R.tick()["providers"][0]["decision"]["kind"], "limit")
+        self.accounts = [acct("a"), acct("b", live=True)]
+        self.assertEqual(R.tick()["providers"][0]["decision"]["action"], "stay")
+        with patch.object(R, "now_ms", lambda: now + H + M):  # the agent t1 still works
+            for r in (state := json.loads(R.STATE.read_text()))["providers"]["claude"]["readings"].values():
+                r["checkedAt"] = now + H - M
+            R.STATE.write_text(json.dumps(state))
+            self.assertEqual(R.tick()["providers"][0]["decision"]["kind"], "preferred")
+        self.assertEqual(self.switched, ["b", "a"])
+        self.assertIsNone(json.loads(R.STATE.read_text())["providers"]["claude"].get("hold"))
 
     def test_a_failing_provider_still_saves_and_the_switch_is_kept(self):
         with patch.object(R, "migrate", lambda *a: 1 / 0):
@@ -617,7 +658,7 @@ class Tick(unittest.TestCase):
         self.reads = {"a": windows(100, 20), "b": windows(100, 20)}
         R.tick(dry=True, force_read=True, save=True)
         ps = json.loads(R.STATE.read_text())["providers"]["claude"]
-        self.assertEqual(sorted(ps), ["history", "readings"])
+        self.assertEqual(sorted(ps), ["readings"])
         R.tick()
         self.assertEqual(self.notes, ["Claude: no account to rotate to"])
 
@@ -629,6 +670,34 @@ class Tick(unittest.TestCase):
         with patch.object(R, "harness_terminals", lambda p: []):
             res = R.tick()
         self.assertEqual(res["providers"][0]["decision"]["reason"], "manual choice held")
+
+    def test_a_switch_back_never_moves_an_agent_already_there(self):
+        now = R.now_ms()
+        week = lambda days: now - NOW + days * D
+        # t1 waits (its move is still open at the switch back) or was skipped (its move is closed).
+        for note, done in (("a draft is in its input box", False), (R.S.NO_SHELL, True)):
+            R.STATE.write_text("{}")
+            self.switched.clear()
+            self.accounts = [acct("a", live=True), acct("b")]
+            self.reads = {"a": windows(99, 20, five_reset=now - NOW + H, week_reset=week(1)), "b": windows(5, 5, week_reset=week(5))}
+            relaunched = []
+            with patch.object(R, "CLAUDE_MOVES", "relaunch"), patch.object(R, "in_transfer", lambda a: False), \
+                    patch.object(R, "refused", lambda a: False), patch.object(R.S, "sh", lambda *a, **k: (0, "", "")), \
+                    patch.object(R, "notify", lambda t, m, group=None: None), \
+                    patch.object(R.S, "relaunch", lambda a, **kw: relaunched.append(a) or (False, note, False)):
+                R.tick()
+                state = json.loads(R.STATE.read_text())
+                ps = state["providers"]["claude"]
+                self.assertEqual(ps["origins"], {"t1": {"on": "a", "pid": 4, "urgent": True}})
+                self.assertEqual("pending" not in ps, done)
+                self.accounts = [acct("a"), acct("b", live=True)]
+                self.reads["a"] = windows(5, 20, week_reset=week(1))  # a cleared before t1 left it
+                ps["readings"] = {}  # read again
+                R.STATE.write_text(json.dumps(state))
+                with patch.dict(R.PROBES, {"claude": lambda folder=None: self.reads["b" if folder is None else "a"]}):
+                    R.tick()
+            self.assertEqual((self.switched, relaunched), (["b", "a"], ["t1"]))
+            self.assertNotIn("pending", json.loads(R.STATE.read_text())["providers"]["claude"])
 
     def test_frozen_session_skips(self):
         Path(R.S.FROZEN).write_text("")

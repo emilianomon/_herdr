@@ -113,14 +113,14 @@ const SUBS_KEY = "t3-limits.accounts-seq", SUBS_TAKEN = "t3-limits.accounts-take
 // The switches of each provider: [feature, label, what it does]. Off until the user turns one on (ACCOUNT FEATURES).
 const FEATURE_ROWS = {
   claude: [
-    ["enabled", "Auto rotate", "Switch accounts before one reaches 95% of its 5h or 80% of its weekly window"],
+    ["enabled", "Auto rotate", "Use the account whose weekly window ends first; move on at 99% of its 5h or weekly window"],
     ["resume", "Auto resume", "Continue sessions a usage limit stopped as soon as an account is free"],
     ["resetCredits", "Reset credits", "Read each account's free limit resets; one is used only after your confirm"],
     ["ccSwitch", "Import from CC Switch", "Offer CC Switch's Claude accounts for import"],
     ["approveMoves", "Answer account-move dialogs", "Approve session moves between stored accounts of one organization"],
   ],
   codex: [
-    ["enabled", "Auto rotate", "Switch accounts before one reaches 95% of its 5h or 80% of its weekly window"],
+    ["enabled", "Auto rotate", "Use the account whose weekly window ends first; move on at 99% of its 5h or weekly window"],
     ["resume", "Auto resume", "Continue sessions a usage limit stopped as soon as an account is free"],
     ["resetCredits", "Reset credits", "Show each account's free rate limit resets; one is used only after your confirm"],
   ],
@@ -1485,7 +1485,7 @@ export default class Limits extends View {
       const d = r.decision, last = r.lastSwitch, parts = [];
       if (last?.at && now - last.at < DAY) parts.push(`Rotated to ${label(last.to)} ${ago(last.at, now)}: ${last.reason}`);
       if (d && ["alert", "wait", "idle"].includes(d.action)) parts.push(d.reason);
-      if (r.hold) parts.push("your choice is held while it stays under 95% (5h) and 80% (weekly)");
+      if (r.hold) parts.push("your choice is held until it reaches 99% of its 5h or weekly window");
       return parts.join(" · ") || null;
     };
     // Local change: AUTO RESUME: what it did in the last hour and what still waits for a free account.

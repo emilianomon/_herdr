@@ -65,8 +65,9 @@ import { ORCHESTRATOR_DIR, ORC_SPACES, refreshSettings, watchSettings } from "./
 import { panelOverlay } from "./responsive.js"; // RESPONSIVE MODES: the panel overlay
 import { orchestratorAgent } from "./default-agent.js";
 import { models } from "./models.js"; // _herdr/models.json
-import { isOrchestratorTerminal, AGENT_APPS } from "./terminal-icon.js";
+import { isOrchestratorTerminal, questionOwners, runsAgent, AGENT_APPS } from "./terminal-icon.js";
 import { NOTICES, SORT, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, planOffRequests, shownNotices, noticePlace, noticeList, parseNotice, addNotice, dropNotices, dropNotice, seenNotice, openNotice } from "./notices.js";
+const ADOPTED_RETRY_MS = 30000; // QUESTION OWNERS: the next try after a failed held-notes --adopted run
 const REVIEW = "git-graph.review"; // REVIEW DIALOG: git-graph review.js's open flag (same name)
 
 // A tab named after its folder, its number or its program is a placeholder (genericTab): the first prompt names it.
@@ -199,7 +200,7 @@ export default class TabNamer extends View {
     this.autoRestoreDone = false; // bin/restore.sh --auto runs once per app start, after the first autosave that saw the window
     // Agent watchdog (bin/agent-watchdog.py): lost connections resumed in place, one toast per action (dropped by quiet-toast).
     cx.timer.every(30000, () => this.watchdog());
-    cx.timer.every(1000, () => this.alerts());
+    cx.timer.every(1000, () => { this.alerts(); this.adoptedStops(); });
     // Stall probe: a 100 ms tick that comes 100 ms or more late = the UI thread was held; one log line per stall.
     // Many short holds (redraws of 20-40 ms) never reach that: the lateness of the ticks 20 ms or more late is summed
     // into one "load" line per 10 s.
@@ -391,6 +392,46 @@ export default class TabNamer extends View {
     exec(`${HERDR_DIR}/bin/held-notes.py`, ["--terminal", a.address, "--since", String(since), "--until", String(Number(a.since) || Date.now())], { cwd: HERDR_DIR })
       .then((r) => { if (r.code !== 0) console.log(`tab-namer: held-notes failed (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`); })
       .catch((e) => console.log(`tab-namer: held-notes failed: ${e}`));
+  }
+
+  // QUESTION OWNERS: hc tells only an agent's parent that it stopped. When no agent is its live parent,
+  // bin/held-notes.py --adopted tells its owner: on a stop, and while it waits also when its owner changes (the script
+  // tells each stop once per owner). Every live terminal counts, also one without a pane.
+  adoptedStops() {
+    const live = new Map(), before = this.adoptedSeen, now = new Map(), again = (this.adoptedAgain ??= new Map());
+    let all;
+    try { all = terminals() ?? []; } catch { return; } // not available while the mod reloads
+    for (const t of all) if (t?.address && !t.address.includes("/") && (!t.state || t.state === "live")) live.set(t.address, t);
+    let owners, since;
+    for (const [address, t] of live) {
+      const was = before?.get(address), parent = live.get(t.parent);
+      now.set(address, t.status);
+      const waits = t.status === "blocked", due = again.get(address) <= Date.now();
+      const stopped = was === "working" ? ["done", "idle", "error"].includes(t.status) : was !== undefined && was !== t.status && ["done", "error"].includes(t.status);
+      // The user's own agent (no parent, no hc name) counts only while it waits, as in the script.
+      if ((!waits && !due && (!stopped || (!t.parent && !t.name))) || !runsAgent(t) || (parent && runsAgent(parent))) continue;
+      const owner = (owners ??= questionOwners()).ownerOf(address);
+      if (waits) now.set(address, `blocked ${owner} ${(since ??= new Map(agents().map((a) => [a.address, a.since]))).get(address) ?? ""}`);
+      if (!owner || checking()) continue;
+      if (was === now.get(address) && !due) continue;
+      again.delete(address);
+      this.tellOwner(address);
+    }
+    for (const address of again.keys()) if (!live.has(address)) again.delete(address);
+    this.adoptedSeen = now;
+  }
+
+  // One --adopted run; one that failed, or came during a shutdown or restore, is tried again later.
+  tellOwner(address) {
+    exec(`${HERDR_DIR}/bin/held-notes.py`, ["--adopted", address, "--since", String(Date.now())], { cwd: HERDR_DIR })
+      .then((r) => {
+        if (r.code !== 0) console.log(`tab-namer: held-notes --adopted failed (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`);
+        if (r.code !== 0 || /^skip: shutdown/.test(r.stdout ?? "")) this.adoptedAgain.set(address, Date.now() + ADOPTED_RETRY_MS);
+      })
+      .catch((e) => {
+        console.log(`tab-namer: held-notes --adopted failed: ${e}`);
+        this.adoptedAgain.set(address, Date.now() + ADOPTED_RETRY_MS);
+      });
   }
 
   // Per-terminal opt-out: drop the addresses of terminals that ended. Checked against every live terminal, not only

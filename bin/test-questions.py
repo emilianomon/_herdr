@@ -180,7 +180,9 @@ def result(tid):
 
 
 def row(addr="t1", cwd="/work/repo", parent_live=False, status="blocked"):
+    orc = cwd.startswith(ORC)
     return {"address": addr, "agent": "claude-code", "cwd": cwd, "parent_live": parent_live, "status": status,
+            "owner": "t9" if parent_live and not orc else None, "orc": orc,
             "where": "[acme1] task / [portal] ui", "name": "otter"}
 
 
@@ -583,14 +585,15 @@ class QuestionSets(unittest.TestCase):
             self.assertEqual([i["kind"] for i in Q.safe_items(dict(self.orc, cwd="/work/repo"), children=True)], ["text"])
 
     def test_children_scan_reads_only_own_children(self):
-        rows = [dict(row(addr="c1"), parent="t9", parent_live=True), dict(row(addr="c2"), parent="t8", parent_live=True)]
+        rows = [dict(row(addr="c1", parent_live=True), parent="t9"), dict(row(addr="c2"), parent="t8", owner="t8"),
+                dict(row(addr="c3"), parent="gone", owner="t9"), dict(row(addr="c4", cwd=ORC), parent="t9")]
         seen = []
         with patch.dict(Q.os.environ, {"HC_TERMINAL_ID": "t9"}), patch.object(Q, "live_rows", return_value=rows), \
                 patch.object(Q, "item_of", side_effect=lambda r, allow_child=False: seen.append((r["address"], allow_child)) or None):
             Q.scan(children=True)
-        self.assertEqual(seen, [("c1", True)])
+        self.assertEqual(sorted(seen), [("c1", True), ("c3", True), ("c4", True)])
         # a child's question shows with allow_child
-        child = dict(row(), parent_live=True)
+        child = row(parent_live=True)
         self.assertIsNone(Q.build_item(child, g(kind="question"), CLAUDE_ASK_Q1, [use("b", "AskUserQuestion", ASK_INPUT)]))
         item = Q.build_item(child, g(kind="question"), CLAUDE_ASK_Q1, [use("b", "AskUserQuestion", ASK_INPUT)], allow_child=True)
         self.assertEqual(item["kind"], "question")
@@ -687,8 +690,39 @@ class ReviewChatRows(unittest.TestCase):
         import os
         chat = {"address": "tC", "agent": "claude-code", "cwd": os.path.join(Q.S.WORKSPACE, ".review-chat", "spT"), "state": "live"}
         work = {"address": "tW", "agent": "claude-code", "cwd": "/w/repo-1", "state": "live"}
-        with patch.object(Q.S, "hc_live", return_value=[chat, work]), patch.dict(Q.os.environ, {}, clear=True):
+        with patch.object(Q.S, "hc_live", return_value=[chat, work]), patch.object(Q.S, "herdr_ls", return_value=None), \
+                patch.dict(Q.os.environ, {}, clear=True):
             self.assertEqual([r["address"] for r in Q.live_rows()], ["tW"])
+
+
+class Owned(unittest.TestCase):
+    """QUESTION OWNERS: whose question items the panel feed shows."""
+
+    def feed(self, rows, home=ORC):
+        def hc(addr, parent=None, cwd="/w/repo"):
+            return {"address": addr, "parent": parent, "cwd": cwd, "agent": "claude-code", "status": "blocked", "state": "live",
+                    "name": addr, "where": "[acme1] task / tab"}
+        rows = [hc(*r) for r in rows]
+        with patch.object(Q.S, "hc_live", return_value=rows), patch.object(Q.S.integration, "ORCHESTRATOR_DIR", home), \
+                patch.object(Q.S.integration, "ORC_SPACES", ("orchestrator",)), \
+                patch.object(Q.S.integration, "in_orchestrator_home", lambda p: bool(home) and (p or "").startswith(home)), \
+                patch.object(Q.S, "herdr_ls", return_value=None), patch.object(Q.S, "hc_get", return_value=g(kind="question")), \
+                patch.object(Q, "read_screen", return_value=CLAUDE_ASK_Q1), \
+                patch.object(Q, "session_entries", return_value=[use("b", "AskUserQuestion", ASK_INPUT)]), \
+                patch.dict(Q.os.environ, {"HC_TERMINAL_ID": ""}):
+            return {i["terminal"]: i["orc"] for i in Q.scan()}
+
+    def test_a_dead_parent_with_an_orchestrator_in_the_space(self):
+        self.assertEqual(self.feed([("w", "gone"), ("o", None, ORC)]), {"o": True})
+
+    def test_a_dead_parent_with_none_in_the_space(self):
+        self.assertEqual(self.feed([("w", "gone")]), {"w": False})
+
+    def test_an_orchestrator_by_children(self):
+        self.assertEqual(self.feed([("old", None, "/w/other"), ("w", "old"), ("lost", "gone")]), {"old": True})
+
+    def test_no_orchestrator_folder_set(self):
+        self.assertEqual(self.feed([("w", "gone"), ("o", None, ORC), ("k", "o")], home=""), {"w": False, "o": True})
 
 
 if __name__ == "__main__":

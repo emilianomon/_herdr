@@ -75,8 +75,7 @@ class Base(unittest.TestCase):
 
 class OrchestratorTests(Base):
     def find(self, space, prefer=None):
-        spaces = ls(self.root)["spaces"]
-        return R.orchestrator_of(R.space_of(space, spaces), spaces, R.live_rows(), prefer)
+        return R.orchestrator_of(R.space_of(space), R.live_rows(), prefer)
 
     def test_own_tab(self):
         self.assertEqual(self.find("spT"), "tOrc")

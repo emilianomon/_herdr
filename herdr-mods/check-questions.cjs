@@ -374,3 +374,116 @@ test("free text area: Enter over a selection keeps the selected text", () => {
   assert.equal(Q.textBeforeEnter("ab", "abc", 3), "abc"); // no new line at the cursor: nothing taken out
   assert.equal(Q.textBeforeEnter("x", "  ab\n  ", 7), "  ab"); // the indent the new line copied goes too
 });
+
+// CARD SUMMARIES: the view itself (herdr-questions/main.js) over stub elements, with the summaries it asks for recorded.
+function view({ panel = true, summaries = {} } = {}) {
+  const m = { shown: true, visible: true, filled: [], sent: [], shared: {}, summaries, jobs: [] };
+  const node = () => {
+    const n = { items: [], props: {}, on: {} };
+    const proxy = new Proxy(n, { get(target, key) {
+      if (key in target) return target[key];
+      return (...args) => {
+        if (key === "when") { if (args[0]) args[1](proxy); }
+        else if (key === "id") n.key = args[0];
+        else if (key === "children") n.items.push(...args[0]);
+        else if (key === "child") n.items.push(args[0]);
+        else if (key.startsWith("on_")) n.on[key] = args.at(-1);
+        else n.props[key] = args[0];
+        return proxy;
+      };
+    } });
+    return proxy;
+  };
+  const input = new Proxy({}, { get: (_t, key) => () => (key === "value" ? "" : null) });
+  const ctx = vm.createContext({ JSON, Date, Math, Map, Set, Object, Number, String, Boolean, Array, Infinity,
+    View: class {}, div: node, image: node, v_flex: node, h_flex: node, Textarea: { new: node }, TextareaState: { new: () => input },
+    ScrollHandle: { new: () => input }, HERDR_DIR: "/w/herdr",
+    spaces: () => [{ id: "s1", name: "[acme1] one", tabs: [] }, { id: "s2", name: "[acme2] two", tabs: [] }], panes: () => [],
+    terminals: () => [{ address: "t1" }, { address: "t2" }], theme: () => ({}), run() {},
+    shared: (key) => m.shared[key], setShared: (key, value) => { m.shared[key] = value; },
+    props: () => ({ view: panel ? "panel" : "dialog" }), closeOverlay() {}, window: () => ({ visible: m.visible }),
+    exec: async (_command, args) => { m.sent.push(args); return { code: 0, stdout: JSON.stringify(args[1] === "scan" ? { items: m.items } : { ok: true }) }; },
+    terminalIcon: () => null, displayProgram: () => null, spacePriorities: () => new Map([["s1", 1]]), openNotice() {}, spaceIcon: () => null,
+    spinner: node, SpinPool: class { stop() {} }, beginSpinners() {}, copyShown: () => m.shown, panelRoot: (x) => x, panelCopyClose() {},
+    panelCloseButton: node, closePanel() {}, wantsFocus: () => null, focusLater() {},
+    HoverSummaries: class {
+      fill(addresses, _cx, done) { m.filled.push([...addresses]); m.done = done; }
+      terminalSummary(address) { return m.summaries[address] ?? { text: "", error: "" }; }
+      close() { m.closed = true; }
+    } });
+  vm.runInContext(strip("questions.js"), ctx);
+  const source = fs.readFileSync(path.join(__dirname, "herdr-questions/main.js"), "utf8")
+    .replace(/^import [^;]*;.*$/gm, "").replace("export default class Questions", "globalThis.Questions = class Questions");
+  vm.runInContext(source, ctx);
+  m.cx = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {}, is_focused: () => false }),
+    timer: { every() {}, after() {} }, spawn(fn) { const job = fn(m.cx); m.jobs.push(job); return job; } };
+  m.items = [item("t1:a", "question", "[acme1] one / invite users"), item("t2:a", "plan", "[acme2] two / tidy menus", { detail: "Plan text" })];
+  m.view = new ctx.Questions();
+  m.view.init({}, m.cx);
+  m.flush = async () => { while (m.jobs.length) await Promise.all(m.jobs.splice(0)); };
+  m.scan = async () => { m.view.scan(m.cx); await m.flush(); };
+  return m;
+}
+const all = (n) => (!n || typeof n !== "object" ? [] : [n, ...n.items.flatMap(all)]);
+const words = (n) => (typeof n === "string" ? n : (n?.items ?? []).map(words).filter(Boolean).join(" "));
+
+test("CARD SUMMARIES: the summary sits between the tab title and the question; pending and failed keep its place", async () => {
+  const m = view({ summaries: { t1: { text: "Let existing users join.", error: "" } } });
+  await m.scan();
+  const card = () => all(m.view.render()).find((n) => n.key === "qitem-t1:a");
+  const line = () => all(card()).find((n) => n.key === "qsummary-t1:a");
+  assert.match(words(card()), /invite users.*Later Open Let existing users join\. Pick\?/);
+  const height = line().props.min_h;
+  assert.ok(height > 0);
+  m.summaries.t1 = { text: "", error: "" };
+  assert.equal(words(line()), "Summarizing…");
+  assert.equal(line().props.tooltip, undefined);
+  m.summaries.t1 = { text: "", error: "not signed in" };
+  assert.equal(words(line()), "No summary");
+  assert.equal(line().props.tooltip, "not signed in");
+  assert.equal(line().props.min_h, height);
+  assert.match(words(all(m.view.render()).find((n) => n.key === "qitem-t2:a")), /tidy menus.*Open Summarizing… Plan text/);
+});
+
+test("CARD SUMMARIES: asked for the shown cards in feed order, after a scan, a filter change and each run", async () => {
+  const m = view();
+  await m.scan();
+  assert.deepEqual(m.filled.at(-1), ["t1", "t2"]);
+  m.view.setFilter(6, m.cx);
+  assert.deepEqual(m.filled.at(-1), ["t2"]); // the P1 card is filtered out
+  const before = m.filled.length;
+  m.done(m.cx);
+  assert.equal(m.filled.length, before + 1);
+  m.shown = false; // the panel is hidden
+  m.done(m.cx);
+  m.shown = true;
+  m.visible = false; // the window is not seen
+  m.done(m.cx);
+  assert.equal(m.filled.length, before + 1);
+  m.visible = true;
+  m.view.close();
+  m.done(m.cx);
+  assert.equal(m.filled.length, before + 1);
+  assert.equal(m.closed, true);
+});
+
+test("CARD SUMMARIES: the dialog asks for and shows them too, whatever the panel shows", async () => {
+  const m = view({ panel: false, summaries: { t1: { text: "Let existing users join.", error: "" } } });
+  m.shown = false;
+  await m.scan();
+  assert.deepEqual(m.filled.at(-1), ["t1", "t2"]);
+  assert.match(words(m.view.render()), /Let existing users join\. Pick\?/);
+});
+
+test("CARD SUMMARIES: a card with a pending or failed summary is answered as before", async () => {
+  for (const summaries of [{}, { t1: { text: "", error: "not signed in" } }]) {
+    const m = view({ summaries });
+    await m.scan();
+    const row = all(m.view.render()).find((n) => n.key === "qrow-t1:a-0-1");
+    row.on.on_click({}, m.cx);
+    await m.flush();
+    const answer = m.sent.find((args) => args[1] === "answer");
+    assert.deepEqual(plain(answer.slice(2, 6)), ["--terminal", "t1", "--id", "t1:a"]);
+    assert.deepEqual(JSON.parse(answer[7]).answers[0].pick, [1]);
+  }
+});

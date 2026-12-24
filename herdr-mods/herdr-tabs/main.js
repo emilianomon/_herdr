@@ -6,7 +6,7 @@
 // Resting the pointer on a tab opens the terminal hover card of its terminal below it (./hover-summary.js).
 // Source: _herdr/herdr-mods/herdr-tabs, installed by bin/tab-namer-install.sh. Re-clone (mod.clone {name: "tabs"}) if the shipped tabs mod changes.
 import { View, div, svg, image } from "gpui-kit";
-import { terminalIcon, isOrchestratorTerminal, displayProgram, isAgentPane } from "./terminal-icon.js";
+import { terminalIcon, isOrchestratorTerminal, questionOwners, displayProgram, isAgentPane } from "./terminal-icon.js";
 import { h_flex, v_flex } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
 import { spaces, panes, run, exec, openOverlay, closeOverlay, props, keys, theme, window, shared, setShared, layout, settings, focused, nextCommand } from "herdr";
@@ -346,15 +346,17 @@ export default class Tabs extends View {
     return true;
   }
 
-  // _herdr: QUESTIONS FEED: the Questions button's badge: blocked agent terminals the feed shows (an Orchestrator, or an
-  // agent with no live parent: a child's question reaches the user through its Orchestrator); local panes only.
+  // _herdr: QUESTIONS FEED: the Questions button's badge: blocked agent terminals the feed shows: those nobody owns
+  // (QUESTION OWNERS, terminal-icon.js), and an adopted agent (its parent is gone) or one with live children in a
+  // dialog that is no question; local panes only.
   blockedQuestions(snapshot) {
     const seen = new Set();
+    let owners;
     for (const p of snapshot.panes) {
       if (p.status !== "blocked" || !isAgentPane(p) || !p.terminal || p.terminal.includes("/") || seen.has(p.terminal)) continue;
-      const parent = snapshot.byAddress.get(p.terminal)?.parent;
-      const orphan = !parent || snapshot.byAddress.get(parent)?.state !== "live";
-      if (orphan || isOrchestratorTerminal(p, snapshot.byTab.get(p.tab), snapshot.children)) seen.add(p.terminal);
+      owners ??= questionOwners(snapshot.terminals, snapshot.panes, snapshot.spaces);
+      const record = snapshot.byAddress.get(p.terminal), owner = owners.ownerOf(p.terminal);
+      if (!owner || (record?.report?.kind !== "question" && (owner !== record?.parent || snapshot.children.has(p.terminal)))) seen.add(p.terminal);
     }
     return seen.size;
   }

@@ -1,6 +1,6 @@
 import { div, svg, image } from "gpui-kit";
-import { terminals } from "herdr";
-import { inOrchestratorHome } from "./settings.js";
+import { terminals, panes, spaces } from "herdr";
+import { inOrchestratorHome, hasOrchestrator, ORC_SPACES } from "./settings.js";
 
 // INTEGRATION CONTRACT (settings.js): an Orchestrator is an agent whose folder is the Settings Orchestrator folder or
 // inside it. No folder set: nothing is an Orchestrator by folder.
@@ -34,6 +34,12 @@ export function agentLike(terminal) {
   if (isAgentPane(terminal) || harnessOfApp(terminal.labels?.["agent.harness"])) return true;
   const command = String(terminal.argv?.[0] ?? "").split("/").pop();
   return LAUNCHERS.has(command) || Boolean(harnessOfApp(command));
+}
+
+// A terminal record that runs an agent now (owners.py is_agent; its launcher counts). Unlike agentLike, the harness label
+// alone does not count: it stays on a shell whose agent ended.
+export function runsAgent(terminal, pane = null) {
+  return isAgentPane(terminal) || isAgentPane(pane) || Boolean(harnessOfApp(String(terminal?.agent ?? "").replace(/^herdr-/, "")));
 }
 
 // REVIEW CHAT (bin/review-chat.py): the chat terminal of a space's Review dialog. It has no pane and is shown only in
@@ -71,6 +77,59 @@ export function isOrchestratorTerminal(pane, _tab, parents = liveParents()) {
   if (!pane?.terminal || pane.terminal.includes("/")) return false;
   if (parents.has(pane.terminal)) return true;
   return isAgentPane(pane) && inOrchestratorHome(pane.cwd);
+}
+
+// QUESTION OWNERS: bin/owners.py's rule for the mods. ownerOf(address): the agent that relays that agent's questions to
+// the user (its live agent parent, else the live Orchestrator of its space), or null: an Orchestrator, or nobody owns it.
+export function questionOwners(ts = terminals(), ps = panes(), all = spaces()) {
+  const live = new Map(), children = new Map(), paneOf = new Map(), found = new Map();
+  for (const t of ts ?? []) {
+    if (!t?.address || t.address.includes("/") || (t.state && t.state !== "live")) continue;
+    live.set(t.address, t);
+    if (t.parent) children.set(t.parent, [...(children.get(t.parent) ?? []), t]);
+  }
+  for (const p of ps ?? []) if (p.terminal && !paneOf.has(p.terminal)) paneOf.set(p.terminal, p);
+  const agent = (t) => Boolean(t) && runsAgent(t, paneOf.get(t.address));
+  const home = (t) => agent(t) && !isReviewChat(t) && inOrchestratorHome(paneOf.get(t.address)?.cwd ?? t.cwd);
+  const leadsAgents = (t) => Boolean(t) && leads(t.address) && (children.get(t.address) ?? []).some(agent);
+  function leads(address) {
+    const t = live.get(address), kids = children.get(address) ?? [];
+    if (home(t)) return true;
+    if (!agent(t) || agent(live.get(t.parent))) return false;
+    return kids.some(agent) || (kids.length > 0 && !t.parent);
+  }
+  const pick = (members, is) => {
+    const own = members.find((a) => is(live.get(a)));
+    if (own) return own;
+    const votes = new Map();
+    for (const a of members) {
+      const parent = live.get(a)?.parent;
+      if (parent && is(live.get(parent))) votes.set(parent, (votes.get(parent) ?? 0) + 1);
+    }
+    return [...votes].sort((x, y) => y[1] - x[1])[0]?.[0] ?? null;
+  };
+  const ofSpace = (space) => {
+    if (!space || space.machine || ORC_SPACES.includes(String(space.name ?? "").toLowerCase())) return null;
+    if (!found.has(space.id)) {
+      const members = (space.tabs ?? []).flatMap((tab) => (ps ?? []).filter((p) => p.tab === tab.id && p.terminal).map((p) => p.terminal));
+      found.set(space.id, pick(members, home) ?? pick(members, leadsAgents));
+    }
+    return found.get(space.id);
+  };
+  const spaceOf = (t) => {
+    const tab = paneOf.get(t.address)?.tab;
+    if (tab) return (all ?? []).find((s) => (s.tabs ?? []).some((x) => x.id === tab));
+    const name = String(t.where ?? "").split(" / ")[0], hits = (all ?? []).filter((s) => name && !s.machine && s.name === name);
+    return hits.length === 1 ? hits[0] : null;
+  };
+  const ownerOf = (address) => {
+    const t = live.get(address);
+    if (!agent(t) || home(t)) return null;
+    if (agent(live.get(t.parent))) return t.parent;
+    if (leads(address) || !hasOrchestrator()) return null;
+    return ofSpace(spaceOf(t));
+  };
+  return { ownerOf };
 }
 
 export function terminalIcon(program, size, color, orchestrator = false, { detached = false, background, badgeColor = color } = {}) {

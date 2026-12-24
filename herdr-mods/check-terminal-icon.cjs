@@ -109,3 +109,31 @@ test("Claude and Codex are the only agent harnesses", () => {
   assert.equal(harnessOfApp("codex"), "codex");
   assert.equal(harnessOfApp("zsh"), null);
 });
+
+// QUESTION OWNERS: the main cases of bin/test-owners.py.
+test("questionOwners: who an agent's questions go through", () => {
+  const load = (values) => { const c = vm.createContext({ div: element, svg: element, image: element, ...values }); vm.runInContext(source, c); return c; };
+  const on = load(integration("/w/_herdr", {}, "/w/orc")), off = load(unregistered("/w/_herdr"));
+  const agent = (address, parent, cwd = "/w/repo") => ({ address, parent, cwd, state: "live", program });
+  const owner = (c, address, records, tabs = { "[acme1] one": records.map((r) => r.address) }) => {
+    const all = Object.entries(tabs).map(([name]) => ({ id: name, name, tabs: [{ id: `tab-${name}` }] }));
+    const ps = Object.entries(tabs).flatMap(([name, list]) => list.map((t) => ({ tab: `tab-${name}`, terminal: t, cwd: records.find((r) => r.address === t).cwd, program: records.find((r) => r.address === t).program })));
+    return c.questionOwners(records, ps, all).ownerOf(address);
+  };
+  const orc = agent("o", undefined, "/w/orc"), lost = agent("w", "gone");
+  assert.equal(owner(on, "w", [lost, orc]), "o");
+  assert.equal(owner(off, "w", [lost, orc]), null);
+  assert.equal(owner(on, "w", [lost]), null);
+  assert.equal(owner(on, "w", [lost, orc], { "[acme1] one": ["w"], "[acme2] two": ["o"] }), null);
+  assert.equal(owner(on, "w", [lost, agent("k", "o"), orc], { "[acme1] one": ["w", "k"], "[acme2] two": ["o"] }), "o");
+  assert.equal(owner(on, "w", [agent("w", "o"), orc], { "[acme1] one": ["w"], "[acme2] two": ["o"] }), "o");
+  const old = agent("old", undefined, "/w/other");
+  assert.equal(owner(on, "old", [old, agent("k", "old"), orc]), null);
+  assert.equal(owner(on, "w", [lost, old, agent("k", "old")]), "old");
+  assert.equal(owner(on, "w", [lost, old, { address: "app", parent: "old", state: "live" }]), null); // only an app: it leads no agents
+  // The harness label stays on a shell whose agent ended: neither a parent that relays nor an agent it leads.
+  const ended = (address, parent) => ({ address, parent, cwd: "/w/repo", state: "live", labels: { "agent.harness": "claude" } });
+  assert.equal(owner(on, "w", [agent("w", "p"), ended("p"), orc]), "o");
+  assert.equal(owner(on, "w", [lost, ended("k", "w"), orc]), "o");
+  assert.equal(owner(on, "w", [lost, orc], { orchestrator: ["w", "o"] }), null);
+});

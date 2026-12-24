@@ -3,7 +3,7 @@
 normalized item per terminal, and the keys that answer it (mod herdr-questions, the Questions dialog, Cmd+E).
 
   questions.py scan [--json]                          read-only: the pending items
-  questions.py scan --children [--json]               read-only, run by an Orchestrator: the items of its own children
+  questions.py scan --children [--json]               read-only, run by an Orchestrator: the items of the agents it owns
                                                       (every question of every tab of their dialogs, from the session
                                                       file), so it never presses keys in a child's dialog to read it;
                                                       `answer` is for the panel: child items are answered by their
@@ -35,10 +35,9 @@ Kinds (meta models, read in this order; the research notes are in references/pan
               Orchestrator gets ONE line with that path (it sends each agent its adapted answer); the set file
               becomes <address>.answered.json.
 
-Who (the panel feed): question items only of Orchestrators (an agent with its folder in the Settings Orchestrator
-folder) and of top-level agents (no live parent); a child's question goes through its Orchestrator (the feed shows the
-Orchestrator's relayed question only). Plans, permissions, dialogs and fallbacks of
-every agent terminal.
+Who (the panel feed): question items only of agents nobody owns (QUESTION OWNERS, bin/owners.py): Orchestrators, and an
+agent with no live parent and no Orchestrator in its space. An owned agent's question goes through its owner (the feed
+shows the owner's relayed question only). Plans, permissions, dialogs and fallbacks of every agent terminal.
 
 Answers (JSON): {"answers": [{"pick": [<option index>, ...]} | {"text": "..."}, ...]}, one entry per question.
 Picks are sent as the dialog's own keys: digits, up / down from the cursor, enter (never left / right / tab: they
@@ -56,6 +55,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import owners  # noqa: E402
 import session as S  # noqa: E402
 
 TAIL = 2 * 1024 * 1024
@@ -373,16 +373,16 @@ def plan_on_screen(screen):
 
 def build_item(row, g, screen, entries=None, allow_child=False):
     """The pending item of one terminal (row: its `hc ls` entry, g: `hc get`, screen: `hc read --lines 0`), or None.
-    `entries`: the session file's entries (read when None and needed). `allow_child`: a child's question and text
+    `entries`: the session file's entries (read when None and needed). `allow_child`: an owned agent's question and text
     items count too (scan --children, read by its Orchestrator)."""
     harness = harness_of_agent(row.get("agent")) or S.harness_of_terminal(g)
     if harness not in ("claude", "codex"):
         return None
     status = g.get("status") if isinstance(g.get("status"), dict) else {"state": row.get("status")}
     state = status.get("state") or row.get("status")
-    asker = allow_child or is_orchestrator(row.get("cwd")) or not row.get("parent_live")
+    asker = allow_child or not row.get("owner")
     base = {"terminal": row.get("address"), "name": row.get("name") or "", "where": row.get("where") or "",
-            "harness": harness, "orc": is_orchestrator(row.get("cwd")), "top": not row.get("parent_live"),
+            "harness": harness, "orc": bool(row.get("orc")), "top": not row.get("parent_live"),
             "at": g.get("status_ms") or 0, "title": status.get("msg") or "", "detail": "", "source": "screen",
             "questions": []}
     # Codex shows its plan dialog ("Implement this plan?") after the turn ended: done / idle with a dialog on screen
@@ -499,18 +499,20 @@ def live_rows():
     if live is None:
         return None
     addrs = {t.get("address") for t in live}
+    owned = owners.Owners(live, lambda: (S.herdr_ls() or {}).get("spaces"))
     me = os.environ.get("HC_TERMINAL_ID")
     rows = []
     for t in live:
         if t.get("address") == me or harness_of_agent(t.get("agent")) is None or review_chat(t):
             continue
-        rows.append(dict(t, parent_live=bool(t.get("parent")) and t.get("parent") in addrs))
+        rows.append(dict(t, parent_live=bool(t.get("parent")) and t.get("parent") in addrs,
+                         owner=owned.owner(t["address"]), orc=owned.leads(t["address"])))
     return rows
 
 
 def scan(children=False):
-    """The pending items, or None when hc does not answer. `children`: only the items of the calling terminal's own
-    children ($HC_TERMINAL_ID), their questions and replies included."""
+    """The pending items, or None when hc does not answer. `children`: only the items of the agents the calling
+    terminal ($HC_TERMINAL_ID) owns or started, their questions and replies included."""
     rows = live_rows()
     if rows is None:
         return None
@@ -518,7 +520,7 @@ def scan(children=False):
         me = os.environ.get("HC_TERMINAL_ID")
         if not me:
             raise Refused("scan --children runs from an Orchestrator terminal (no HC_TERMINAL_ID)")
-        rows = [r for r in rows if r.get("parent") == me]
+        rows = [r for r in rows if me in (r.get("owner"), r.get("parent"))]
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         groups = list(pool.map(lambda r: safe_items(r, children), rows))
     return [i for items in groups for i in items]

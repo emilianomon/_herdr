@@ -1453,6 +1453,17 @@ test("PANEL VIEWS: the Questions button sits left of Review; its badge counts bl
   m.panes.find((p) => p.terminal === "w").status = "blocked"; // a child of a live parent: through its Orchestrator
   bar = m.tabs.render();
   assert.ok(labels(find(bar, "tab-questions")).includes("1"));
+  // QUESTION OWNERS: a worker whose parent is gone has the space's Orchestrator; its question is not counted, its plan is.
+  const w = m.terminals.find((t) => t.address === "w");
+  w.parent = "gone"; w.report = { kind: "question" };
+  assert.ok(labels(find(m.tabs.render(), "tab-questions")).includes("1"));
+  w.report = { kind: "permission" };
+  assert.ok(labels(find(m.tabs.render(), "tab-questions")).includes("2"));
+  // A worker with a live parent and its own live child: its permission is counted, its question is not.
+  w.parent = "b"; m.terminals.push({ ...w, address: "w-app", parent: "w", program: null, status: null });
+  assert.ok(labels(find(m.tabs.render(), "tab-questions")).includes("2"));
+  w.report = { kind: "question" };
+  assert.ok(labels(find(m.tabs.render(), "tab-questions")).includes("1"));
 });
 
 test("PANEL VIEWS: a button shows its item contained by default and asks its copy to take the keyboard; Questions never expands", async () => {

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""One-paragraph summary of a Herdr space, for the hover cards of the Spaces list (mod herdr-spaces) and the tab bar (mod herdr-tabs).
+"""One-paragraph summary of a Herdr space, for the hover cards of the Spaces list (mod herdr-spaces) and the tab bar (mod herdr-tabs),
+and of a terminal for its Questions card (mod herdr-questions).
 
   space-summary.py <space id>
   space-summary.py --space "<space name>"     (for testing from a shell)
-  space-summary.py --terminal <address|name>  (one terminal: a Spaces list terminal row or a tab hover card)
+  space-summary.py --terminal <address|name>  (one terminal: a Spaces list terminal row, a tab hover card or a Questions card)
   space-summary.py ... --context              (print the collected input, do not call a model)
 
 Reads the space's terminals (`hc ls` / `hc get`, label herdr.space): tab, title, status, folder, git

@@ -410,3 +410,58 @@ test("review / questions: Cmd+R and Cmd+E go to herdr-tabs, which opens them in 
   assert.match(main, /if \(c === "review"\) run\("herdr-tabs\.toggle-review"\);/);
   assert.doesNotMatch(main, /openReview|toggleQuestions/);
 });
+
+// QUESTION OWNERS (references/system.md, HELD CHILD NOTES): an agent whose parent is gone reports to its owner.
+function adoptedFixture() {
+  const f = orderFixture({}, [["s1", "[acme1] one"]]);
+  const agent = { agent: true }, calls = [];
+  f.context.checking = () => false;
+  f.context.exec = async (_cmd, args) => { calls.push(args[1]); return f.answer ?? { code: 0, stdout: "sent" }; };
+  const tick = async (...records) => {
+    f.context.panes = () => records.map((r) => ({ pane: `p-${r.address}`, tab: "tab", terminal: r.address, cwd: r.cwd, program: agent }));
+    f.context.spaces = () => [{ id: "s1", name: "[acme1] one", tabs: [{ id: "tab" }] }];
+    f.context.terminals = () => records.map((r) => ({ state: "live", program: agent, ...r }));
+    calls.length = 0;
+    f.mod.adoptedStops();
+    await new Promise(setImmediate);
+    return [...calls];
+  };
+  return Object.assign(f, { tick });
+}
+const orc = { address: "o", status: "idle", cwd: "/work/orchestrator" };
+const worker = (status, parent = "gone") => ({ address: "w", status, parent, cwd: "/work/repo" });
+
+test("adoptedStops: the owner is told of a stop once; a live parent hears it from hc", async () => {
+  const f = adoptedFixture();
+  assert.deepEqual(await f.tick(orc, worker("working")), []);
+  assert.deepEqual(await f.tick(orc, worker("done")), ["w"]);
+  assert.deepEqual(await f.tick(orc, worker("done")), []);
+  assert.deepEqual(await f.tick(orc, worker("idle")), []); // read, not a new stop
+  const mine = adoptedFixture();
+  await mine.tick(orc, worker("working", undefined));
+  assert.deepEqual(await mine.tick(orc, { ...worker("done"), parent: undefined }), []); // the user's own agent
+  const own = adoptedFixture();
+  await own.tick(orc, worker("working", "o"));
+  assert.deepEqual(await own.tick(orc, worker("done", "o")), []);
+});
+
+test("adoptedStops: a waiting agent is told to each new owner, also at the first tick; a run during a shutdown is tried again", async () => {
+  const f = adoptedFixture();
+  assert.deepEqual(await f.tick(worker("blocked")), []); // nobody: its question shows in the panel
+  assert.deepEqual(await f.tick(orc, worker("blocked")), ["w"]);
+  assert.deepEqual(await f.tick(orc, worker("blocked")), []);
+  const g = adoptedFixture();
+  g.answer = { code: 0, stdout: "skip: shutdown or restore" };
+  assert.deepEqual(await g.tick(orc, worker("blocked")), ["w"]);
+  assert.deepEqual(await g.tick(orc, worker("blocked")), []);
+  g.mod.adoptedAgain.set("w", 1);
+  assert.deepEqual(await g.tick(orc, worker("blocked")), ["w"]);
+  const h = adoptedFixture();
+  h.answer = { code: 1, stderr: "timeout" };
+  await h.tick(orc, worker("working"));
+  assert.deepEqual(await h.tick(orc, worker("done")), ["w"]);
+  h.mod.adoptedAgain.set("w", 1);
+  h.answer = { code: 0, stdout: "sent" };
+  assert.deepEqual(await h.tick(orc, worker("done")), ["w"]); // a finished one too
+  assert.deepEqual(await h.tick(orc, worker("done")), []);
+});
