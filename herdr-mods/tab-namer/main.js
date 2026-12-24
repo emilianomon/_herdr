@@ -186,6 +186,7 @@ export default class TabNamer extends View {
     this.approvedNote = new Set(); // terminals whose last macOS note is "Plan approved" (cleared when the terminal ends)
     // HELD CHILD NOTES: address -> when that agent turned blocked (ms); an Orchestrator leaving it runs bin/held-notes.py.
     this.blockedAt = new Map(agents().filter((a) => a.status === "blocked").map((a) => [a.address, Number(a.since) || Date.now()]));
+    this.blockSince = new Map(agents().filter((a) => a.status === "blocked" && Number(a.since) > 0).map((a) => [a.address, Number(a.since)])); // address -> `since` of the block last seen (alerts: a new one = a new block)
     this.seenFocus = ""; // "<tab>|<terminal>" look the Notifications list last marked seen ("" = Herdr not in front)
     this.lookAt = ""; // the look of the last tick: a look counts once it holds for two ticks
     // A list kept from the last run: show its block again (the list mod hides it while empty).
@@ -332,7 +333,14 @@ export default class TabNamer extends View {
       const blockedAt = (this.blockedAt ??= new Map());
       if (a.status === "blocked" && !blockedAt.has(a.address)) blockedAt.set(a.address, Number(a.since) || Date.now());
       else if (a.status !== "blocked" && blockedAt.has(a.address)) this.heldNotes(a);
-      if (before === undefined || before === a.status || !ALERT_APPS.has(a.app)) continue;
+      // One prompt right after another: `blocked` on both ticks, the `working` between them seen by neither. A changed
+      // `since` tells the new block (null on an older core: unknown, so the same block).
+      const blockSince = (this.blockSince ??= new Map());
+      const since = a.status === "blocked" ? Number(a.since) : 0;
+      const newBlock = before === "blocked" && since > 0 && blockSince.has(a.address) && blockSince.get(a.address) !== since;
+      if (since > 0) blockSince.set(a.address, since);
+      else blockSince.delete(a.address);
+      if (before === undefined || (before === a.status && !newBlock) || !ALERT_APPS.has(a.app)) continue;
       if (before === "working" && a.space) stops.set(a.space, Math.max(stops.get(a.space) ?? 0, Number(a.since) || Date.now())); // a loading stop
       const alert = a.status === "blocked" || a.status === "done" || (a.status === "idle" && before === "working");
       if (!alert) this.notices((list) => dropNotices(list, (n) => n.terminal === a.address && (n.title !== APPROVED || a.status !== "working")));
@@ -348,7 +356,7 @@ export default class TabNamer extends View {
       const hidden = alert && panes().some((p) => p.tab === a.tab && p.zoomed && p.pane !== a.pane);
       const shown = alert && view && (view.terminal === a.address || (a.tab && view.tab === a.tab && !alias && !hidden));
       this.agentNotify(a.address, ["--terminal", a.address, ...(orc ? ["--orc"] : []), ...(shown ? ["--shown"] : []), ...(alert && auto && !off.has(a.address) ? ["--auto-approve"] : []), "--status", a.status, "--from", before, "--where", `${a.space_name} / ${a.tab_name}`],
-        alert ? { terminal: a.address, tab: a.tab ?? null, orc } : null);
+        alert ? { terminal: a.address, tab: a.tab ?? null, orc } : null, newBlock ? since : 0);
     }
     if (seeds.size) {
       const known = spaceActivity();
@@ -360,6 +368,7 @@ export default class TabNamer extends View {
       seeded.delete(id);
       this.agentStatus.delete(id);
       this.blockedAt?.delete(id);
+      this.blockSince?.delete(id);
       const noted = this.approvedNote.delete(id);
       if (this.posted.delete(id) || noted) this.agentNotify(id, ["--terminal", id, "--status", "gone"]);
     }
@@ -450,12 +459,19 @@ export default class TabNamer extends View {
   }
 
   // item: the event's { terminal, tab, orc } for the Notifications list; it goes in when agent-notify.py sent the
-  // macOS notification, and a "skip" (the terminal is on screen) counts as seen.
-  agentNotify(address, args, item = null) {
+  // macOS notification, and a "skip" (the terminal is on screen) counts as seen. block: the `since` of a block that came
+  // right after another one; its call is dropped when that block is over by its turn (the call before it may have approved it).
+  agentNotify(address, args, item = null, block = 0) {
     const lookedAt = this.seenFocus;
     const step = (this.alerting.get(address) ?? Promise.resolve())
-      .then(() => exec(`${HERDR_DIR}/bin/agent-notify.py`, args, { cwd: HERDR_DIR }))
+      .then(() => {
+        if (block && !agents().some((a) => a.address === address && a.status === "blocked" && Number(a.since) === block)) return null;
+        // The switches again: the user may have turned auto-approve off while this call was queued.
+        const on = autoPlans() && !plansOff().has(address);
+        return exec(`${HERDR_DIR}/bin/agent-notify.py`, on ? args : args.filter((x) => x !== "--auto-approve"), { cwd: HERDR_DIR });
+      })
       .then((r) => {
+        if (!r) return;
         if (r.code !== 0) console.log(`tab-namer: agent-notify failed (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`);
         // A "Plan approved" item counts even when the agent's next status change already queued a newer step: the
         // approval itself makes it work again at once.

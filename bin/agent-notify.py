@@ -243,13 +243,15 @@ def accept_account_move(addr, screen, dry_run, info, orgs=None):
 
 
 def log(addr, status, info):
-    """One line per auto-approve attempt that saw a plan dialog or a pending plan, in LOG (the last LOG_MAX lines
-    kept); a failure adds the last screen lines, so the next miss can be diagnosed."""
+    """One line per auto-approve attempt that saw a plan dialog or a pending plan, and per check of a blocked terminal
+    that found neither, in LOG (the last LOG_MAX lines kept); a failed attempt adds the last screen lines, so the next
+    miss can be diagnosed (never a check that found no plan: another prompt's text stays out of the log)."""
     line = (f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {addr} status={status} hint={info.get('hint')} "
             f"reads={info.get('reads')} result={info.get('result')}"
             + (f" error={info['error']}" if info.get("error") else ""))
     lines = [line]
-    if info.get("result") != "approved":
+    no_plan = info.get("result") == "no dialog" and not info.get("hint")
+    if info.get("result") != "approved" and not no_plan:
         tail = [x.rstrip()[:160] for x in S.ANSI.sub("", info.get("screen") or "").splitlines() if x.strip()][-12:]
         lines += ["    " + x for x in tail]
     try:
@@ -307,7 +309,7 @@ def main():
     approved = approving and approve(a.terminal, screen, a.dry_run, wait=lambda: plan_pending(a.terminal), info=info)
     if approving:
         screen = info.get("screen", screen)
-        if not a.dry_run and (info.get("hint") or info.get("result") != "no dialog"):
+        if not a.dry_run and (a.status == "blocked" or info.get("hint") or info.get("result") != "no dialog"):
             log(a.terminal, a.status, info)
     if a.approve_only and not approved:
         print("none")

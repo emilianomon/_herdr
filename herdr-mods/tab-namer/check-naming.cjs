@@ -314,6 +314,94 @@ test("alerts: a space with no entry takes its agents' last state change once; a 
   assert.equal(store["herdr-spaces.activity"].s1, undefined);
 });
 
+// AUTO-APPROVE PLANS (references/system.md, TRIGGER): a block that follows another one between two ticks (its `since`
+// changed) is a new block with its own check; the same block is checked once.
+function blockFixture({ auto = true, off = [] } = {}) {
+  const store = { "herdr-plans.auto": auto, "herdr-plans.off": off };
+  const f = orderFixture(store, [["s1", "one"]]);
+  const calls = [];
+  Object.assign(f.mod, {
+    agentStatus: new Map([["t1", "working"]]), posted: new Set(), approvedNote: new Set(), plansOff: new Set(off),
+    autoPlans: auto, approveRetry: new Set(), agentNotify(address, args) { calls.push(args); }, notices() {}, pruneNotices() {}, prunePlansOff() {}, approveWaiting() {},
+  });
+  const tick = (status, since) => {
+    f.context.agentList = [{ address: "t1", status, since, app: "claude-code", space: "s1", space_name: "one", tab_name: "x" }];
+    f.mod.alerts();
+  };
+  return { ...f, calls, tick };
+}
+
+test("alerts: a second block between two ticks gets its own auto-approve check; an unchanged block does not", () => {
+  const f = blockFixture();
+  f.tick("blocked", 100);
+  f.tick("blocked", 100);
+  assert.equal(f.calls.length, 1);
+  f.tick("blocked", 900);
+  assert.equal(f.calls.length, 2);
+  assert.ok(f.calls[1].includes("--auto-approve"));
+  f.tick("blocked", 900);
+  assert.equal(f.calls.length, 2);
+});
+
+test("alerts: a second block of a terminal in the off list, or with the switch off, is not auto-approved", () => {
+  for (const f of [blockFixture({ off: ["t1"] }), blockFixture({ auto: false })]) {
+    f.tick("blocked", 100);
+    f.tick("blocked", 900);
+    assert.equal(f.calls.length, 2);
+    assert.ok(f.calls.every((args) => !args.includes("--auto-approve")));
+  }
+});
+
+test("alerts: blocks with no known time are one block", () => {
+  const f = blockFixture();
+  f.tick("blocked", null);
+  f.tick("blocked", null);
+  f.tick("blocked", 900);
+  assert.equal(f.calls.length, 1);
+});
+
+test("agentNotify: a second block's call is dropped when that block is over by its turn", async () => {
+  for (const [now, runs] of [[{ status: "blocked", since: 900 }, 2], [{ status: "working", since: 950 }, 1], [{ status: "blocked", since: 990 }, 1]]) {
+    const f = blockFixture();
+    delete f.mod.agentNotify; // the real one
+    f.mod.alerting = new Map();
+    f.mod.seenFocus = "";
+    const jobs = [];
+    f.context.exec = (command, args) => new Promise((resolve) => { jobs.push({ args, done: () => resolve({ code: 0, stdout: "", stderr: "" }) }); });
+    f.tick("blocked", 100);
+    await new Promise(setImmediate);
+    f.tick("blocked", 900); // queued behind the first call
+    await new Promise(setImmediate);
+    assert.equal(jobs.length, 1);
+    Object.assign(f.context.agentList[0], now);
+    jobs[0].done();
+    await new Promise(setImmediate);
+    assert.equal(jobs.length, runs);
+    jobs[1]?.done();
+    await new Promise(setImmediate);
+    assert.equal(f.mod.alerting.size, 0);
+  }
+});
+
+test("agentNotify: auto-approve turned off while a call is queued: the call runs without --auto-approve", async () => {
+  for (const change of [{ "herdr-plans.off": ["t1"] }, { "herdr-plans.auto": false }]) {
+    const f = blockFixture();
+    delete f.mod.agentNotify; // the real one
+    f.mod.alerting = new Map();
+    const jobs = [];
+    f.context.exec = (command, args) => new Promise((resolve) => { jobs.push({ args, done: () => resolve({ code: 0, stdout: "", stderr: "" }) }); });
+    f.tick("blocked", 100);
+    await new Promise(setImmediate);
+    f.tick("blocked", 900);
+    for (const [key, value] of Object.entries(change)) f.context.setShared(key, value);
+    jobs[0].done();
+    await new Promise(setImmediate);
+    assert.ok(jobs[0].args.includes("--auto-approve"));
+    assert.equal(jobs.length, 2);
+    assert.ok(!jobs[1].args.includes("--auto-approve"));
+  }
+});
+
 // REVIEW DIALOG / QUESTIONS FEED / PANEL VIEWS (references/panels.md): Cmd+R and Cmd+E run herdr-tabs toggle-review /
 // toggle-questions, which open the item in its view (contained or the dialog) and close it again (check-tabs.cjs).
 test("review / questions: Cmd+R and Cmd+E go to herdr-tabs, which opens them in their view", () => {

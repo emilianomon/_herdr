@@ -500,6 +500,31 @@ class LogTests(unittest.TestCase):
             self.assertNotIn('no dialog', text, 'old lines are cut')
             self.assertLess(len(text.splitlines()), 30)
 
+    def run_main(self, status, screen, msg='approve Bash: ls'):
+        """The log text of a real (not dry) --auto-approve run on a terminal whose screen stays as it is."""
+        import tempfile
+        argv = ['agent-notify.py', '--terminal', 't1', '--status', status, '--from', 'working', '--auto-approve']
+        fact = '{"status": {"kind": "permission", "msg": "%s", "state": "blocked"}}' % msg
+        with tempfile.TemporaryDirectory() as d, patch.object(notify, 'LOG', f'{d}/auto-approve.log'), \
+                patch.object(sys, 'argv', argv), patch.object(notify.F, 'on', return_value=False), \
+                patch.object(notify, 'send'), patch.object(notify.time, 'sleep'), \
+                patch.object(notify.S, 'sh', side_effect=lambda args, timeout: (0, fact if args[1] == 'get' else screen, '')), \
+                contextlib.redirect_stdout(io.StringIO()):
+            notify.main()
+            return Path(notify.LOG).read_text() if Path(notify.LOG).exists() else ''
+
+    def test_blocked_without_a_plan_logs_one_line_without_screen_text(self):
+        text = self.run_main('blocked', QUESTION)
+        self.assertEqual(len(text.splitlines()), 1, text)
+        self.assertTrue(text.endswith(' t1 status=blocked hint=False reads=1 result=no dialog\n'), text)
+
+    def test_done_without_a_plan_logs_nothing(self):
+        self.assertEqual(self.run_main('done', 'All done.\n› '), '')
+
+    def test_pending_plan_that_never_shows_keeps_the_screen(self):
+        text = self.run_main('blocked', 'still drawing\n', 'approve plan')
+        self.assertIn('hint=True reads=17 result=no dialog\n    still drawing\n', text)
+
 
 if __name__ == '__main__':
     unittest.main()
