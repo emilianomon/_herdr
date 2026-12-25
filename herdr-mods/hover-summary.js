@@ -7,16 +7,17 @@
 // removed. One run per key at a time. A terminal's summary is also shared by every mod (SHARED TERMINAL SUMMARIES), and
 // the Questions cards show it without a hover (CARD SUMMARIES, fill).
 // A terminal's card (agent row, plain terminal row, tab) shows its branch under the title (`⎇ <branch>`, from the
-// HEAD file, git-head.js). The card holds no actions (RIGHT-CLICK ACTIONS): "Go to <Orchestrator
-// tab>" (orchestratorOf), the space's links (Orchestrator provider verb space-info) and the open PR (shared
-// pr-flow.branches, command pr-flow.show) are items of the right-click menus of the same rows and tabs (rowActions / rowActionItems below: herdr-menu,
-// herdr-tabs). A space row's menu also lists every PR of the space (SPACE PRS, spacePrs below), each opening its URL.
+// HEAD file, git-head.js) and an agent's name, model and effort badges (CARD AGENT BADGES). The card holds no actions
+// (RIGHT-CLICK ACTIONS): "Go to <Orchestrator tab>" (orchestratorOf), the space's links (Orchestrator provider verb
+// space-info) and the open PR (shared pr-flow.branches, command pr-flow.show) are items of the right-click menus of the
+// same rows and tabs (rowActions / rowActionItems below: herdr-menu, herdr-tabs). A space row's menu also lists every PR
+// of the space (SPACE PRS, spacePrs below), each opening its URL.
 import { div } from "gpui-kit";
-import { v_flex, Popup } from "gpui-base";
+import { v_flex, h_flex, Popup } from "gpui-base";
 import { exec, terminals, panes, spaces, run, shared, setShared, readTextFile, writeTextFile, window as appWindow } from "herdr";
 import { HERDR_DIR, HERDR_STATE } from "./config.js";
 import { PROTECTED_BRANCHES, ORC_SPACES, refreshSettings, providerJson } from "./settings.js"; // INTEGRATION CONTRACT
-import { isAgentPane, inOrchestratorHome } from "./terminal-icon.js";
+import { runsAgent, isAgentPane, inOrchestratorHome } from "./terminal-icon.js";
 import { branchOf } from "./git-head.js";
 import { openPanel, isPhone, fitWidth } from "./responsive.js"; // RESPONSIVE MODES
 
@@ -26,6 +27,9 @@ const KEEP = 7 * 24 * 3600 * 1000; // entries unused this long are dropped
 // SHARED TERMINAL SUMMARIES: localStorage is one mod's own, so a terminal's summary also goes to this shared entry,
 // { <address>: { fp, text, at } }: a terminal summarized by one mod gets no second run (or other wording) in another.
 const SHARED = "hover.terminal-summaries";
+// CARD AGENT BADGES: { <address>: { model, model_name, effort, ultracode } } of every local agent, written by herdr-spaces
+// (publishAgentInfo, its bin/agent-effort.py poll) and read by every mod's cards. herdr-tabs clears it at its start.
+export const AGENT_INFO = "hover.agent-info";
 const RETRY_MS = 30 * 1000; // after a failed run
 // CARD SUMMARIES (fill): a Questions panel stays open for hours, so a text is written again at most this often, and
 // failures in a row wait longer.
@@ -485,7 +489,10 @@ const ago = (ms) => {
 };
 
 export class HoverSummaries {
-  constructor() {
+  // `badges(t, id, name, info)`: the badges of an agent's card (agent-rows.js cardBadges, which only the mods that open
+  // cards have).
+  constructor({ badges = null } = {}) {
+    this.badges = badges;
     this.cache = load(); // key -> { fp, text, at }
     this.busy = new Set();
     this.errors = {}; // key -> last error (not stored)
@@ -789,8 +796,17 @@ export class HoverSummaries {
     return this.terminalCard(id, row, () => this.card(id, key, title, t, anchor), anchor, request, key.startsWith("space:"), full);
   }
 
+  // CARD AGENT BADGES: an agent's name (its hc name), model and effort; none for an app terminal, a shell or a space.
+  agentBadges(id, key, t) {
+    if (!this.badges || !key.startsWith("agent:")) return [];
+    const address = key.slice(6), info = shared(AGENT_INFO)?.[address];
+    const terminal = terminals().find((x) => x.address === address);
+    return info || runsAgent(terminal, panes().find((p) => p.terminal === address)) ? this.badges(t, id, terminal?.name, info) : [];
+  }
+
   card(id, key, title, t, anchor) {
     const entry = this.entry(key);
+    const badges = this.agentBadges(id, key, t);
     // A terminal's card: its branch (HEAD file, read on hover by locate).
     const branch = key.startsWith("agent:") ? this.where[key.slice(6)]?.branch ?? null : null;
     const busy = this.busy.has(key);
@@ -802,8 +818,9 @@ export class HoverSummaries {
       .when(anchor.startsWith("top"), (el) => el.mt(6))
       .when(anchor.startsWith("left"), (el) => el.ml(6))
       .child(div().font_semibold().text_color(t.foreground).child(title))
-      // Branch line, as the Spaces terminal rows show it.
+      // Branch line.
       .when(Boolean(branch), (el) => el.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(`\u2387 ${branch}`)))
+      .when(badges.length > 0, (el) => el.child(h_flex().id(`${id}-agent`).min_w(0).flex_wrap().gap(5).items_center().children(badges)))
       .when(Boolean(entry), (el) => el.child(div().text_color(t.muted).child(entry.text)))
       .when(Boolean(foot), (el) => el.child(div().text_size(11).text_color(error && !busy ? t.blocked : t.dim).child(foot)));
     return card;

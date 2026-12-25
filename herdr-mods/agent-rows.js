@@ -1,7 +1,8 @@
 // Terminal rows of the Spaces list (_herdr): the rows under each space (references/sidebar.md, SPACE TERMINAL ROWS).
 // Copied into herdr-spaces and herdr-tabs by bin/tab-namer-install.sh. The marks: the status mark (spinner, ring, dot,
-// dash), the agent name badge (also on tab bar tabs), the model / effort / mode badges and the uncommitted file count
-// of an agent, a folded row's needs-you badge and spinner, the fold chevron and the tree lines of a nested row.
+// dash), the mode badge and the uncommitted file count of an agent, a folded row's needs-you badge and spinner, the fold
+// chevron and the tree lines of a nested row. Also the agent name badge of a tab bar tab and the agent name, model and
+// effort badges of a terminal's hover card (cardBadges).
 // `efforts`: agent-effort.py's answer by address (model, effort, mode, needs_input, parked), read by herdr-spaces
 // every 5 s.
 import { div, svg } from "gpui-kit";
@@ -46,27 +47,38 @@ const stateBadge = (t, key, state, tip) => div().id(key).flex_none().px(4).round
   .border_color(t.border).text_size(10).text_color(MODE_COLOR[state] + "99")
   .tooltip(tip).child(state === "blocked" ? "needs you" : state);
 
-function modeBadge(t, efforts, address, status, id = address) {
-  const mode = efforts?.[address]?.mode;
-  const state = status === "blocked" ? "blocked" : mode === "plan" ? "plan" : null;
+// The mode badge of an agent row. `narrow` (BADGE SQUEEZE, a narrow Spaces list) drops `plan`; `needs you` stays.
+export function modeBadge(t, efforts, address, status, id = address, narrow = false) {
+  const plan = !narrow && efforts?.[address]?.mode === "plan";
+  const state = status === "blocked" ? "blocked" : plan ? "plan" : null;
   if (!state) return div().absolute().size(0);
   return stateBadge(t, `mode-${id}`, state, state === "blocked" ? "Response required" : "Plan mode");
 }
 
-function modelBadge(t, efforts, address, id = address) {
-  const info = efforts?.[address];
-  const model = typeof info?.model === "string" ? info.model : null;
-  if (!model) return null;
-  const name = (typeof info?.model_name === "string" ? info.model_name : model).toLowerCase();
-  return div().id(`model-${id}`).flex_none().max_w(100).px(4).rounded(4).border_1()
-    .border_color(t.border).text_size(10).text_color(t.dim).truncate().tooltip(`Model: ${model}`).child(name);
+// AGENT NAME BADGE (references/tabs-panes.md): an agent's hc name shows whole; none without a name.
+const agentCodename = (name) => (typeof name === "string" && name ? name : null);
+
+// A name or model badge: gray border, 10 px dim text, cut at its max width.
+const infoBadge = (t, key, tip, text) => div().id(key).flex_none().px(4).rounded(4).border_1()
+  .border_color(t.border).text_size(10).text_color(t.dim).truncate().tooltip(tip).child(text);
+
+// The agent name badge, right after the title of a tab bar tab and first on the hover card.
+export function agentNameBadge(t, id, name) {
+  const codename = agentCodename(name);
+  return codename ? infoBadge(t, `agent-name-${id}`, `Agent: ${name}`, codename).max_w(100) : null;
 }
 
-function effortBadge(t, efforts, address, id = address) {
-  const info = efforts?.[address];
+function modelBadge(t, id, info) {
+  const model = typeof info?.model === "string" ? info.model : null;
+  if (!model) return null;
+  const name = (typeof info.model_name === "string" ? info.model_name : model).toLowerCase();
+  return infoBadge(t, `model-${id}`, `Model: ${model}`, name);
+}
+
+function effortBadge(t, id, info) {
   const effort = typeof info?.effort === "string" ? info.effort : null;
   if (!effort) return null;
-  const ultra = info?.ultracode === true;
+  const ultra = info.ultracode === true;
   return h_flex().id(`ef-${id}`).flex_none().gap(3).items_center().px(4).rounded(4).border_1()
     .border_color(EFFORT_HIGH.has(effort) || ultra ? t.accent : t.border).text_size(10).text_color(t.dim)
     .tooltip(`Effort: ${effort}${ultra ? " · Ultracode on" : ""}`)
@@ -74,23 +86,10 @@ function effortBadge(t, efforts, address, id = address) {
     .when(ultra, el => el.child(div().text_color(t.accent).child("uc")));
 }
 
-// AGENT NAME BADGE (references/tabs-panes.md): an agent's hc name shows whole; none without a name.
-const agentCodename = (name) => (typeof name === "string" && name ? name : null);
-
-// The agent name badge, right after the title of a Spaces terminal row and of a tab bar tab: the model badge's style.
-export function agentNameBadge(t, id, name) {
-  const codename = agentCodename(name);
-  if (!codename) return null;
-  return div().id(`agent-name-${id}`).flex_none().max_w(100).px(4).rounded(4).border_1()
-    .border_color(t.border).text_size(10).text_color(t.dim).truncate().tooltip(`Agent: ${name}`).child(codename);
-}
-
-// The model, effort and mode badges of an agent row, in that order. `squeeze` (BADGE SQUEEZE, a narrow Spaces list):
-// 1 drops the effort badge and the plan badge (`needs you` stays), 2 the model badge too.
-export function agentBadges(t, efforts, address, status, id = address, squeeze = 0) {
-  const plan = squeeze > 0 && status !== "blocked";
-  return [squeeze < 2 ? modelBadge(t, efforts, address, id) : null, squeeze < 1 ? effortBadge(t, efforts, address, id) : null,
-    plan ? null : modeBadge(t, efforts, address, status, id)].filter(Boolean);
+// CARD AGENT BADGES (references/sidebar.md): an agent's name, model and effort on its hover card, in that order, each
+// left out when unknown; a long one is cut at the card's width only. `info`: { model, model_name, effort, ultracode }.
+export function cardBadges(t, id, name, info) {
+  return [agentNameBadge(t, id, name)?.max_w_full(), modelBadge(t, id, info)?.max_w_full(), effortBadge(t, id, info)].filter(Boolean);
 }
 
 // The uncommitted file count of an agent's repo (UNCOMMITTED COUNT), left of the status: the needs-you badge's style

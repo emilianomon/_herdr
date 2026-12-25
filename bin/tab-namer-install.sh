@@ -12,7 +12,7 @@
 #     and a generated config.js; bin/favicon-collect.py copies the collection (the workflow faviconsDir, favicons/)
 #     to <app home>/mods/herdr-spaces/favicons. herdr-spaces also gets
 #     herdr-mods/hover-summary.js: a hover card on each space / terminal row with a Haiku summary (herdr-menu: its row actions; herdr-questions: the summary on its cards)
-#     (bin/space-summary.py), and herdr-mods/agent-rows.js (its terminal rows, status marks and badges; herdr-tabs gets it too, for the agent name badge) and herdr-mods/uncommitted.js (uncommitted file counts). herdr-tabs (clone of the shipped tab bar with pinned tabs): it, tab-namer,
+#     (bin/space-summary.py), and herdr-mods/agent-rows.js (its terminal rows, status marks and badges; herdr-tabs gets it too, for the agent name badge and its hover cards' badges) and herdr-mods/uncommitted.js (uncommitted file counts). herdr-tabs (clone of the shipped tab bar with pinned tabs): it, tab-namer,
 #     herdr-spaces (tab and space pins), app-link (pane header X, closePane), herdr-picker (Ctrl+D) and herdr-menu (clone of
 #     the shipped context menu, the layout's terminal_menu: its Close items are recorded for Cmd+Shift+T) get
 #     herdr-mods/tab-pins.js (every UI close: CLOSED TERMINALS, bin/closed.py). herdr-spaces, herdr-tabs, app-link, herdr-picker, tab-switcher, pr-flow,
@@ -141,7 +141,7 @@ for mod in app-link herdr-spaces herdr-tabs herdr-menu tab-switcher tab-namer he
 for mod in herdr-tabs space-notes; do cp "$HERDR_DIR/herdr-mods/notes-view.js" "$APP_HOME/mods/$mod/"; done  # NOTES VIEW
 rm -f "$APP_HOME/mods/space-notes/store.js"  # the notes index (one note: removed)
 for mod in herdr-spaces; do cp "$HERDR_DIR/herdr-mods/fade-scrollbar.js" "$APP_HOME/mods/$mod/"; done
-for mod in herdr-spaces herdr-tabs; do cp "$HERDR_DIR/herdr-mods/agent-rows.js" "$APP_HOME/mods/$mod/"; done  # terminal rows, badges (herdr-tabs: agent name badge)
+for mod in herdr-spaces herdr-tabs; do cp "$HERDR_DIR/herdr-mods/agent-rows.js" "$APP_HOME/mods/$mod/"; done  # terminal rows, badges (herdr-tabs: agent name badge, hover card badges)
 for mod in herdr-spaces herdr-tabs; do cp "$HERDR_DIR/herdr-mods/follow-scroll.js" "$APP_HOME/mods/$mod/"; done
 cp "$HERDR_DIR/herdr-mods/uncommitted.js" "$APP_HOME/mods/herdr-spaces/"  # uncommitted counts (UNCOMMITTED COUNT, SPACE GIT BADGE)
 rm -f "$APP_HOME/mods/herdr-tabs/uncommitted.js"  # herdr-tabs' Git button badge (removed with the Git panel)

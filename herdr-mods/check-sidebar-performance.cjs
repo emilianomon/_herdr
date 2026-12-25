@@ -137,31 +137,28 @@ test("phone: a space row click stays in the sidebar; wide and tablet clicks chan
   }
 });
 
-test("badge squeeze (phone only): a list under 260 px drops effort and plan badges, under 220 the model too; needs you stays", () => {
+test("badge squeeze (phone only): a list under 260 px drops the plan badge; needs you stays", () => {
   const m = fresh();
   phone(m);
-  m.spacesList.efforts = { w: { model: "claude-opus-5-5", model_name: "Opus 5.5", effort: "high", mode: "plan" } };
-  const badges = () => {
-    const root = m.spacesList.render();
-    return ["model", "ef", "mode"].filter((k) => pick(root, `${k}-st-task-w`));
-  };
-  assert.deepEqual(badges(), ["model", "ef", "mode"]);
+  const plan = { w: { model: "claude-opus-5-5", model_name: "Opus 5.5", effort: "high", mode: "plan" } };
+  m.spacesList.efforts = plan;
+  const badge = () => words(pick(m.spacesList.render(), "mode-st-task-w"));
   const size = (width) => pick(m.spacesList.render(), "space-list-body").handlers.on_size_change({ width, height: 500 }, cx);
-  size(268); // the default sidebar: unchanged
-  assert.deepEqual(badges(), ["model", "ef", "mode"]);
+  assert.deepEqual(badge(), ["plan"]);
+  size(268); // wide enough: unchanged
+  assert.deepEqual(badge(), ["plan"]);
   size(250);
-  assert.deepEqual(badges(), ["model"]);
-  size(200);
-  assert.deepEqual(badges(), []);
-  m.spacesList.efforts = { w: { model: "claude-opus-5-5", effort: "high", needs_input: true } };
-  assert.deepEqual(badges(), ["mode"], "the needs-you badge stays");
-  assert.deepEqual(words(pick(m.spacesList.render(), "mode-st-task-w")), ["needs you"]);
+  assert.deepEqual(badge(), []);
+  m.spacesList.efforts = { w: { ...plan.w, mode: null, needs_input: true } };
+  assert.deepEqual(badge(), ["needs you"], "the needs-you badge stays");
+  m.spacesList.efforts = plan;
   size(400);
-  m.spacesList.efforts = { w: { model: "claude-opus-5-5", model_name: "Opus 5.5", effort: "high", mode: "plan" } };
-  assert.deepEqual(badges(), ["model", "ef", "mode"]);
+  assert.deepEqual(badge(), ["plan"]);
   size(200);
+  size(undefined); // no size: the last one counts
+  assert.deepEqual(badge(), []);
   delete m.shared["herdr.responsive"];
-  assert.deepEqual(badges(), ["model", "ef", "mode"], "a desktop sidebar dragged narrow keeps every badge (EFFORT BADGE)");
+  assert.deepEqual(badge(), ["plan"], "a desktop sidebar dragged narrow keeps it");
 });
 
 test("the space menu popup fits the window; no window keeps 260 x 560 (row actions and priorities)", () => {

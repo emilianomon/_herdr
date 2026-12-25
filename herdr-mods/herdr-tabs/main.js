@@ -11,9 +11,9 @@ import { h_flex, v_flex } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
 import { spaces, panes, run, exec, openOverlay, closeOverlay, props, keys, theme, window, shared, setShared, layout, settings, focused, nextCommand } from "herdr";
 import { isPinned, setPin, closeTab, clampIndex, isShownTab } from "./tab-pins.js";
-import { HoverSummaries, sidebarSnapshot, orchestratorsOf, openOrchestratorShortcut, rowActions, rowActionItems, rowOrc } from "./hover-summary.js";
+import { HoverSummaries, AGENT_INFO, sidebarSnapshot, orchestratorsOf, openOrchestratorShortcut, rowActions, rowActionItems, rowOrc } from "./hover-summary.js";
 import { FollowScroll } from "./follow-scroll.js";
-import { agentNameBadge } from "./agent-rows.js"; // _herdr: AGENT NAME BADGE
+import { agentNameBadge, cardBadges } from "./agent-rows.js"; // _herdr: AGENT NAME BADGE, CARD AGENT BADGES
 import { panelOnDemand, isCompact, isPhone, region, setRegion, openPanel, selectPanel, closePanel, fit, fitDialog, responsiveCommand, toggleSidebar, panelShows, viewOf, setView, askFocus } from "./responsive.js"; // _herdr: RESPONSIVE MODES, PANEL VIEWS
 import { toggleQuestions, questionsOpen } from "./questions.js"; // _herdr: QUESTIONS FEED (the Questions button)
 import { FeedbackReader, toggleFeedbacks, feedbackItems, FEEDBACKS_OPEN, FEEDBACK_CARDS, FEEDBACK_DRAFTS } from "./feedbacks.js"; // _herdr: ORCHESTRATOR FEEDBACKS
@@ -78,7 +78,7 @@ export default class Tabs extends View {
     this.pressed = null;
     this.pinHover = null;
     this.aliasHover = null;
-    this.summaries = new HoverSummaries(); // _herdr: the terminal hover card, on each tab
+    this.summaries = new HoverSummaries({ badges: cardBadges }); // _herdr: the terminal hover card, on each tab
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
     this.panelPrev = {}; // _herdr: PANEL VIEWS: space id -> the panel shown before its current one (leaving an item goes back there)
     this.gitCwd = new Map(); // _herdr: REVIEW BUTTON: cwd -> { git, at } (pending: git null)
@@ -122,6 +122,8 @@ export default class Tabs extends View {
     if (!props()?.panelMenu) { // _herdr: ORCHESTRATOR FEEDBACKS: this always-shown copy reads the cards for every mod
       this.feedbackReader = new FeedbackReader();
       this.feedbackReader.start(cx);
+      // _herdr: CARD AGENT BADGES: no values of an earlier run; herdr-spaces' next poll writes them again.
+      if (shared(AGENT_INFO)) setShared(AGENT_INFO, null);
     }
     cx.spawn(async (cx) => {
       for (;;) {
@@ -649,7 +651,7 @@ export default class Tabs extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); setPin(space, c.id, false); this.pinHover = null; cx.notify(); })
           .child(svg(`mods/workspace-chrome/${this.pinHover === c.id ? "pin-off" : "pin"}.svg`).size(12))))
         .when(active && !pinned, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.closeTab(c.id); }).child(svg("mods/pane/close.svg").size(12))));
-      // _herdr: the same hover card as a Spaces terminal row (title, branch, Haiku summary), opened below the tab.
+      // _herdr: the same hover card as a Spaces terminal row (title, branch, agent badges, Haiku summary), opened below the tab.
       this.follow.measure(`tab-${c.id}`, tab);
       return term ? this.summaries.wrap(`tab-${c.id}`, tab, `agent:${term}`, `${space.name} / ${name}`, t, "top_center", space.id) : tab;
     };

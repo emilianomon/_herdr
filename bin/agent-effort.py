@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Model, reasoning effort and mode of agent terminals, for the badges of the Spaces list terminal rows (herdr-spaces).
+"""Model, reasoning effort and mode of agent terminals, for herdr-spaces: the badges of the hover
+cards (model, effort) and of the Spaces list terminal rows (mode).
 
 Usage: agent-effort.py [--screens] <terminal> [<terminal> ...]
   --screens: also read scrollback for effort. Every run reads the current screen for mode; a Claude

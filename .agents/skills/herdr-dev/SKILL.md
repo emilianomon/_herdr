@@ -11,7 +11,7 @@ For any agent changing this repo. Rules referenced by name are in `AGENTS.md` at
 The specs below are the rules of this repo. Read the file of the area you change; keep every behavior it states unless the user changes it, then update the spec in the same change.
 | Area | File |
 |---|---|
-| Spaces list, terminal rows, badges (model / effort / mode), Usage block, favicons, hover cards, sidebar logo | `references/sidebar.md` |
+| Spaces list, terminal rows, badges, Usage block, favicons, hover cards (agent name / model / effort badges), sidebar logo | `references/sidebar.md` |
 | Pane header (app link, branch, Handoff pill), spinner, Cmd+W, tab strip, Orchestrator aliases, pinned tabs | `references/tabs-panes.md` |
 | Panel buttons, the Review dialog (file diff dialog, Push, Fetch), the Questions dialog (Cmd+Shift+E), PR panel, the Notes / Overseer (note and permanent Orchestrator side by side), dialogs | `references/panels.md` |
 | Default agent, Cmd+Shift+T (closed terminals) / O / F, Cmd+P search, Cmd+Shift+P actions, keyboard navigation, Ctrl+Tab switcher | `references/keys-picker.md` |

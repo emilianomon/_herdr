@@ -143,7 +143,7 @@ function fixture(storage = {}, values = integration("/w/herdr", {}, "/w/orchestr
   vm.runInContext(source("../responsive.js"), context); // RESPONSIVE MODES helpers (wide unless a test sets the mode)
   vm.runInContext(source("../notes-view.js"), context); // NOTES VIEW
   vm.runInContext(source("../hover-summary.js") + "\nglobalThis.lookup = orchestratorsOf; globalThis.primary = orchestratorOf;", context);
-  vm.runInContext(source("../agent-rows.js"), context); // agentNameBadge
+  vm.runInContext(source("../agent-rows.js"), context); // agentNameBadge, cardBadges
   vm.runInContext(source("../questions.js"), context); // QUESTIONS FEED (the Questions button)
   vm.runInContext(source("../feedbacks.js"), context); // ORCHESTRATOR FEEDBACKS (the Feedbacks button)
   vm.runInContext(source("../review-chat.js"), context); // REVIEW CHAT (the Review dialog's chat)
@@ -169,7 +169,7 @@ function fixture(storage = {}, values = integration("/w/herdr", {}, "/w/orchestr
   };
   m.loadSpaces = () => {
     const spacesContext = vm.createContext({ ...env,
-      ...iconHelpers(), ...vm.runInContext("({ HoverSummaries, sidebarSnapshot, naturalCompare, spaceTerminals, orchestratorsOf })", context),
+      ...iconHelpers(), ...vm.runInContext("({ HoverSummaries, AGENT_INFO, sidebarSnapshot, naturalCompare, spaceTerminals, orchestratorsOf })", context),
       machines: () => [],
       FadeScrollbar: class { area(_id, node) { return node; } },
       FoldSection: class { fit() {} view({ body }) { return body; } },
@@ -245,19 +245,67 @@ test("an agent tab shows its codename badge right after the title; app and Orche
   assert.equal(find(m.tabs.render(), "agent-name-worker"), null);
 });
 
-test("a Spaces terminal row shows the agent name badge right after its title; Orchestrator, alias and app rows show none", () => {
+const INFO_KEY = /^(agent-name|model|ef)-/;
+const infoBadges = (root) => nodes(root).filter((n) => INFO_KEY.test(n.key ?? "")).map((n) => [n.key.match(INFO_KEY)[1], n.items[0]]);
+
+test("a Spaces terminal row shows no agent name, model or effort badge; its hover card shows them (CARD AGENT BADGES)", () => {
   const m = fixture();
   m.terminals.find((t) => t.address === "w").name = "acme10-server-robin";
   m.terminals.find((t) => t.address === "app").name = "acme10-server";
   m.loadSpaces();
   m.spacesList.follow.viewport = 10000;
-  const tree = m.spacesList.render();
-  const badge = find(find(tree, "st-task-w"), "agent-name-st-task-w");
-  assert.equal(badge.items[0], "acme10-server-robin"); // the hc name, whole
-  assert.deepEqual(badge.style.tooltip, ["Agent: acme10-server-robin"]);
-  const title = nodes(find(tree, "st-task-w")).find((n) => n.items?.includes(badge));
-  assert.equal(title.items.indexOf(badge), 1);
-  for (const row of ["st-task-app", "st-task-a", "st-home-a"]) assert.equal(nodes(find(tree, row)).some((n) => String(n.key).startsWith("agent-name-")), false, row);
+  m.spacesList.efforts = { w: { model: "model-a-1", model_name: "Model A", effort: "xhigh", ultracode: true, mode: "plan" } };
+  m.spacesList.publishAgentInfo();
+  const row = find(m.spacesList.render(), "st-task-w");
+  assert.deepEqual(infoBadges(row), []);
+  assert.ok(find(row, "mode-st-task-w"), "the plan badge stays on the row");
+  const card = (address) => m.spacesList.summaries.card(`st-task-${address}`, `agent:${address}`, "Title", {}, "left_center");
+  assert.deepEqual(infoBadges(card("w")), [["agent-name", "acme10-server-robin"], ["model", "model a"], ["ef", "xhigh"]]);
+  assert.deepEqual(infoBadges(card("app")), [], "an app terminal has a name but is no agent");
+  assert.deepEqual(infoBadges(m.spacesList.summaries.card("space-task", "space:task", "Title", {}, "left_center")), []);
+});
+
+test("CARD AGENT BADGES: a tab's card shows the values herdr-spaces shared; a missing one is left out", () => {
+  const m = fixture();
+  const card = (address = "w") => infoBadges(m.tabs.summaries.card("tab-worker", `agent:${address}`, "Title", {}, "top_center"));
+  assert.deepEqual(card(), []);
+  m.shared["hover.agent-info"] = { w: { model: "model-a-1", effort: "medium" } };
+  assert.deepEqual(card(), [["model", "model-a-1"], ["ef", "med"]]);
+  m.terminals.find((t) => t.address === "w").name = "robin";
+  m.shared["hover.agent-info"] = null;
+  assert.deepEqual(card(), [["agent-name", "robin"]]);
+  assert.deepEqual(card("app"), []);
+  const w = m.terminals.find((t) => t.address === "w");
+  w.program = { name: "zsh", shell: true };
+  w.labels = { ...w.labels, "agent.harness": "claude" };
+  m.panes.find((p) => p.terminal === "w").program = w.program;
+  assert.deepEqual(card(), [], "a shell whose agent ended keeps its name and label, but is no agent");
+  w.agent = "herdr-claude";
+  assert.deepEqual(card(), [["agent-name", "robin"]], "a starting launcher is one");
+});
+
+test("CARD AGENT BADGES: shared only on a change, whatever the key order; a new tab bar clears it, a popup copy does not", () => {
+  const m = fixture();
+  m.loadSpaces();
+  const KEY = "hover.agent-info", list = m.spacesList;
+  const publish = (efforts) => { const before = m.shared[KEY]; list.efforts = efforts; list.publishAgentInfo(); return m.shared[KEY] !== before; };
+  assert.equal(publish({}), false, "nothing known, nothing written");
+  assert.equal(publish({ w: { model: "x", effort: "high", mode: "plan" }, a: { effort: "low" }, b: { mode: "exec" } }), true);
+  assert.deepEqual(plain(m.shared[KEY]), { a: { effort: "low" }, w: { model: "x", effort: "high" } });
+  assert.equal(publish({ a: { effort: "low", needs_input: true }, w: { effort: "high", mode: "exec", model: "x" } }), false);
+  m.shared[KEY] = { w: { effort: "high", model: "x" }, a: { effort: "low" } }; // read back from disk in another order
+  assert.equal(publish({ a: { effort: "low" }, w: { model: "x", effort: "high" } }), false);
+  assert.equal(publish({ w: { model: "x", effort: "high" } }), true, "a closed agent leaves");
+  const Tabs = m.tabs.constructor, start = () => new Tabs().init({}, { spawn() {} });
+  for (const popup of [{ panelMenu: true }, { tabMenu: { id: "worker", space: "task", term: "w" } }]) {
+    m.activeProps = popup;
+    start();
+    assert.ok(m.shared[KEY]);
+  }
+  m.activeProps = {};
+  start();
+  assert.equal(m.shared[KEY], null);
+  assert.equal(publish(list.efforts), true, "the next poll writes it again");
 });
 
 test("parent traversal finds all ancestors once, stops at cycles and handles missing parents", () => {

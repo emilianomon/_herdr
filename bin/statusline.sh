@@ -4,7 +4,7 @@
 # ~/.config/herdr-app/data/agent-effort/next-statusline and this script runs it with the same input.
 # It records the session's LIVE effort level (`effort.level`, follows /effort and /model) per Claude
 # process in ~/.config/herdr-app/data/agent-effort/live/<claude pid>.json, for bin/agent-effort.py
-# (effort badge on the Spaces list terminal rows). Claude runs this very often, so Python writes the record
+# (effort badge on the hover cards). Claude runs this very often, so Python writes the record
 # only when it changed; else the record just gets a new file time, which its readers use as the time of the last
 # refresh (bin/agent-effort.py, bin/session.py).
 DATA="$HOME/.config/herdr-app/data/agent-effort"

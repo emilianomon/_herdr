@@ -14,7 +14,7 @@
 // references/sidebar.md, SPACE-LESS TERMINALS): no header, no nesting; a click peeks at it.
 // _herdr: under each local space row, one row per terminal of the space (references/sidebar.md, SPACE TERMINAL ROWS):
 // its single Orchestrator first (alias row or own tab), then each tab's terminals in tab order (agent-rows.js: crown,
-// model / effort / mode badges, an agent's uncommitted file count (uncommitted.js), status). The space row shows,
+// mode badge, an agent's uncommitted file count (uncommitted.js), status). The space row shows,
 // on hover, a fold chevron; rows start open and a fold is kept per space (localStorage "spaceFolds").
 // Folded, the space row also shows its agents' `needs you` badge and working spinner (FOLDED MARKS). A space with a
 // terminal row a job run started shows the job clock after its name, open or folded (SPACE JOB BADGE).
@@ -25,10 +25,10 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, agents, terminals, focused, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, nextCommand, settings } from "herdr";
 import { KEY as FAVICONS, COLLECTOR, WORKSPACE, favicons, repoOf, repoIcon, spaceDirs, spaceIcon } from "./space-icon.js";
-import { HoverSummaries, sidebarSnapshot, naturalCompare, orchestratorsOf, orchestratorOf, refreshSpacePrsFor } from "./hover-summary.js";
+import { HoverSummaries, AGENT_INFO, sidebarSnapshot, naturalCompare, orchestratorsOf, orchestratorOf, refreshSpacePrsFor } from "./hover-summary.js";
 import { terminalIcon, displayProgram, isAgentPane, isOrchestratorTerminal, agentLike, isReviewChat, isOverseer } from "./terminal-icon.js";
 // _herdr: the terminal rows (agent-rows.js), their spinners, pins (tab-pins.js) and the _herdr path.
-import { kidStatus, parkedState, statusMark, agentBadges, agentNameBadge, dirtyBadge, spaceDirtyBadge, foldedMarks, foldChevron, treeLines } from "./agent-rows.js";
+import { kidStatus, parkedState, statusMark, modeBadge, cardBadges, dirtyBadge, spaceDirtyBadge, foldedMarks, foldChevron, treeLines } from "./agent-rows.js";
 import { UncommittedCounts } from "./uncommitted.js";
 import { SpinPool, beginSpinners } from "./spinner.js";
 import { pins, setPin, spacePins, setSpacePin, isTopSpace, setSpaceOrder, spacePriorities, setSpacePriority, spaceGroup, NO_PRIORITY } from "./tab-pins.js";
@@ -47,18 +47,13 @@ function place(s, ps) {
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
 const rowHeight = ({ tree }) => (tree ? 28 : 30);
-// _herdr: the agent badges' reader (model, effort, mode, parked jobs); folds of spaces gone this long are dropped.
+// _herdr: the agents' reader (model, effort, mode, parked jobs); folds of spaces gone this long are dropped.
 const EFFORT_SCRIPT = `${HERDR_DIR}/bin/agent-effort.py`;
 const FOLD_KEEP_MS = 30 * 86400000; // a fold of a space gone this long is dropped
-// _herdr: BADGE SQUEEZE (RESPONSIVE MODES): in a Spaces list narrower than SQUEEZE the terminal rows drop their effort
-// badge and their plan badge (`needs you` stays), narrower than SQUEEZE_MORE their model badge too. The name, the
-// status, `needs you` and the uncommitted count stay. Measured on the list (on_size_change), so the default 268 px
-// sidebar keeps every badge. Phone only: a desktop sidebar dragged narrow keeps every badge (EFFORT BADGE).
-const SQUEEZE = 260, SQUEEZE_MORE = 220;
-export const squeezeOf = (width) => {
-  const w = Number(width);
-  return !(w > 0) ? 0 : w < SQUEEZE_MORE ? 2 : w < SQUEEZE ? 1 : 0;
-};
+// _herdr: BADGE SQUEEZE (RESPONSIVE MODES): in a Spaces list narrower than SQUEEZE the terminal rows drop their plan
+// badge. The name, the status, `needs you` and the uncommitted count stay. Measured on the list (on_size_change). Phone
+// only: a desktop sidebar dragged narrow keeps every badge.
+const SQUEEZE = 260;
 // _herdr: RESPONSIVE MODES: in phone mode a row that shows a terminal leaves the sidebar region for the terminal.
 const toTerminal = () => { if (isPhone() && region() === "sidebar") setRegion("terminal"); };
 // _herdr: a focus as one string (the cursor's landing check).
@@ -120,14 +115,14 @@ export default class Spaces extends View {
     this.favQueue = new Set();
     this.favBusy = false;
     this.collectFavicons(cx);
-    this.summaries = new HoverSummaries();
+    this.summaries = new HoverSummaries({ badges: cardBadges }); // CARD AGENT BADGES
     this.bar = new FadeScrollbar(); // _herdr: the list's bar shows only while it scrolls
     this.follow = new FollowScroll();
     this.fold = new FoldSection({ node: "spaces", open: () => ({ weight: 1 }) });
     this.fold.fit();
     // _herdr: the terminal rows under each space (SPACE TERMINAL ROWS).
     this.spin = new SpinPool(cx);
-    this.efforts = {}; // agent-effort.py's last answer by address (the agent badges)
+    this.efforts = {}; // agent-effort.py's last answer by address (mode badge, parked jobs, AGENT_INFO)
     this.dirty = new UncommittedCounts(); // uncommitted files of the agents' repos (UNCOMMITTED COUNT)
     cx.timer.every(5000, (cx) => this.readEfforts(cx));
     this.readEfforts(cx);
@@ -259,6 +254,7 @@ export default class Spaces extends View {
     if (this.readingEfforts) return;
     if (!list.length) {
       if (Object.keys(this.efforts).length) { this.efforts = {}; cx.notify(); }
+      this.publishAgentInfo();
       return;
     }
     this.readingEfforts = true;
@@ -275,12 +271,27 @@ export default class Spaces extends View {
             if (was === "exec" && info && typeof info === "object" && info.mode == null) info.mode = was;
           }
           if (JSON.stringify(next) !== JSON.stringify(this.efforts)) { this.efforts = next; cx.notify(); }
+          this.publishAgentInfo();
         }
       } catch (e) {
         console.log(`herdr-spaces: effort read failed: ${e}`);
       }
       this.readingEfforts = false;
     });
+  }
+
+  // _herdr: CARD AGENT BADGES: every agent's model and effort for the hover cards here and in herdr-tabs (hover-summary.js
+  // AGENT_INFO). Compared with the shared value, in any key order, so it is written only on a change (a write redraws
+  // every mod) and again after herdr-tabs cleared it.
+  publishAgentInfo() {
+    const fields = ["model", "model_name", "effort", "ultracode"];
+    const pick = (map) => Object.keys(map ?? {}).sort().flatMap((address) => {
+      const info = fields.filter((f) => map[address]?.[f] != null).map((f) => [f, map[address][f]]);
+      return info.length ? [[address, info]] : [];
+    });
+    const next = pick(this.efforts);
+    if (JSON.stringify(next) === JSON.stringify(pick(shared(AGENT_INFO)))) return;
+    setShared(AGENT_INFO, Object.fromEntries(next.map(([address, info]) => [address, Object.fromEntries(info)])));
   }
 
   // _herdr: folds or opens a space's terminal rows, and saves it.
@@ -349,8 +360,8 @@ export default class Spaces extends View {
       nav: !kid.pane ? null : kid.alias ? { space: w.id, alias: true, tab: kid.tab?.id, terminal: kid.address } : { space: w.id, pane: kid.pane.pane } }));
   }
 
-  // _herdr: one terminal row: tree line, icon (crown for an Orchestrator), tab name, the agent name badge,
-  // the alias arrow, agent badges, a pin for a pinned tab, status. A click shows its tab (an alias: the alias view in
+  // _herdr: one terminal row: tree line, icon (crown for an Orchestrator), tab name, the
+  // alias arrow, the mode badge, a pin for a pinned tab, status. A click shows its tab (an alias: the alias view in
   // this task space, as its alias tab does; never the Orchestrator's own space); a double click on a real tab renames
   // it. Hovered, a real tab's row shows its pin / unpin button (the tab bar's pin).
   termRow(w, kid, last, t) {
@@ -404,11 +415,10 @@ export default class Spaces extends View {
       .when(Boolean(pic), (el) => el.child(div().mr(8).child(pic)))
       .child(h_flex().flex_1().min_w(0).gap(5).items_center()
         .child(div().min_w(0).truncate().text_color(on ? t.foreground : t.muted).child(kid.name || k.name || kid.address))
-        .children([agent && !kid.alias ? agentNameBadge(t, id, k.name) : null].filter(Boolean)) // AGENT NAME BADGE
         .when(Boolean(k.labels?.["job.id"]), (el) => el.child(div().id(`job-badge-${id}`).flex_none().text_color(t.muted)
           .tooltip("Started by a job").child(svg("mods/herdr-jobs/clock.svg").size(12)))) // JOB BADGE
         .when(kid.alias, (el) => el.child(svg("mods/herdr-tabs/shortcut.svg").size(11).flex_none().text_color(t.dim)))
-        .when(agent, (el) => el.children(agentBadges(t, this.efforts, kid.address, st, id, this.squeezeNow ?? 0))))
+        .when(agent, (el) => el.child(modeBadge(t, this.efforts, kid.address, st, id, this.narrow))))
       .when(pinnable && this.hoveredTerm === id, (el) => el.child(this.pinButton(t, `pin-${id}`, pinned, () => setPin(w, kid.tab.id, !pinned))))
       .when(pinnable && pinned && this.hoveredTerm !== id, (el) => el.child(svg("mods/workspace-chrome/pin.svg").size(11).flex_none().mx(2).text_color(t.dim)))
       .when(dirty > 0, (el) => el.child(dirtyBadge(t, id, dirty))) // UNCOMMITTED COUNT: left of the status mark
@@ -903,7 +913,7 @@ export default class Spaces extends View {
   }
 
   render() {
-    this.squeezeNow = isPhone() ? this.squeeze ?? 0 : 0;
+    this.narrow = isPhone() && Boolean(this.squeezed); // BADGE SQUEEZE
     beginSpinners(this.spin); // _herdr
     const t = theme();
     this.fold.fit();
@@ -969,11 +979,12 @@ export default class Spaces extends View {
     const view = this.fold.view({
       t, id: "spaces-section", title: "Spaces", actions: [autoPlans(), add()],
       body: v_flex().id("space-list-body").flex_1().min_h(0)
-        // _herdr: BADGE SQUEEZE: the list's width; a redraw only when the squeeze level changes.
+        // _herdr: BADGE SQUEEZE: the list's width; a redraw only when it crosses SQUEEZE.
         .on_size_change((size, cx) => {
-          const next = squeezeOf(size?.width / (Number(settings()?.zoom) || 1)); // window px -> logical px
-          if (!Number.isFinite(size?.width) || next === (this.squeeze ?? 0)) return;
-          this.squeeze = next;
+          const width = size?.width / (Number(settings()?.zoom) || 1); // window px -> logical px
+          const next = width > 0 && width < SQUEEZE;
+          if (!Number.isFinite(width) || next === Boolean(this.squeezed)) return;
+          this.squeezed = next;
           cx.notify();
         })
         .child(this.bar.area("space-list", this.follow.view("space-list", rows, selected, { padding: 8, bottom: 14 })

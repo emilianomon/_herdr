@@ -285,6 +285,23 @@ test("the hover card has no Orchestrator, link or PR element", async () => {
   assert.equal(nodes(card).filter((n) => /-(orc|link-\d+|pr)$/.test(n.key ?? "")).length, 0);
 });
 
+test("CARD AGENT BADGES: the line sits between the branch and the summary; no line without badges or for a mod with none", async () => {
+  const m = fixture();
+  const asked = [];
+  m.shared["hover.terminal-summaries"] = { server: { fp: "x", text: "The summary", at: m.now } };
+  m.shared["hover.agent-info"] = { server: { model: "x", effort: "high" } };
+  await m.locate("server");
+  const line = () => m.card().items.map((n) => n.key ?? textOf(n));
+  assert.ok(!line().includes("row-agent"), "herdr-menu and herdr-questions pass no badges");
+  m.h.badges = (_t, id, name, info) => { asked.push([id, name, info]); return info ? ["badge"] : []; };
+  m.terminals[1].name = "robin";
+  const shown = line();
+  assert.deepEqual(shown.slice(1, 4), ["\u2387 feature/a", "row-agent", "The summary"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(asked.at(-1))), ["row", "robin", { model: "x", effort: "high" }]);
+  m.shared["hover.agent-info"] = null;
+  assert.ok(!line().includes("row-agent"));
+});
+
 test("a hover locates only the row's own terminal (the branch line)", async () => {
   const m = fixture();
   m.h.want("agent:orc", ["orc"], ["--terminal", "orc"], m.cx);
