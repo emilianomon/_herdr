@@ -38,6 +38,7 @@ import session as S  # noqa: E402
 
 NAME = owners.OVERSEER
 LABEL = "herdr.overseer"
+SUGGESTION_LABEL = "herdr.suggestion"  # on the Orchestrator of an approved card (bin/suggestions.py)
 DIR = os.path.join(S.SESSION_DIR, "overseer")
 STATE = os.path.join(DIR, "state.json")
 ENDING = os.path.join(DIR, "ending.json")
@@ -57,14 +58,27 @@ LINE_MAX = 300
 WATCH = "Herdr watch (not the user): "
 PROMPT = (
     "You are the permanent Orchestrator of this Herdr window. Herdr started you, keeps you alive and shows you in the "
-    "Overseer panel. Your job: know every session, keep the Orchestrator of each live task alive, and write workflow "
-    "suggestions in the note the user shares with you. Follow the rules of this folder first. "
+    "Overseer panel. Your job: know every session, keep the Orchestrator of each live task alive, and suggest workflow "
+    "steps to the user as cards in that panel. Follow the rules of this folder first. "
     "Look around now: `hc ls` lists the sessions, `herdr-app ls` the spaces. Lines that start with \"Herdr watch (not the "
     "user):\" are facts from Herdr. On an URGENT line, bring the lost Orchestrator of that space back (`python3 {session} "
     "find` finds its session) and give it its live workers. On a CONFLICT line, list the cases with `python3 {conflicts} "
-    "--json` and warn each Orchestrator named there with one `hc send` line. Read the note with `python3 {note} "
-    "read` and add a suggestion with `append`; never rewrite what the user wrote. Take no project work, start no workers, "
-    "and commit, push or close nothing. Then wait.")
+    "--json` and warn each Orchestrator named there with one `hc send` line. "
+    "SUGGESTIONS: one card per suggestion, with `python3 {suggestions} post` and the JSON {{\"title\", \"text\", \"space\", "
+    "\"links\": [{{\"label\", \"url\"}}]}} on stdin; the text tells a new Orchestrator all it needs. Run `python3 {suggestions} "
+    "list --json` first: change an open card with `update <id>`, take back one that no longer holds with `withdraw <id>`, "
+    "and never suggest a declined one again unless its facts changed. The user edits, approves or declines each card. "
+    "A line that starts with \"Herdr suggestion (the user clicked):\" is the user's answer. On APPROVED, run `list --json`: only "
+    "when that card's state is `approved`, start ONE new Orchestrator for it, also when its task already has one, with this "
+    "folder's own way to start one, else with `hc run --json --bg --no-parent --no-notify --cwd {home} --label "
+    "herdr.space=<id of the space it goes in> --label {label}=<card id> --label agent.harness={harness} -- {launcher} "
+    "\"Read <the card's file> and handle it as the Orchestrator of this task.\"`; its terminal must carry the label "
+    "{label}=<card id>. Then run `python3 {suggestions} started <card id> --terminal <its address>`, or `failed <card id> "
+    "--why <text>` when it did not start. The approval starts the work; it permits no commit, push, merge, deletion or "
+    "migration. At your start and on each Herdr line, do the same for every card that `list --json` shows as `approved`: "
+    "it has no Orchestrator yet. Leave a `failed` card to the user's Retry. "
+    "The note under the cards is the user's: write in it (`python3 {note} append`) only when the user asks. Take no "
+    "project work, start no workers and no other Orchestrators, and commit, push or close nothing. Then wait.")
 
 
 class Fail(Exception):
@@ -135,9 +149,14 @@ def remember(st, g):
 def first_prompt():
     reply = integration.provider_json(["overseer-prompt"], default={}, timeout=20)
     text = reply.get("prompt") if isinstance(reply, dict) else None
-    return text if isinstance(text, str) and text.strip() else PROMPT.format(
+    if isinstance(text, str) and text.strip():
+        return text
+    harness = models.load()["p1Model"]["harness"]
+    return PROMPT.format(
         session=shlex.quote(launcher("session.py")), note=shlex.quote(launcher("space-note.py")),
-        conflicts=shlex.quote(launcher("conflicts.py")))
+        conflicts=shlex.quote(launcher("conflicts.py")), suggestions=shlex.quote(launcher("suggestions.py")),
+        home=shlex.quote(integration.ORCHESTRATOR_DIR), harness=harness, label=SUGGESTION_LABEL,
+        launcher=shlex.quote(launcher(models.HARNESSES[harness]["launcher"])))
 
 
 def launcher(name):

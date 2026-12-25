@@ -1,7 +1,7 @@
 // _herdr: the Notifications list (herdr-dev skill, references/system.md, NOTIFICATIONS LIST). Shared "herdr-notices.list" =
 // [{ terminal, tab, title, where, at, orc }], stored oldest first (shown in the order SORT picks), one item per terminal.
-// tab-namer adds, drops and prunes items; herdr-notices shows them and drops a clicked one. Copied into tab-namer and
-// herdr-notices by bin/tab-namer-install.sh.
+// tab-namer adds, drops and prunes items; herdr-notices shows them and drops a clicked one. Copied into tab-namer,
+// herdr-notices, herdr-questions, herdr-feedbacks and space-notes by bin/tab-namer-install.sh.
 // Each helper returns the list it got when nothing changes, so callers write the shared key only on a change.
 
 import { overseerTerminal } from "./terminal-icon.js";

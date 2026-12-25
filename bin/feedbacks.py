@@ -27,60 +27,36 @@ dies, the card says it may have arrived and only the user sends it again.
 Exit codes: 0 done, 1 hc does not answer, 2 bad input, 3 refused.
 """
 import argparse
-import contextlib
-import fcntl
-import functools
 import glob
-import importlib.util
 import json
 import os
 import re
-import secrets
-import subprocess
 import sys
 import time
 
 CALLER = os.environ.pop("HC_TERMINAL_ID", None)  # before session.py reads the env: a send carries no <hc from=...> wrapper
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import card_store as C  # noqa: E402
 import integration  # noqa: E402
 import owners  # noqa: E402
 import session as S  # noqa: E402
+from card_store import (HC_DOWN_FOR, LINE_MAX, POLL, POLL_SLOW, SENDING_FOR, SLOW_AFTER, HcDown, Refused, clean,  # noqa: E402
+                        live_rows, now_ms)
 
 DIR = os.path.join(S.SESSION_DIR, "feedbacks")
-LINE_MAX = 300
 LIMITS = {"decision": 200, "why": 600, "undo": 600, "agent": 80}
 REQUIRED = ("decision", "why", "undo")
-LINKS_MAX, LABEL_MAX, URL_MAX = 5, 80, 500
 OPEN_MAX = 20            # open cards of one Orchestrator
 TEXT_MAX = 20_000        # the user's feedback
 KEEP_CLOSED = 30 * 86400
 WITHDRAWN_FOR = 60       # a card taken back stays this long before a scan tidies it (the user may be typing on it)
-SENDING_FOR = 300        # a "sending" older than this has no live sender, whatever its pid says
-POLL, POLL_SLOW, SLOW_AFTER = 5, 15, 600
-HC_DOWN_FOR = 600        # the worker ends when hc stays silent this long; the next scan starts it again
 CARD_ID = re.compile(r"^f[0-9a-f]{6}$")
-# hc send refusals that come before anything is typed; any other failure may have typed the line.
-NOT_TYPED = re.compile(r"nothing was typed|is blocked|is still starting")
-NOT_TYPED_KINDS = ("not_found", "finished")
-CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-
-
-class Refused(Exception):
-    pass
-
-
-class HcDown(Exception):
-    pass
 
 
 # ---------------------------------------------------------------- cards on disk
 
-@contextlib.contextmanager
 def lock():
-    os.makedirs(DIR, exist_ok=True)
-    with open(os.path.join(DIR, "lock"), "a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
+    return C.lock(DIR)
 
 
 def card_path(cid):
@@ -107,37 +83,20 @@ def cards():
 
 
 def close(card, how):
-    S.write_json(os.path.join(DIR, "closed", f"{card['id']}.json"), {**card, "closed": how, "closed_at": now_ms()})
-    os.remove(card_path(card["id"]))
+    C.close(DIR, card, how)
 
 
 def tidy(keep):
     """Under the lock: closed cards past KEEP_CLOSED, and cards taken back that hold no text of the user."""
-    old = time.time() - KEEP_CLOSED
-    for path in glob.glob(os.path.join(DIR, "closed", "*.json")):
-        if S.mtime(path) < old:
-            os.remove(path)
-    for path in glob.glob(os.path.join(DIR, "*.feedback.md")):
-        if S.mtime(path) < old:
-            os.remove(path)
+    C.remove_old(DIR, os.path.join("closed", "*.json"), KEEP_CLOSED)
+    C.remove_old(DIR, "*.feedback.md", KEEP_CLOSED)
     for card in cards():
         if card.get("withdrawn") and not card.get("feedback") and card["id"] not in keep \
                 and now_ms() - card["withdrawn"] > WITHDRAWN_FOR * 1000:
             close(card, "withdrawn")
 
 
-def now_ms():
-    return int(time.time() * 1000)
-
-
 # ---------------------------------------------------------------- Orchestrators
-
-def live_rows():
-    rows = S.hc_live()
-    if rows is None:
-        raise HcDown("hc does not answer")
-    return {r["address"]: r for r in rows if r.get("address")}
-
 
 def session_of(g):
     """The session id of an agent terminal (hc get), or None: what finds it again after a restore."""
@@ -227,19 +186,6 @@ def adopt(card, finder):
 
 # ---------------------------------------------------------------- an Orchestrator's own commands
 
-def clean(name, value, limit, required=False):
-    if value is None:
-        value = ""
-    if not isinstance(value, str):
-        raise ValueError(f"{name} must be a text")
-    text = CONTROL.sub("", value.replace("\r\n", "\n")).strip()
-    if required and not text:
-        raise ValueError(f"{name} is missing")
-    if len(text) > limit:
-        raise ValueError(f"{name} has {len(text)} characters, at most {limit}")
-    return text
-
-
 def normalize(data):
     if not isinstance(data, dict):
         raise ValueError("a card is a JSON object")
@@ -248,18 +194,7 @@ def normalize(data):
         raise ValueError(f"unknown field: {', '.join(sorted(unknown))}")
     out = {k: clean(k, data.get(k), n, k in REQUIRED) for k, n in LIMITS.items()}
     out["decision"], out["agent"] = " ".join(out["decision"].split()), " ".join(out["agent"].split())
-    links = data.get("links") or []
-    if not isinstance(links, list) or len(links) > LINKS_MAX:
-        raise ValueError(f"links is a list of at most {LINKS_MAX}")
-    out["links"] = []
-    for link in links:
-        link = {"url": link} if isinstance(link, str) else link
-        if not isinstance(link, dict):
-            raise ValueError("a link is {\"label\", \"url\"}")
-        url = clean("link url", link.get("url"), URL_MAX, True)
-        if not re.match(r"^https?://[^\s]+$", url):
-            raise ValueError(f"a link url starts with http:// or https://: {url[:80]}")
-        out["links"].append({"label": " ".join(clean("link label", link.get("label"), LABEL_MAX).split()), "url": url})
+    out["links"] = C.clean_links(data.get("links"))
     return out
 
 
@@ -281,9 +216,7 @@ def post(data):
             return same, False
         if len(mine) >= OPEN_MAX:
             raise Refused(f"{OPEN_MAX} warnings are open already: withdraw one first")
-        cid = next(c for c in iter(lambda: f"f{secrets.token_hex(3)}", None)
-                   if not os.path.exists(card_path(c)) and not os.path.exists(os.path.join(DIR, "closed", f"{c}.json")))
-        card = {"id": cid, "at": now_ms(), **fields, "orc": me}
+        card = {"id": C.new_id(DIR, "f"), "at": now_ms(), **fields, "orc": me}
         save(card)
     return card, True
 
@@ -304,36 +237,20 @@ def withdraw(cid):
 
 def compose(card, text):
     """The one line the Orchestrator gets; a long text, or one with several lines, goes to a file the line names."""
-    def line(rest):
-        head = f"Feedback from the user on your warning {card['id']}"
-        room = LINE_MAX - len(f'{head} "": {rest}')
-        d = card["decision"]
-        d = d if len(d) <= room else d[:max(0, room - 1)].rstrip() + "…"
-        return f'{head} "{d}": {rest}', room >= min(len(card["decision"]), 40)
-
-    out, fits = line(text)
+    head = f"Feedback from the user on your warning {card['id']}"
+    out, fits = C.quoted_line(head, card["decision"], text)
     if "\n" not in text and fits:
         return out
     path = os.path.join(DIR, f"{card['id']}.feedback.md")
     with open(path, "w", encoding="utf-8") as f:
         f.write(f"# Feedback from the user on warning {card['id']}\n\nDecision: {card['decision']}\n\n{text}\n")
-    out, fits = line(path)
-    return out if len(out) <= LINE_MAX else f"Feedback from the user on your warning {card['id']}: {path}"
-
-
-def sender_alive(fb):
-    if now_ms() - fb.get("since", 0) > SENDING_FOR * 1000:
-        return False
-    try:
-        os.kill(fb["pid"], 0)
-    except (OSError, KeyError, TypeError):
-        return False
-    return True
+    out, _ = C.quoted_line(head, card["decision"], path)
+    return out if len(out) <= LINE_MAX else f"{head}: {path}"
 
 
 def feedback_state(fb):
     """held | sending | maybe (its sender died while it typed: nobody knows whether the line arrived)."""
-    if fb["state"] == "sending" and not sender_alive(fb):
+    if fb["state"] == "sending" and not C.sender_alive(fb, SENDING_FOR):
         return "maybe"
     return fb["state"]
 
@@ -344,24 +261,6 @@ def not_in_flight(card):
     return card
 
 
-@functools.lru_cache(maxsize=1)
-def _review_chat():
-    spec = importlib.util.spec_from_file_location("review_chat", os.path.join(S.HERDR_DIR, "bin", "review-chat.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def blocked_by(chat, addr):
-    """Why the Orchestrator cannot take a line now (what try_send checks): dialog | working | draft, else None."""
-    g = S.hc_get(addr) or {}
-    status, harness = (g.get("status") or {}).get("state"), chat.harness_of(g)
-    dialog = status == "blocked" or (status in ("idle", "done") and chat.dialog_open(addr))
-    if chat.plan_for(status, harness, dialog) == "wait":
-        return "dialog" if dialog else "working"
-    return "draft" if harness and S.typed_draft(addr, harness) else None
-
-
 def load_orc(cid):
     try:
         return load(cid)["orc"]
@@ -369,23 +268,14 @@ def load_orc(cid):
         return {}
 
 
-def not_typed(error):
-    """hc's own JSON error only: a timeout's text quotes the command, with the user's words in it."""
-    try:
-        e = json.loads(error)["error"]
-        return e.get("kind") in NOT_TYPED_KINDS or bool(NOT_TYPED.search(f"{e.get('message')} {e.get('hint')}"))
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return False
-
-
 def attempt(cid, finder):
     """One try for a held feedback: "sent", or why it still waits: gone | dialog | draft | working | error | maybe; None when
     the card holds none any more."""
-    chat, why = _review_chat(), None
+    chat, why = C.review_chat(), None
     addr = finder.find(load_orc(cid))
     if addr:
         finder.session(addr)  # asked before the lock, as adopt needs it
-        why = blocked_by(chat, addr)  # asked before the card is marked, so a long wait writes nothing
+        why = C.blocked_by(chat, addr)  # asked before the card is marked, so a long wait writes nothing
     with lock():
         try:
             card = load(cid)
@@ -405,14 +295,12 @@ def attempt(cid, finder):
         mark = {"state": "sending", "pid": os.getpid(), "since": now_ms()}
         card["feedback"] = {**fb, **mark}
         save(card)
-    sent = False
     try:
-        sent = bool(chat.try_send(addr, compose(card, fb["text"])))
-        why = None if sent else "dialog"  # it was free a moment ago: a dialog or a turn came between
+        line = compose(card, fb["text"])
     except OSError:
-        why = "error"  # its queue folder: before anything is typed
-    except chat.Fail as e:
-        why = "error" if not_typed(str(e)) else "maybe"
+        why = "error"  # its text file: before anything is typed
+    else:
+        why = C.type_line(chat, addr, line)
     with lock():
         try:
             card = load(cid)
@@ -420,8 +308,8 @@ def attempt(cid, finder):
             card = {}
         now = card.get("feedback") or {}
         if any(now.get(k) != v for k, v in mark.items()):  # so slow that it read as "maybe" and the user went on
-            return "sent" if sent else None
-        if sent:
+            return "sent" if why == "sent" else None
+        if why == "sent":
             close(card, "sent")
             return "sent"
         card["feedback"] = {**card["feedback"], "pid": None} if why == "maybe" else {**fb, "why": why}
@@ -463,21 +351,12 @@ def dismiss(cid):
 
 # ---------------------------------------------------------------- the worker
 
-@contextlib.contextmanager
 def worker_lock():
-    os.makedirs(DIR, exist_ok=True)
-    with open(os.path.join(DIR, "worker.lock"), "a") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            yield False
-            return
-        yield True
+    return C.worker_lock(DIR)
 
 
 def start_worker():
-    subprocess.Popen([sys.executable, os.path.realpath(__file__), "deliver"], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    C.start_worker(__file__)
 
 
 def waiting():

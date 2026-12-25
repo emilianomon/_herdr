@@ -16,7 +16,7 @@
 #     herdr-spaces (tab and space pins), app-link (pane header X, closePane), herdr-picker (Ctrl+D) and herdr-menu (clone of
 #     the shipped context menu, the layout's terminal_menu: its Close items are recorded for Cmd+Shift+T) get
 #     herdr-mods/tab-pins.js (every UI close: CLOSED TERMINALS, bin/closed.py). herdr-spaces, herdr-tabs, app-link, herdr-picker, tab-switcher, pr-flow,
-#     git-graph, herdr-chrome and herdr-questions get herdr-mods/spinner.js + spin-ring.svg and the frames spin/0..7.svg (the "working" spinner:
+#     git-graph, herdr-chrome, herdr-questions and space-notes get herdr-mods/spinner.js + spin-ring.svg and the frames spin/0..7.svg (the "working" spinner:
 #     a small view per spinner that shows the next of 8 frames, 4 a second). tab-namer, herdr-picker and pr-flow get herdr-mods/default-agent.js
 #     (the Claude / Codex default agent, the one last selected in Cmd+P; Cmd+Shift+O is p1Model's harness, never chosen from usage;
 #     herdr-mods/models.js -> tab-namer, git-graph, pr-flow). herdr-mods/terminal-icon.js (icons, crown and the one harness list,
@@ -27,7 +27,7 @@
 #     github.com/rabeeh-ta/herdr-git-graph, icons in its icons/; its graph panel removed) opens only
 #     as an overlay: the Review dialog (a space row's Review, Cmd+Shift+R) and its Prompt.
 #     quiet-toast (the layout's "toast": every Herdr toast and notify() closes at once). herdr-notices (the
-#     Notifications list above Usage; tab-namer adds, drops and prunes its shared list): it and tab-namer get herdr-mods/notices.js.
+#     Notifications list above Usage; tab-namer adds, drops and prunes its shared list): it, tab-namer, herdr-questions and space-notes get herdr-mods/notices.js.
 #     herdr-new-menu (clone of the shipped tab bar "+" menu with an Orchestrator row while an Orchestrator folder is set;
 #     herdr-tabs opens it).
 #     herdr-help (clone of the shipped Keybinds sheet: every key by a plain name, grouped; Cmd+/ and Cmd+P "See shortcuts").
@@ -38,7 +38,8 @@
 #     space-notes (SPACE NOTES: one Markdown note, the "notes" child of the side panel stack opened by the Notes button left
 #     of Questions, beside the PERMANENT ORCHESTRATOR's terminal; its 1 px controller copy keeps that one running; gets
 #     config.js, settings.js, terminal-icon.js, notes-view.js, code-editor.js and syntax.js). Notes of the older one per
-#     space are moved into it once (bin/space-note.py migrate).
+#     space are moved into it once (bin/space-note.py migrate). The permanent Orchestrator's suggestions are cards above the
+#     note (OVERSEER SUGGESTIONS, bin/suggestions.py), read by the controller copy.
 #     herdr-feedbacks (ORCHESTRATOR FEEDBACKS: the warnings Orchestrators post, bin/feedbacks.py; the "feedbacks" child of the
 #     side panel stack opened by the Feedbacks button right of Questions, only with an Orchestrator folder): it gets
 #     config.js, the shared files it imports, and herdr-mods/feedbacks.js, which herdr-tabs (the reader of the cards) gets too.
@@ -149,7 +150,7 @@ for mod in herdr-spaces t3-limits herdr-notices; do cp "$HERDR_DIR/herdr-mods/fo
 for mod in herdr-responsive herdr-chrome herdr-spaces herdr-tabs herdr-notices t3-limits app-link git-graph pr-flow herdr-jobs space-notes herdr-picker herdr-help tab-switcher herdr-menu herdr-new-menu tab-namer herdr-questions herdr-settings; do cp "$HERDR_DIR/herdr-mods/responsive.js" "$APP_HOME/mods/$mod/"; done  # RESPONSIVE MODES (window modes, sidebar toggle, fit)
 for mod in pr-flow; do cp "$HERDR_DIR/herdr-mods/fuzzy.js" "$APP_HOME/mods/$mod/"; done
 for mod in herdr-tabs tab-namer herdr-spaces app-link herdr-menu herdr-picker herdr-questions; do cp "$HERDR_DIR/herdr-mods/tab-pins.js" "$APP_HOME/mods/$mod/"; done
-for mod in tab-namer herdr-notices herdr-questions; do cp "$HERDR_DIR/herdr-mods/notices.js" "$APP_HOME/mods/$mod/"; done  # Notifications list
+for mod in tab-namer herdr-notices herdr-questions space-notes; do cp "$HERDR_DIR/herdr-mods/notices.js" "$APP_HOME/mods/$mod/"; done  # Notifications list
 for mod in herdr-questions herdr-tabs; do cp "$HERDR_DIR/herdr-mods/questions.js" "$APP_HOME/mods/$mod/"; done  # QUESTIONS FEED
 for mod in herdr-feedbacks herdr-tabs; do cp "$HERDR_DIR/herdr-mods/feedbacks.js" "$APP_HOME/mods/$mod/"; done  # ORCHESTRATOR FEEDBACKS
 for f in settings.js terminal-icon.js space-icon.js responsive.js tab-pins.js notices.js questions.js spinner.js spin-ring.svg; do cp "$HERDR_DIR/herdr-mods/$f" "$APP_HOME/mods/herdr-feedbacks/"; done
@@ -164,9 +165,9 @@ for mod in git-graph pr-flow herdr-picker; do cp "$HERDR_DIR/herdr-mods/vscode.s
 for mod in git-graph space-notes; do cp "$HERDR_DIR/herdr-mods/code-editor.js" "$APP_HOME/mods/$mod/"; done  # file editor + save
 for mod in git-graph pr-flow space-notes; do cp "$HERDR_DIR/herdr-mods/syntax.js" "$APP_HOME/mods/$mod/"; done  # syntax colors
 for mod in git-graph pr-flow; do cp "$HERDR_DIR/herdr-mods/diff-view.js" "$APP_HOME/mods/$mod/"; done  # shared diff view
-for mod in herdr-spaces herdr-tabs app-link herdr-picker tab-switcher pr-flow git-graph herdr-chrome herdr-questions; do cp "$HERDR_DIR/herdr-mods/spinner.js" "$HERDR_DIR/herdr-mods/spin-ring.svg" "$APP_HOME/mods/$mod/"; done
+for mod in herdr-spaces herdr-tabs app-link herdr-picker tab-switcher pr-flow git-graph herdr-chrome herdr-questions space-notes; do cp "$HERDR_DIR/herdr-mods/spinner.js" "$HERDR_DIR/herdr-mods/spin-ring.svg" "$APP_HOME/mods/$mod/"; done
 # spinner frames: the ring with its arc turned 360/8 degrees a frame (spinner.js STEPS); frames of an older, longer set are removed
-python3 - "$APP_HOME/mods" herdr-spaces herdr-tabs app-link herdr-picker tab-switcher pr-flow git-graph herdr-chrome herdr-questions herdr-feedbacks <<'PY'
+python3 - "$APP_HOME/mods" herdr-spaces herdr-tabs app-link herdr-picker tab-switcher pr-flow git-graph herdr-chrome herdr-questions herdr-feedbacks space-notes <<'PY'
 import os, sys
 FRAMES = 8
 base, mods = sys.argv[1], sys.argv[2:]

@@ -56,6 +56,7 @@ export function isOverseer(terminal) {
 export function overseerTerminal(all = terminals()) {
   return (all ?? []).find((t) => isOverseer(t) && !t.address.includes("/"))?.address ?? null;
 }
+export const overseerWorks = (all = terminals()) => hasOrchestrator() && (all ?? []).some((t) => isOverseer(t) && !t.address.includes("/") && t.status === "working");
 // focused(), but while the permanent Orchestrator has the keyboard: the shown tab's terminal, for what acts on the space
 // (its Review, git check, PR, a new terminal's folder). Herdr names no focused pane while a layout terminal has the
 // keyboard, so herdr-tabs keeps the pane last used of a split tab (keepWorkPane).

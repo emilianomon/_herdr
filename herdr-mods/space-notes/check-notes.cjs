@@ -1,4 +1,5 @@
-// Checks of SPACE NOTES (main.js), NOTES VIEW (../notes-view.js) and the permanent Orchestrator's runner (overseer.js).
+// Checks of SPACE NOTES (main.js), NOTES VIEW (../notes-view.js), the permanent Orchestrator's runner (overseer.js) and its
+// suggestions (suggestions.js).
 // Run: node --test herdr-mods/space-notes/check-notes.cjs
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -9,7 +10,7 @@ const { integration, unregistered } = require("../integration-fixture.cjs");
 
 const source = (file) => fs.readFileSync(path.join(__dirname, file), "utf8")
   .replace(/^import [\s\S]*?;$/gm, "").replace(/export default /g, "").replace(/export /g, "");
-const MODULES = ["../responsive.js", "../terminal-icon.js", "../notes-view.js", "overseer.js", "main.js"];
+const MODULES = ["../responsive.js", "../terminal-icon.js", "../notes-view.js", "../notices.js", "../spinner.js", "overseer.js", "suggestions.js", "main.js"];
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test("the panel saves one note under data/space-notes", () => {
@@ -219,7 +220,7 @@ function noteCopy(text, { dialog = false, active = true } = {}) {
   Object.assign(view, { cx, dialog, keysAt: null, own: dialog ? "o1" : null, note: { state: null, disk: null, dirty: false, saving: false, status: "loading", error: "", timer: null, task: null } });
   const nodes = (el) => (el?.node ? [el.node, ...el.node.kids.flatMap(nodes)] : []);
   const get = (id) => nodes(view.render()).find((n) => n.styles.id?.[0] === id);
-  return { view, calls, cx, box, get, on, elapse: () => { for (const t of timers.splice(0)) t.fn?.(cx); },
+  return { view, calls, cx, box, get, on, write: (value) => { text = value; }, elapse: () => { for (const t of timers.splice(0)) t.fn?.(cx); },
     load: async () => { view.render(); await new Promise((r) => setImmediate(r)); },
     pencil: () => { const b = get("note-edit"); b.handlers.on_mouse_down({}, cx); b.handlers.on_click({}, cx); } };
 }
@@ -285,6 +286,18 @@ test("FORMATTED NOTE: an agent's text shows at once, an empty note says how to w
   assert.match(m.get("note-text").kids[0].node.kids[0], /Double-click here/);
   m.view.replace("from an agent");
   assert.deepEqual(m.get("note-markdown").styles.text, ["from an agent"]);
+});
+
+test("a note emptied outside (space-note.py set --rev) shows the empty line", async () => {
+  const m = noteCopy("- a line\n");
+  await m.load();
+  assert.deepEqual(m.get("note-markdown").styles.text, ["- a line\n"]);
+  m.write("");
+  m.view.load();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(m.get("note-markdown"), undefined);
+  assert.match(m.get("note-text").kids[0].node.kids[0], /Double-click here/);
+  assert.equal(m.view.note.disk, "");
 });
 
 test("PANEL VIEWS: the panel header has the expand button, the dialog the collapse button; a dropped dialog closes itself", () => {
@@ -620,4 +633,200 @@ test("the line in the terminal's place says when it is back", () => {
   assert.equal(text({ retry_at: at / 1000 }, at), "Starting…");
   assert.equal(text({ held: "shutdown" }, at), "Herdr is shutting down");
   assert.equal(text({ held: "restore due" }, at), "Waits for the session restore");
+});
+
+// ---- OVERSEER SUGGESTIONS (suggestions.js)
+
+const NOW = 1_700_000_000_000;
+const suggestion = (id, extra = {}) => ({ id, at: NOW, state: "open", state_at: NOW, rev: 1, title: `title ${id}`, text: `text ${id}`, edited: false,
+  terminal: null, why: null, space: "s1", links: [], answer: null, ...extra });
+const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+
+// The Notes with cards: copies share `values`; `answers[verb]` is what bin/suggestions.py prints.
+function suggestionViews(items = [], { over = integration("/w/_herdr", {}, "/w/orc") } = {}) {
+  const m = { values: { "space-notes.suggestions": { items, waiting: false } }, writes: [], execs: [], runs: [], answers: {}, fields: [], opened: [], watches: [], now: NOW,
+    terminals: [{ ...OVERSEER }], scan: { items, waiting: false } };
+  const element = () => {
+    const node = { kids: [], styles: {}, handlers: {} };
+    const proxy = new Proxy(node, { get(_t, key) {
+      if (key === "node") return node;
+      return (...args) => {
+        if (key === "child") node.kids.push(args[0]);
+        else if (key === "children") node.kids.push(...args[0]);
+        else if (key === "when") { if (args[0]) args[1](proxy); }
+        else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
+        else if (key !== "hover") node.styles[key] = args;
+        return proxy;
+      };
+    } });
+    return proxy;
+  };
+  m.context = vm.createContext({ View: class {}, div: element, svg: (file) => element().asset(file), h_flex: element, v_flex: element,
+    Editor: { new: () => element().id("the-editor") }, TextView: { markdown: (id, value) => element().id(id).text(value) }, Textarea: { new: (s) => element().id("field").state(s) },
+    TextareaState: { new: ({ value }) => { const s = { text: value, on: (e, fn) => { s[`on_${e}`] = fn; }, value: () => s.text, set_value: (v) => { s.text = v; }, set_soft_wrap() {},
+      set_auto_grow() {}, focus: () => { s.focused = true; }, blur: () => { s.focused = false; s.on_blur?.(); }, release: () => { s.released = true; } }; m.fields.push(s); return s; } },
+    theme: () => new Proxy({}, { get: (_t, key) => String(key) }), ...over, spaces: () => [{ id: "s1", name: "one", tabs: [] }], panes: () => [], terminals: () => m.terminals,
+    shared: (key) => m.values[key] ?? null, setShared: (key, value) => { m.writes.push(key); m.values[key] = value; }, run: (...a) => m.runs.push(plain(a)),
+    props: () => null, settings: () => ({}), window: () => ({ active: true }), checking: () => false, Date: class extends Date { static now() { return m.now; } },
+    layout: () => ({ id: "panel", children: [{ id: "panel-body", active: "notes" }] }), watchFolder: () => new Promise((resolve) => m.watches.push(resolve)),
+    exec: async (cmd, args) => { if (cmd !== "python3") return { code: 0, stdout: "" }; m.execs.push(args.slice(1));
+      const out = args[1] === "scan" ? m.scan : m.answers[args[1]] ?? { ok: true }; return { code: out.ok === false ? 3 : 0, stdout: JSON.stringify(out) }; } });
+  for (const file of MODULES) vm.runInContext(source(file), m.context);
+  const cx = { stop_propagation() {}, notify() {}, open_url: (url) => m.opened.push(url), spawn: (fn) => fn(cx),
+    timer: { after: (_ms, fn) => { const t = { fn, cancel() { t.fn = null; } }; (m.timers ??= []).push(t); return t; }, every() {} } };
+  m.cx = cx;
+  m.elapse = () => { for (const t of (m.timers ?? []).splice(0)) t.fn?.(cx); };
+  m.copy = () => {
+    const view = vm.runInContext("Object.create(SpaceNotes.prototype)", m.context);
+    m.context.cx = cx;
+    return Object.assign(view, { cx, keysAt: null, cards: vm.runInContext("new SuggestionCards(cx)", m.context),
+      note: { asked: true, status: "saved", state: { value: () => "the note", blur() {}, focus() {} } } });
+  };
+  const nodes = (el) => (el?.node ? [el.node, ...el.node.kids.flatMap(nodes)] : []);
+  m.nodes = (view) => nodes(view.render());
+  m.get = (view, id) => m.nodes(view).find((n) => n.styles.id?.[0] === id);
+  m.ids = (view) => m.nodes(view).map((n) => n.styles.id?.[0]).filter(Boolean);
+  m.words = (view) => m.nodes(view).flatMap((n) => n.kids.filter((k) => typeof k === "string"));
+  m.click = async (view, id) => { m.get(view, id).handlers.on_click({}, cx); await flush(); };
+  return m;
+}
+
+test("OVERSEER SUGGESTIONS: the cards stand above the note, whose bar has the pencil; with none the note fills the view", () => {
+  const m = suggestionViews([suggestion("sa", { links: [{ label: "PR", url: "https://git.example/1" }] })]), view = m.copy();
+  const ids = m.ids(view);
+  assert.ok(ids.indexOf("suggestion-sa") < ids.indexOf("note-part") && ids.indexOf("note-part") < ids.indexOf("note-edit"));
+  assert.equal(ids.filter((id) => id === "note-edit").length, 1);
+  assert.deepEqual(m.get(view, "note-markdown").styles.text, ["the note"]);
+  assert.deepEqual(m.get(view, "suggestion-text-sa").styles.text, ["text sa"]);
+  const at = new Date(NOW), two = (n) => String(n).padStart(2, "0"), day = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+  for (const word of ["title sa", "one", day, "PR", "Edit", "Decline", "Approve"]) assert.ok(m.words(view).includes(word), word);
+  m.get(view, "slink-sa-0").handlers.on_click({}, m.cx);
+  assert.deepEqual(m.opened, ["https://git.example/1"]);
+  assert.deepEqual(m.get(view, "note-part").styles.flex_grow, [1]);
+  m.values["space-notes.suggestions"] = { items: [], waiting: false };
+  assert.ok(!m.ids(view).includes("suggestions") && m.ids(view).includes("note-edit"));
+  assert.ok(!m.words(view).includes("Note"));
+  assert.ok(m.words(view).includes("Saved"));
+});
+
+test("OVERSEER SUGGESTIONS: no Orchestrator folder, only the note", () => {
+  const m = suggestionViews([suggestion("sa")], { over: unregistered("/w/_herdr") });
+  assert.ok(!m.ids(m.copy()).some((id) => id.startsWith("suggestion")));
+});
+
+test("OVERSEER SUGGESTIONS: Approve sends the revision on screen, Decline closes the card at once, a refusal shows", async () => {
+  const m = suggestionViews([suggestion("sa", { rev: 4 }), suggestion("sb"), suggestion("sc")]), view = m.copy();
+  m.answers.approve = { ok: true, state: "approved" };
+  await m.click(view, "sapprove-sa");
+  await m.click(view, "sdecline-sb");
+  assert.deepEqual(plain(m.execs), [["approve", "--id", "sa", "--rev", "4"], ["decline", "--id", "sb"]]);
+  assert.ok(m.words(view).includes("Sending…"));
+  assert.ok(!m.ids(view).includes("suggestion-sb") && !m.ids(view).includes("sapprove-sa"));
+  m.answers.approve = { ok: false, error: "refused: the suggestion changed: read it again" };
+  await m.click(view, "sapprove-sc");
+  assert.ok(m.words(view).includes("refused: the suggestion changed: read it again") && m.ids(view).includes("sapprove-sc"));
+  m.values["space-notes.suggestions"] = { items: [suggestion("sa", { rev: 4, state: "approved", answer: { state: "held", why: "dialog" } })], waiting: true };
+  assert.ok(m.words(view).some((w) => /has a dialog open/.test(w)));
+});
+
+test("OVERSEER SUGGESTIONS: the states of an approved card", async () => {
+  const sent = { state: "sent", why: null, sent_at: NOW };
+  const m = suggestionViews(), view = m.copy();
+  const show = (extra) => { m.values["space-notes.suggestions"] = { items: [suggestion("sa", extra)], waiting: false }; return m.words(view); };
+  assert.ok(show({ state: "approved", answer: sent }).includes("Starting…"));
+  assert.ok(!m.ids(view).includes("sretry-sa"));
+  m.now = NOW + 11 * 60000;
+  assert.ok(show({ state: "approved", answer: sent }).includes("The Overseer has not started it yet."));
+  assert.ok(m.ids(view).includes("sretry-sa") && !m.ids(view).includes("sdecline-sa"));
+  assert.ok(show({ state: "failed", why: "no launcher" }).includes("Not started: no launcher"));
+  assert.ok(m.ids(view).includes("sdecline-sa"));
+  await m.click(view, "sretry-sa");
+  assert.deepEqual(plain(m.execs), [["retry", "--id", "sa"]]);
+  assert.ok(show({ state: "started", terminal: "tN" }).includes("Started"));
+  await m.click(view, "sopen-sa");
+  assert.deepEqual(m.runs, [["agent.focus", { terminal: "tN" }]]);
+});
+
+test("OVERSEER SUGGESTIONS: a text being edited goes over to another copy, and Save sends it", async () => {
+  const m = suggestionViews([suggestion("sa")]), panel = m.copy(), dialog = m.copy();
+  await m.click(panel, "sedit-sa");
+  assert.deepEqual([m.fields.length, m.fields[0].focused, m.ids(panel).includes("sapprove-sa")], [1, true, false]);
+  m.fields[0].text = "my words"; m.fields[0].on_change({}, m.cx);
+  panel.handoff();
+  assert.ok(!m.ids(dialog).includes("field"), "no field is made in a render");
+  assert.deepEqual(m.get(dialog, "suggestion-text-sa").styles.text, ["my words"]);
+  m.elapse();
+  assert.deepEqual([m.fields[1].text, m.fields[1].focused], ["my words", undefined]);
+  assert.ok(m.ids(dialog).includes("field"));
+  m.fields[1].text = "my words again"; m.fields[1].on_change({}, m.cx);
+  m.ids(dialog); // a render between two keys keeps what was typed
+  assert.equal(m.fields[1].text, "my words again");
+  m.get(dialog, "sfield-sa").handlers.on_key_down({ key: "escape" }, m.cx);
+  m.ids(panel); m.elapse();
+  assert.equal(m.fields[0].text, "my words again");
+  m.answers.edit = { ok: true, rev: 2 };
+  await m.click(dialog, "ssave-sa");
+  assert.deepEqual(plain(m.execs), [["edit", "--id", "sa", "--text=my words again"]]);
+  assert.deepEqual(m.get(dialog, "suggestion-text-sa").styles.text, ["my words again"]);
+  assert.ok(m.fields[1].released);
+  await m.click(dialog, "sapprove-sa");
+  assert.deepEqual(plain(m.execs.at(-1)), ["approve", "--id", "sa", "--rev", "2"]);
+  m.ids(panel); m.elapse();
+  assert.ok(m.fields[0].released);
+});
+
+test("OVERSEER SUGGESTIONS: Cancel keeps the text; a card taken back while it is edited stays until Save or Cancel", async () => {
+  const m = suggestionViews([suggestion("sa")]), view = m.copy();
+  await m.click(view, "sedit-sa");
+  m.fields[0].text = "half"; m.fields[0].on_change({}, m.cx); m.elapse();
+  m.values["space-notes.suggestions"] = { items: [], waiting: false };
+  assert.ok(m.ids(view).includes("suggestion-sa") && m.words(view).some((w) => /took this suggestion back/.test(w)));
+  await m.click(view, "scancel-sa");
+  assert.ok(!m.ids(view).includes("suggestion-sa"));
+  assert.deepEqual([plain(m.execs), plain(m.values["space-notes.suggestion-drafts"])], [[], {}]);
+});
+
+test("OVERSEER SPINNER: the header's crown turns into the spinner only while the Overseer works", () => {
+  const m = suggestionViews(), view = m.copy();
+  const assets = () => m.nodes(view).map((n) => n.styles.asset?.[0]).filter(Boolean);
+  assert.ok(assets().includes("mods/space-notes/crown-outline.svg") && !assets().some((a) => /spin/.test(a)));
+  m.terminals[0].status = "working";
+  assert.ok(!assets().includes("mods/space-notes/crown-outline.svg") && assets().some((a) => /^mods\/space-notes\/spin/.test(a)));
+});
+
+test("SuggestionReader: scans on a folder change, the Overseer's return and a finished card; writes only a change", async () => {
+  const m = suggestionViews([suggestion("sa")]);
+  const scans = () => m.execs.length;
+  const reader = vm.runInContext("new SuggestionReader()", m.context);
+  reader.start(m.cx);
+  await flush();
+  assert.deepEqual([scans(), m.writes], [1, []]);
+  m.scan = { items: [suggestion("sa", { state: "approved", answer: { state: "sent", sent_at: NOW } })], waiting: false };
+  m.watches.shift()(["x"]);
+  await flush();
+  assert.deepEqual([scans(), m.writes], [2, ["space-notes.suggestions"]]);
+  reader.tick(m.now += 3600000);
+  await flush();
+  assert.equal(scans(), 2);
+  m.terminals = [{ ...OVERSEER, address: "t10" }];
+  reader.tick(m.now += 2000);
+  await flush();
+  assert.equal(scans(), 3);
+  m.scan = { items: [suggestion("sa", { state: "started", state_at: m.now, terminal: "gone" })], waiting: false };
+  m.watches.shift()([]);
+  m.now += 200;
+  await flush(); m.elapse(); await flush();
+  const before = scans();
+  reader.tick(m.now += 2000);
+  await flush();
+  reader.tick(m.now += 2000);
+  await flush();
+  assert.equal(scans(), before + 1, "once at once, then slowly");
+});
+
+test("SuggestionReader: nothing runs without an Orchestrator folder", async () => {
+  const m = suggestionViews([suggestion("sa")], { over: unregistered("/w/_herdr") });
+  vm.runInContext("new SuggestionReader()", m.context).start(m.cx);
+  await flush();
+  assert.deepEqual([m.execs, m.values["space-notes.suggestions"]], [[], null]);
 });

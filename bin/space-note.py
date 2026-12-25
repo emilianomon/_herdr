@@ -3,13 +3,15 @@
 
   space-note.py append [TEXT ...]              add TEXT (stdin when no TEXT) at the end, after a blank line
   space-note.py set [--rev REV] [TEXT ...]     replace the whole note; with --rev: only while it still is the text read
-                                               with that rev, else exit 3 and nothing is written
+                                               with that rev, else exit 3 and nothing is written; an empty TEXT then
+                                               leaves the note empty (check your text: no copy is kept)
   space-note.py read [--json]                  print the note (nothing when there is none); --json: {"text", "rev"}
   space-note.py path                           print the note's file path
   space-note.py migrate                        move the notes per space of older versions into the one note, each under
                                                its space's name (bin/tab-namer-install.sh and a backup restore run it)
 
-Text that starts with `-` (e.g. `---`): put it after `--`, or pipe it on stdin. An empty `set` is refused.
+Text that starts with `-` (e.g. `---`): put it after `--`, or pipe it on stdin. An empty TEXT is refused,
+except by `set --rev`.
 The note is <app home>/data/space-notes/note.md; the panel picks a change up. Exit 1 with the error on stderr.
 """
 import argparse
@@ -114,6 +116,8 @@ def replaced(text, seen=None):
     def change(current):
         if seen is not None and rev(current) != seen:
             raise Changed("the note changed since that read: read it again, then set")
+        if not text.strip():
+            return ""
         return text if text.endswith("\n") else text + "\n"
     return change
 
@@ -176,7 +180,7 @@ def main(argv=None):
                 print(f"{moved} space note{'' if moved == 1 else 's'} moved into the one note")
         else:
             text = " ".join(args.text) if args.text else sys.stdin.read()
-            if not text.strip():
+            if not text.strip() and (args.command == "append" or args.rev is None):
                 raise NoteError(f"nothing to {args.command}")
             with writer():
                 print(write_note(replaced(text, args.rev) if args.command == "set" else lambda current: joined(current, text)))

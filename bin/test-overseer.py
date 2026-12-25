@@ -202,7 +202,10 @@ class Start(Base):
         with patch.object(V.integration, "provider_json", lambda *a, **k: {}), patch.object(V.S, "HERDR_DIR", "/a b/herdr"):
             text = V.first_prompt()
         self.assertIn("python3 '/a b/herdr/bin/session.py' find", text)
-        self.assertIn("python3 '/a b/herdr/bin/space-note.py' read", text)
+        self.assertIn("python3 '/a b/herdr/bin/space-note.py' append", text)
+        self.assertIn("python3 '/a b/herdr/bin/suggestions.py' list --json", text)
+        self.assertRegex(text, r"--label herdr\.suggestion=<card id> .*-- '/a b/herdr/bin/herdr-\w+' ")
+        self.assertIn('{"title", "text", "space", "links": [{"label", "url"}]}', text)
         self.assertIn("python3 '/a b/herdr/bin/conflicts.py' --json", text)
 
 

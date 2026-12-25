@@ -6,7 +6,7 @@
 // Resting the pointer on a tab opens the terminal hover card of its terminal below it (./hover-summary.js).
 // Source: _herdr/herdr-mods/herdr-tabs, installed by bin/tab-namer-install.sh. Re-clone (mod.clone {name: "tabs"}) if the shipped tabs mod changes.
 import { View, div, svg, image } from "gpui-kit";
-import { terminalIcon, isOrchestratorTerminal, questionOwners, displayProgram, isAgentPane, isOverseer, overseerTerminal, notesIcon, notesName, workFocus, keepWorkPane } from "./terminal-icon.js";
+import { terminalIcon, isOrchestratorTerminal, questionOwners, displayProgram, isAgentPane, isOverseer, overseerTerminal, overseerWorks, notesIcon, notesName, workFocus, keepWorkPane } from "./terminal-icon.js";
 import { h_flex, v_flex } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
 import { spaces, panes, run, exec, openOverlay, closeOverlay, props, keys, theme, window, shared, setShared, layout, settings, focused, nextCommand } from "herdr";
@@ -685,13 +685,13 @@ export default class Tabs extends View {
         .items_center().justify_center().bg(t.working).text_color(t.background).text_size(9).font_semibold().child(badge)] : [];
     }
     // _herdr: PANEL VIEWS: Notes, Review, Questions and Feedbacks open in their view (toggleItem); selected while shown in
-    // either; `color`: the icon's own; `off`: dimmed, no click (Review outside a git repo). ICONS ONLY: the label is the tooltip (`tip`).
-    const itemButton = (id, label, icon, { on, off = false, tip = label, badge = null }) => h_flex().id(id).relative().h(26).px(6)
+    // either; `works`: the spinner in place of the icon; `off`: dimmed, no click (Review outside a git repo). ICONS ONLY: the label is the tooltip (`tip`).
+    const itemButton = (id, label, icon, { on, off = false, tip = label, badge = null, works = false }) => h_flex().id(id).relative().h(26).px(6)
       .flex_none().items_center().rounded(6).text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
       .tooltip(tip).on_mouse_down("left", stop)
       .when(!off, el => el.hover(s => s.bg(t.hover)).on_click((_e, cx) => { stop(_e, cx); this.pressItem(id.replace(/^(tab|panel)-/, "")); cx.notify(); }))
       .when(off, el => el.opacity(0.5))
-      .child(svg(icon).size(14))
+      .child(works ? spinner("herdr-tabs", 14, t.working) : svg(icon).size(14))
       .children(badgeEl(badge));
     // Phone: the bar shows no tab strip (the tabs live in the sidebar region), so its items are not built.
     if (phone) {
@@ -724,7 +724,7 @@ export default class Tabs extends View {
       on: this.itemOpen("feedbacks") || panelShows("feedbacks"), tip: withKey("Feedbacks", feedbacksKey),
       badge: warnings ? (warnings > 9 ? "9+" : String(warnings)) : null });
     const notesButton = itemButton("panel-notes", notesName(), notesIcon(), { on: Boolean(this.notesDialog()) || panelShows("notes"),
-      tip: withKey(notesName(), overseerKey) });
+      tip: withKey(notesName(), overseerKey), works: overseerWorks(snapshot.terminals) });
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome)
       .on_mouse_up("left", () => { this.pressed = null; })
       // _herdr: no wheel -> tab.prev / tab.next (the shipped bar switched tabs on any wheel event, so a

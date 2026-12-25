@@ -3,7 +3,7 @@
 #   setup-check.sh         report only (exit 1 when something is missing)
 #   setup-check.sh --fix   run bin/install.sh when something is missing, then check again
 # Checks: hc / herdr-app, the Herdr window,
-# the herdr-claude / herdr-codex launchers, the mods tab-namer + app-link + herdr-picker + herdr-spaces + herdr-tabs + herdr-new-menu + t3-limits + pr-flow + git-graph + tab-switcher + quiet-toast + herdr-notices + herdr-help + herdr-chrome + space-notes + herdr-questions + herdr-feedbacks + herdr-settings (copies up to date; notices.js in tab-namer + herdr-notices, git-graph icons/ too),
+# the herdr-claude / herdr-codex launchers, the mods tab-namer + app-link + herdr-picker + herdr-spaces + herdr-tabs + herdr-new-menu + t3-limits + pr-flow + git-graph + tab-switcher + quiet-toast + herdr-notices + herdr-help + herdr-chrome + space-notes + herdr-questions + herdr-feedbacks + herdr-settings (copies up to date; notices.js in tab-namer + herdr-notices + herdr-questions + herdr-feedbacks + space-notes, git-graph icons/ too),
 # space-icon.js + config.js in the favicon mods, tab-pins.js in herdr-tabs + tab-namer + herdr-spaces + app-link, default-agent.js in tab-namer + herdr-picker + pr-flow, terminal-icon.js (the harness list) in every mod that reads it, open-vscode.js in git-graph + pr-flow, vscode.svg in git-graph + pr-flow + herdr-picker, syntax.js in git-graph + pr-flow, diff-view.js in git-graph + pr-flow, the favicon collection copied,
 # the Herdr.app Dock icon (bin/app-icon.sh), the agent notifiers, no legacy LaunchAgents (NO OS BACKGROUND JOBS), tab-namer config.js (session autosave), the env guard (warning only)
 # and a clean hc holder env (warning only), cmd-p -> herdr-picker, cmd-/ -> herdr-help, ctrl-tab / ctrl-shift-tab -> tab switcher, cmd-w -> tab-namer.close-tab, cmd-shift-w -> tab-namer.close-pane, cmd-shift-n -> tab-namer.next-notice, cmd-shift-g -> herdr-tabs.toggle-overseer, cmd-shift-e / r / f -> herdr-tabs.toggle-questions / review / feedbacks, cmd-b -> herdr-responsive.toggle-sidebar, cmd-1..9 -> the strip (herdr-tabs), layout "herdr" (tab bar herdr-tabs) active with no mod errors, the Claude prompt-title hook, the Claude status line wrapper, the user CLI default models and the reviewer models of the role files (models.json);
@@ -95,9 +95,10 @@ check() {
   [ -f "$APP_HOME/mods/space-notes/config.js" ] && cmp -s "$HERDR_DIR/herdr-mods/code-editor.js" "$APP_HOME/mods/space-notes/code-editor.js" \
     && cmp -s "$HERDR_DIR/herdr-mods/syntax.js" "$APP_HOME/mods/space-notes/syntax.js" \
     && ok "space-notes config.js + code-editor.js + syntax.js" || bad "space-notes config.js, code-editor.js or syntax.js missing or outdated"
-  for f in notes-view.js terminal-icon.js settings.js; do
+  for f in notes-view.js terminal-icon.js settings.js notices.js spinner.js spin-ring.svg; do
     cmp -s "$HERDR_DIR/herdr-mods/$f" "$APP_HOME/mods/space-notes/$f" && ok "space-notes $f" || bad "space-notes $f missing or outdated"
   done
+  [ -f "$APP_HOME/mods/space-notes/spin/0.svg" ] && ok "space-notes spinner frames" || bad "space-notes spinner frames missing"
   cmp -s "$HERDR_DIR/herdr-mods/notes-view.js" "$APP_HOME/mods/herdr-tabs/notes-view.js" && ok "herdr-tabs notes-view.js" || bad "herdr-tabs notes-view.js missing or outdated (no tab bar)"
   for mod in herdr-tabs tab-namer herdr-spaces app-link herdr-menu herdr-picker; do
     cmp -s "$HERDR_DIR/herdr-mods/tab-pins.js" "$APP_HOME/mods/$mod/tab-pins.js" && ok "$mod tab-pins.js" || bad "$mod tab-pins.js missing or outdated"

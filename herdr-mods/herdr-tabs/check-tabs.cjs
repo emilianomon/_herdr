@@ -1321,6 +1321,17 @@ test("ICONS ONLY: panel and item buttons show icons only at every width, with th
   }
 });
 
+test("OVERSEER SPINNER: the Overseer button shows the spinner in place of its crown only while the Overseer works", () => {
+  const m = fixture();
+  find(m.layout, "panel-body").children = ["notes", "pr", "jobs"].map(id => ({ id }));
+  const overseer = { address: "ov", state: "live", status: "idle", labels: { "herdr.overseer": "1" } };
+  m.terminals.push(overseer);
+  const crown = () => nodes(find(m.tabs.render(), "panel-notes")).some((n) => n.asset === "mods/space-notes/crown-outline.svg");
+  assert.equal(crown(), true);
+  overseer.status = "working";
+  assert.equal(crown(), false);
+});
+
 test("RESPONSIVE phone: the bar has no tab strip, only Spaces, +, Panels; Spaces shows the sidebar region", () => {
   const m = fixture();
   setMode(m, "phone");

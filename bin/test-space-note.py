@@ -75,9 +75,29 @@ class OneNote(Base):
 
     def test_empty_set_refused_and_dash_text_after_double_dash(self):
         self.run_cli("append", "keep")
-        self.assertEqual(self.run_cli("set", stdin="")[0], 1)
+        code, _, err = self.run_cli("set", stdin="")
+        self.assertEqual((code, self.note()), (1, "keep\n"))
+        self.assertIn("nothing to set", err)
         self.assertEqual(self.run_cli("append", "--", "---")[0], 0)
         self.assertEqual(self.note(), "keep\n\n---\n")
+
+    def test_an_empty_set_with_the_rev_read_leaves_an_empty_note(self):
+        for empty in ("", " \n\n"):
+            self.run_cli("set", "all of it")
+            rev = json.loads(self.run_cli("read", "--json")[1])["rev"]
+            code, out, err = self.run_cli("set", "--rev", rev, stdin=empty)
+            self.assertEqual((code, out.strip(), err), (0, str(self.folder / "note.md"), ""))
+            self.assertEqual((self.folder / "note.md").read_bytes(), b"")
+        self.run_cli("append", "next")
+        self.assertEqual(self.note(), "next\n")
+
+    def test_an_empty_set_keeps_a_note_changed_since_the_rev(self):
+        self.run_cli("append", "mine")
+        rev = json.loads(self.run_cli("read", "--json")[1])["rev"]
+        self.run_cli("append", "the user's")
+        for seen in (rev, ""):
+            self.assertEqual(self.run_cli("set", "--rev", seen, stdin="")[0], 3)
+        self.assertEqual(self.note(), "mine\n\nthe user's\n")
 
     def test_crlf_and_mode_kept(self):
         self.folder.mkdir(parents=True)

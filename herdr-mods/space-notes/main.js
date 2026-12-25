@@ -6,8 +6,9 @@
 // its header ends with the collapse button (the panel's: the expand button). Unsaved text goes over through the PENDING
 // handoff, as between overlay copies. A further copy is the 1 px block "notes-controller" (props.mode "controller"): it
 // keeps the permanent Orchestrator running and the views in step with it (./overseer.js); props.view "overseer" is the
-// line shown in the terminal's place while it is missing. FORMATTED NOTE: the note shows rendered; the header's pencil or
-// a double-click opens the editor, Esc, the pencil or leaving the note closes it. Source:
+// line shown in the terminal's place while it is missing. FORMATTED NOTE: the note shows rendered; its pencil or
+// a double-click opens the editor, Esc, the pencil or leaving the note closes it. OVERSEER SUGGESTIONS: the permanent
+// Orchestrator's suggestions are cards above the note (./suggestions.js). Source:
 // _herdr/herdr-mods/space-notes, installed by bin/tab-namer-install.sh; layout blocks by bin/herdr-layout.py.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, TextView } from "gpui-base";
@@ -16,7 +17,9 @@ import { newEditor } from "./code-editor.js";
 import { TICK_MS, MISSING, Overseer } from "./overseer.js";
 import { NOTES_DIALOG, TERMINAL_KEYS } from "./notes-view.js";
 import { refreshSettings } from "./settings.js";
-import { notesIcon, notesName, overseerTerminal } from "./terminal-icon.js";
+import { notesIcon, notesName, overseerTerminal, overseerWorks } from "./terminal-icon.js";
+import { spinner, SpinPool, beginSpinners } from "./spinner.js";
+import { SuggestionCards, SuggestionReader } from "./suggestions.js";
 // RESPONSIVE MODES: the panel's on-demand × (responsive.js, copied by bin/tab-namer-install.sh)
 // PANEL VIEWS (responsive.js)
 import { copyShown, panelCopyClose, panelRoot, panelCloseButton, closePanel, viewButton, wantsFocus, dialogBox, focusLater } from "./responsive.js";
@@ -59,6 +62,7 @@ export default class SpaceNotes extends View {
       if (checking()) return;
       const overseer = new Overseer();
       cx.timer.every(TICK_MS, () => overseer.tick());
+      new SuggestionReader().start(cx);
       return;
     }
     this.placeholder = props()?.view === "overseer";
@@ -70,6 +74,8 @@ export default class SpaceNotes extends View {
     this.overlay = Boolean(props()?.panelOverlay) || this.dialog;
     if (this.dialog) cx.timer.after(STALE_MS, () => this.closeStale());
     this.note = { state: null, disk: null, dirty: false, saving: false, again: false, status: "loading", error: "", timer: null, task: null };
+    this.spin = new SpinPool(cx, 2);
+    this.cards = new SuggestionCards(cx);
     this.watchNotes();
   }
 
@@ -234,6 +240,7 @@ export default class SpaceNotes extends View {
 
   // PANEL VIEWS: the expand button of the panel copy: its unsaved text goes to the dialog copy (PENDING), then is saved.
   handoff() {
+    this.cards?.keepAll();
     const n = this.note;
     if (!n.state || !n.dirty || this.dialog) return;
     const text = n.state.value();
@@ -248,6 +255,8 @@ export default class SpaceNotes extends View {
     panelCopyClose(); // PANEL OVERLAY
     if (this.dialog && shared(NOTES_DIALOG)?.overlay === this.own) setShared(NOTES_DIALOG, null);
     this.closed = true;
+    this.spin?.stop();
+    this.cards?.close();
     this.watch?.cancel();
     const n = this.note;
     n.timer?.cancel();
@@ -283,6 +292,7 @@ export default class SpaceNotes extends View {
 
   render() {
     if (this.mode === "controller") return div();
+    beginSpinners(this.spin);
     refreshSettings();
     const t = theme();
     if (this.placeholder) {
@@ -299,9 +309,12 @@ export default class SpaceNotes extends View {
     }
     // The header ends with the expand button (the dialog's: collapse); RESPONSIVE MODES (panels.md, PANEL ALWAYS OPEN
     // exception): outside wide mode the panel's header then ends with a × that hides the panel.
-    const ends = [this.editButton(t), viewButton("notes", dialog, { t, before: () => this.handoff() }), dialog ? null : panelCloseButton(t)].filter(Boolean);
+    // With suggestions the note has its own bar below them, which holds the status and the pencil.
+    const visible = dialog || copyShown("notes"); // PANEL OVERLAY: the overlay copy always shows; PANEL VIEWS: the dialog too
+    const cards = visible ? this.cards?.element(t) ?? null : null;
+    const ends = [cards ? null : this.editButton(t), viewButton("notes", dialog, { t, before: () => this.handoff() }), dialog ? null : panelCloseButton(t)].filter(Boolean);
     const header = (status) => h_flex().h(42).px(14).gap(8).flex_none().items_center().border_b(1).border_color(t.border)
-      .child(svg(notesIcon()).size(14).flex_none().text_color(t.muted))
+      .child(visible && overseerWorks() ? spinner("space-notes", 14, t.working) : svg(notesIcon()).size(14).flex_none().text_color(t.muted))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(notesName()))
       .children(status ? [status] : [])
       .children(ends);
@@ -321,12 +334,12 @@ export default class SpaceNotes extends View {
     };
     const hint = (text) => div().px(14).py(12).text_size(12).text_color(t.dim).child(text);
     // Read the note and build its editor only while the Notes show (layout() redraws this copy when it opens).
-    const n = this.note, visible = dialog || copyShown("notes"); // PANEL OVERLAY: the overlay copy always shows; PANEL VIEWS: the dialog too
+    const n = this.note;
     // NOTES VIEW: pane.focus takes the keyboard from a pane, not from this editor, which gives it back first.
     const keysAt = shared(TERMINAL_KEYS);
     if (keysAt !== this.keysAt) {
       this.keysAt = keysAt;
-      if (visible) focusLater(this.cx, () => { n.state?.blur(); run("pane.focus", { terminal: overseerTerminal() }); });
+      if (visible) focusLater(this.cx, () => { n.state?.blur(); this.cards?.blur(); run("pane.focus", { terminal: overseerTerminal() }); });
     }
     if (!visible) {
       this.editing = false;
@@ -346,6 +359,14 @@ export default class SpaceNotes extends View {
       : div().text_size(11).text_color(t.dim).child(n.status === "loading" ? "Loading…" : n.saving || n.dirty ? "Saving…" : "Saved");
     const body = n.state ? this.noteBody(t)
       : n.status === "error" ? hint(`Could not read the note: ${n.error}`) : hint("Loading…");
-    return shell(status, body);
+    // OVERSEER SUGGESTIONS: the cards above, the note in the lower third (half while it is edited). With no card the note keeps
+    // its place in the tree, so its editor is the same one when a card comes or goes.
+    return shell(cards ? null : status, v_flex().flex_1().min_h(0)
+      .child(cards ? v_flex().flex_basis(0).flex_grow(this.editing ? 1 : 2).min_h(0).child(cards) : div())
+      .child(v_flex().id("note-part").flex_basis(0).flex_grow(1).min_h(0).when(Boolean(cards), (el) => el.border_t(1).border_color(t.border))
+        .child(!cards ? div() : h_flex().h(32).pl(14).pr(14).gap(8).flex_none().items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child("Note"))
+          .child(status).children([this.editButton(t)].filter(Boolean)))
+        .child(body)));
   }
 }

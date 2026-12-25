@@ -29,7 +29,7 @@ class Base(unittest.TestCase):
         self.made = {a: 1 for a in self.rows}
         self.sessions = {a: f"s-{a}" for a in self.rows}
         self.sent, self.drafts, self.dialogs, self.down = [], {}, set(), False
-        self.chat = F._review_chat()
+        self.chat = F.C.review_chat()
         home = lambda p: bool(p) and (p == ORC or p.startswith(ORC + "/"))
         for p in (patch.object(F, "DIR", os.path.join(self.tmp.name, "feedbacks")),
                   patch.object(F.integration, "ORC_HOMES", (ORC,)),
@@ -250,6 +250,13 @@ class SendTests(Base):
         self.assertEqual(F.scan(), [])
         self.assertEqual(self.cli("send", "--id", cid, "--text", "again")[0], 3)
         self.worker.assert_not_called()
+
+    def test_a_text_file_that_cannot_be_written_keeps_the_feedback_held(self):
+        cid = self.post()
+        with patch.object(F, "compose", side_effect=OSError("disk full")):
+            code, out = self.cli("send", "--id", cid, "--text", "a\nb")
+        self.assertEqual((code, json.loads(out)["state"], json.loads(out)["why"], self.sent), (0, "held", "error", []))
+        self.worker.assert_called()
 
     def test_held_in_a_dialog_then_sent_once(self):
         cid = self.post()
