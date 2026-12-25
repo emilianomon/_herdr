@@ -9,7 +9,7 @@
 // herdr-spaces runs the collector for repos with no favicon yet and publishes the map in shared "herdr.favicons".
 import { shared } from "herdr";
 import { HERDR_DIR } from "./config.js";
-import { ORC_SPACES, PROJECT_ICONS, APP_SPACE_PREFIXES, WORKSPACE, refreshSettings } from "./settings.js";
+import { ORC_SPACES, PROJECT_ICONS, APP_SPACE_PREFIXES, WORKSPACE, refreshSettings, hasOrchestrator } from "./settings.js";
 
 export { WORKSPACE };
 export const COLLECTOR = `${HERDR_DIR}/bin/favicon-collect.py`;
@@ -42,12 +42,20 @@ export function spaceDirs(s, ps) {
   return dirs.length ? dirs : s.folder ? [s.folder] : [];
 }
 
+const TASK_TAG = /^\[([a-z]+)\d*\]/; // the `[<word><N>]` prefix of a task space's name, the number optional
+
+// TASK SPACE: a local space named `[<word><N>] ...`, only while an Orchestrator folder is set (INTEGRATION CONTRACT).
+export function isTaskSpace(s) {
+  refreshSettings();
+  return hasOrchestrator() && !s.machine && TASK_TAG.test(s.name ?? "");
+}
+
 // Space name -> favicon key: a `[<word><N>]` prefix or an app space `<app space prefix><word>`; the word's key is
 // its PROJECT_ICONS entry, else the word itself. The name wins over the folders, so a space that also runs a repo of another project keeps it.
 function prefixIcon(name, map) {
   const n = String(name ?? "");
   const pre = APP_SPACE_PREFIXES.find((p) => n.startsWith(p));
-  const word = /^\[([a-z]+)\d*\]/.exec(n)?.[1] ?? (pre ? /^([a-z]+)$/.exec(n.slice(pre.length))?.[1] : null);
+  const word = TASK_TAG.exec(n)?.[1] ?? (pre ? /^([a-z]+)$/.exec(n.slice(pre.length))?.[1] : null);
   const k = word && (Object.hasOwn(PROJECT_ICONS ?? {}, word) ? PROJECT_ICONS[word] : word);
   return k && map[k] ? map[k] : null;
 }

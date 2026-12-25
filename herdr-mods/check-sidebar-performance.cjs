@@ -28,6 +28,7 @@ function workspace(count, baseline = false) {
     m.terminals.push({ address: id, state: "live", parent: i % 2 ? "a" : "b", program });
   }
   m.loadSpaces();
+  for (const s of m.spaces) m.spacesList.spaceOpens[s.id] = { name: s.name, seen: Date.now() }; // every row listed
   m.spacesList.follow.viewport = 300;
   return m;
 }

@@ -15,7 +15,8 @@
 // _herdr: under each local space row, one row per terminal of the space (references/sidebar.md, SPACE TERMINAL ROWS):
 // its single Orchestrator first (alias row or own tab), then each tab's terminals in tab order (agent-rows.js: crown,
 // mode badge, an agent's uncommitted file count (uncommitted.js), status). The space row shows,
-// on hover, a fold chevron; rows start open and a fold is kept per space (localStorage "spaceFolds").
+// on hover, a fold chevron; a task space (space-icon.js isTaskSpace) starts folded until the user opens it, any other
+// space starts open; the choice is kept per space (localStorage "spaceFolds", "spaceOpens").
 // Folded, the space row also shows its agents' `needs you` badge and working spinner (FOLDED MARKS). A space with a
 // terminal row a job run started shows the job clock after its name, open or folded (SPACE JOB BADGE).
 // _herdr: key commands "herdr-spaces.next" / ".prev" (Cmd+Option+Down / Up) step through the rows; "herdr-spaces.reveal"
@@ -24,7 +25,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, agents, terminals, focused, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, nextCommand, settings } from "herdr";
-import { KEY as FAVICONS, COLLECTOR, WORKSPACE, favicons, repoOf, repoIcon, spaceDirs, spaceIcon } from "./space-icon.js";
+import { KEY as FAVICONS, COLLECTOR, WORKSPACE, favicons, repoOf, repoIcon, spaceDirs, spaceIcon, isTaskSpace } from "./space-icon.js";
 import { HoverSummaries, AGENT_INFO, sidebarSnapshot, naturalCompare, orchestratorsOf, orchestratorOf, refreshSpacePrsFor } from "./hover-summary.js";
 import { terminalIcon, displayProgram, isAgentPane, isOrchestratorTerminal, agentLike, isReviewChat, isOverseer } from "./terminal-icon.js";
 // _herdr: the terminal rows (agent-rows.js), their spinners, pins (tab-pins.js) and the _herdr path.
@@ -47,9 +48,9 @@ function place(s, ps) {
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
 const rowHeight = ({ tree }) => (tree ? 28 : 30);
-// _herdr: the agents' reader (model, effort, mode, parked jobs); folds of spaces gone this long are dropped.
+// _herdr: the agents' reader (model, effort, mode, parked jobs).
 const EFFORT_SCRIPT = `${HERDR_DIR}/bin/agent-effort.py`;
-const FOLD_KEEP_MS = 30 * 86400000; // a fold of a space gone this long is dropped
+const FOLD_KEEP_MS = 30 * 86400000; // the fold choice of a space gone this long is dropped
 // _herdr: BADGE SQUEEZE (RESPONSIVE MODES): in a Spaces list narrower than SQUEEZE the terminal rows drop their plan
 // badge. The name, the status, `needs you` and the uncommitted count stay. Measured on the list (on_size_change). Phone
 // only: a desktop sidebar dragged narrow keeps every badge.
@@ -126,11 +127,16 @@ export default class Spaces extends View {
     this.dirty = new UncommittedCounts(); // uncommitted files of the agents' repos (UNCOMMITTED COUNT)
     cx.timer.every(5000, (cx) => this.readEfforts(cx));
     this.readEfforts(cx);
-    this.spaceFolds = {}; // folded spaces: {space id: last seen, ms}
-    try {
-      const v = JSON.parse(localStorage.getItem("spaceFolds") ?? "{}");
-      if (v && typeof v === "object" && !Array.isArray(v)) this.spaceFolds = v;
-    } catch { /* broken: none folded */ }
+    const saved = (key) => {
+      try {
+        const v = JSON.parse(localStorage.getItem(key) ?? "{}");
+        return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+      } catch { return {}; /* broken: no choice kept */ }
+    };
+    this.spaceFolds = saved("spaceFolds"); // spaces the user folded: {space id: last seen, ms}
+    // Task spaces the user opened: {space id: {name, seen}}; the name finds the space again after a restore.
+    this.spaceOpens = Object.fromEntries(Object.entries(saved("spaceOpens"))
+      .filter(([, e]) => typeof e?.name === "string" && Number.isFinite(e.seen)));
     this.hoveredSpace = null;
     this.hoveredTerm = null;
     // _herdr: the rows as last drawn, for the next / prev keys (KEYBOARD NAVIGATION).
@@ -294,27 +300,61 @@ export default class Spaces extends View {
     setShared(AGENT_INFO, Object.fromEntries(next.map(([address, info]) => [address, Object.fromEntries(info)])));
   }
 
+  // _herdr: whether a space hides its terminal rows: the user folded it, or it is a task space the user never opened.
+  isFolded(w) {
+    return w.id in this.spaceFolds || (!(w.id in this.spaceOpens) && isTaskSpace(w));
+  }
+
   // _herdr: folds or opens a space's terminal rows, and saves it.
-  toggleSpaceFold(id, cx) {
-    if (id in this.spaceFolds) delete this.spaceFolds[id];
-    else this.spaceFolds[id] = Date.now();
-    localStorage.setItem("spaceFolds", JSON.stringify(this.spaceFolds));
+  toggleSpaceFold(w, cx) {
+    const now = Date.now();
+    if (this.isFolded(w)) {
+      delete this.spaceFolds[w.id];
+      if (isTaskSpace(w)) this.spaceOpens[w.id] = { name: w.name, seen: now };
+    } else {
+      delete this.spaceOpens[w.id];
+      this.spaceFolds[w.id] = now;
+    }
+    this.saveSpaceFolds();
     cx.notify();
   }
 
-  // _herdr: stamps the folds of the spaces shown now (at most once an hour) and drops the ones gone for 30 days.
-  // Only by age: the list alone is empty right after a start.
-  keepSpaceFolds(ids, now) {
+  saveSpaceFolds() {
+    localStorage.setItem("spaceFolds", JSON.stringify(this.spaceFolds));
+    localStorage.setItem("spaceOpens", JSON.stringify(this.spaceOpens));
+  }
+
+  // _herdr: stamps the fold choices of the spaces shown now (at most once an hour) and drops the ones gone for 30 days.
+  // Only by age: the list alone is empty right after a start. An opened space keeps its current name, and one a restore
+  // gave a new id is found again by that name, never a space that was already listed beside it under the same name.
+  keepSpaceFolds(sp, now) {
+    const open = new Map(sp.map((s) => [s.id, s]));
+    const before = this.listedSpaces;
+    this.listedSpaces = open;
     let dirty = false;
     for (const [id, at] of Object.entries(this.spaceFolds)) {
-      if (ids.has(id)) {
+      if (open.has(id)) {
         if (now - at > 3600000) { this.spaceFolds[id] = now; dirty = true; }
       } else if (now - at > FOLD_KEEP_MS) {
         delete this.spaceFolds[id];
         dirty = true;
       }
     }
-    if (dirty) localStorage.setItem("spaceFolds", JSON.stringify(this.spaceFolds));
+    for (const [id, e] of Object.entries(this.spaceOpens)) {
+      const s = open.get(id)
+        ?? sp.find((x) => x.name === e.name && !x.machine && !(x.id in this.spaceOpens) && !(x.id in this.spaceFolds)
+          && before?.get(x.id)?.name !== e.name);
+      if (s) {
+        if (s.id === id && s.name === e.name && now - e.seen <= 3600000) continue;
+        delete this.spaceOpens[id];
+        this.spaceOpens[s.id] = { name: s.name, seen: now };
+        dirty = true;
+      } else if (now - e.seen > FOLD_KEEP_MS) {
+        delete this.spaceOpens[id];
+        dirty = true;
+      }
+    }
+    if (dirty) this.saveSpaceFolds();
   }
 
   // _herdr: the terminals of a local space, for its rows: its single Orchestrator first (its alias row, or its own tab),
@@ -354,7 +394,7 @@ export default class Spaces extends View {
 
   // _herdr: the rows under space `w` (none when folded or for a machine space).
   termRows(w, t) {
-    if (w.machine || w.id in this.spaceFolds) return [];
+    if (w.machine || this.isFolded(w)) return [];
     const kids = this.kidsOf(w);
     return kids.map((kid, n) => ({ key: `st-${w.id}-${kid.address}`, build: () => this.termRow(w, kid, n === kids.length - 1, t), extent: 26,
       nav: !kid.pane ? null : kid.alias ? { space: w.id, alias: true, tab: kid.tab?.id, terminal: kid.address } : { space: w.id, pane: kid.pane.pane } }));
@@ -436,7 +476,7 @@ export default class Spaces extends View {
     const jobs = kids.filter((k) => k.labels?.["job.id"]).length;
     const job = jobs ? div().id(`space-job-${w.id}`).flex_none().text_color(t.muted)
       .tooltip(`${jobs} terminal${jobs === 1 ? "" : "s"} started by a job`).child(svg("mods/herdr-jobs/clock.svg").size(12)) : null;
-    const folded = w.id in this.spaceFolds;
+    const folded = this.isFolded(w);
     const fns = {
       isAgent: (k) => agentLike(k) || this.listed.has(k.address),
       statusOf: (k) => kidStatus(k, this.listed, this.efforts),
@@ -907,7 +947,7 @@ export default class Spaces extends View {
           .when(Boolean(foldable) && hovered, (el) => el.child(
             // A press on the chevron does not start a drag or select the space.
             div().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_up("left", (_e, cx) => cx.stop_propagation())
-              .child(foldChevron(t, `space-${w.id}`, !(w.id in this.spaceFolds), (cx) => this.toggleSpaceFold(w.id, cx))))),
+              .child(foldChevron(t, `space-${w.id}`, !this.isFolded(w), (cx) => this.toggleSpaceFold(w, cx))))),
       );
     return w.machine ? row : this.summaries.wrap(`space-${w.id}`, row, `space:${w.id}`, w.name, t, "left_center", w.id);
   }
@@ -946,7 +986,7 @@ export default class Spaces extends View {
       const parked = this.listed.has(k.address) ? null : parkedState(this.efforts, k.address);
       if (parked) this.listed.set(k.address, parked);
     }
-    this.keepSpaceFolds(new Set(sp.map((s) => s.id)), Date.now());
+    this.keepSpaceFolds(sp, Date.now());
     this.pinnedSpaces = spacePins(sp);
     this.priorities = spacePriorities(sp); // SPACE PRIORITIES
     this.alias = shared("herdr-tabs.alias"); // read once per render (rows and the focused row use it)

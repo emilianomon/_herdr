@@ -44,7 +44,10 @@ const hover = (node, on = true) => node.handlers.on_hover(on, { notify() {} });
 const asset = (path) => { const node = element(); node.asset = path; return node; };
 const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? []).flatMap(nodes)];
 
-function fixture(storage = {}, values = integration("/w/herdr", {}, "/w/orchestrator")) {
+// The Spaces list state of most tests: the user opened the task space (a task space starts folded).
+const opened = () => ({ spaceOpens: JSON.stringify({ task: { name: "[acme10] release conflicts", seen: Date.now() } }) });
+
+function fixture(storage = opened(), values = integration("/w/herdr", {}, "/w/orchestrator")) {
   const m = { shared: {}, runs: [], jobs: [], commands: [], overlays: [], closed: [], activeProps: {}, focus: { space: "task", tab: "apps", pane: "app-pane" } };
   m.spaces = [
     { id: "home", name: "orchestrator", tabs: [
@@ -168,12 +171,14 @@ function fixture(storage = {}, values = integration("/w/herdr", {}, "/w/orchestr
     m.namerCommand = async (command) => { commands.shift()(command); await Promise.resolve(); await Promise.resolve(); };
   };
   m.loadSpaces = () => {
+    const iconContext = vm.createContext({ ...env });
+    vm.runInContext(source("../space-icon.js"), iconContext);
     const spacesContext = vm.createContext({ ...env,
       ...iconHelpers(), ...vm.runInContext("({ HoverSummaries, AGENT_INFO, sidebarSnapshot, naturalCompare, spaceTerminals, orchestratorsOf })", context),
       machines: () => [],
       FadeScrollbar: class { area(_id, node) { return node; } },
       FoldSection: class { fit() {} view({ body }) { return body; } },
-      spaceIcon: () => null,
+      ...vm.runInContext("({ isTaskSpace })", iconContext), spaceIcon: () => null,
     });
     vm.runInContext(source("../agent-rows.js"), spacesContext);
     vm.runInContext(source("../tab-pins.js"), spacesContext);
@@ -768,26 +773,126 @@ test("a space lists its single Orchestrator first, then its tabs' terminals, wit
   for (const key of COUNT_BADGES) assert.equal(find(tree, key), null);
 });
 
-test("a space's terminal rows start open, fold from the chevron and stay folded after a reload", () => {
+const foldFixture = (storage, values) => {
+  const m = fixture(storage, values);
+  m.reload = () => { m.loadSpaces(); m.spacesList.follow.viewport = 10000; };
+  m.shows = (key) => {
+    for (const space of m.spaces) m.spacesList.shown.add(space.id); // a new space's row waits for its git
+    return Boolean(find(m.spacesList.render(), key));
+  };
+  m.toggle = (space) => {
+    hover(find(m.spacesList.render(), `space-${space}`));
+    click(find(m.spacesList.render(), `fold-space-${space}`));
+  };
+  m.reload();
+  return m;
+};
+const daysAgo = (n) => Date.now() - n * 86400000;
+
+test("a task space's terminal rows start folded, open from the chevron and stay open after a reload", () => {
   const storage = {};
-  const m = fixture(storage);
-  m.loadSpaces();
-  m.spacesList.follow.viewport = 10000;
-  let tree = m.spacesList.render();
-  assert.ok(find(tree, "st-task-w"));
-  hover(find(tree, "space-task"));
-  tree = m.spacesList.render();
-  click(find(tree, "fold-space-task"));
-  tree = m.spacesList.render();
-  assert.equal(find(tree, "st-task-w"), null);
-  for (const key of COUNT_BADGES) assert.equal(find(tree, key), null);
+  const m = foldFixture(storage);
+  assert.equal(m.shows("st-task-w"), false);
+  assert.ok(m.shows("space-task"));
+  assert.ok(m.shows("st-home-a"), "any other space starts open");
+  m.toggle("task");
+  assert.ok(m.shows("st-task-w"));
+  assert.equal(JSON.parse(storage.spaceOpens).task.name, "[acme10] release conflicts");
+  m.reload();
+  assert.ok(m.shows("st-task-w"));
+  m.toggle("task");
+  assert.equal(m.shows("st-task-w"), false);
   assert.ok(JSON.parse(storage.spaceFolds).task);
-  m.loadSpaces();
-  m.spacesList.follow.viewport = 10000;
-  assert.equal(find(m.spacesList.render(), "st-task-w"), null);
-  hover(find(m.spacesList.render(), "space-task"));
-  click(find(m.spacesList.render(), "fold-space-task"));
-  assert.ok(find(m.spacesList.render(), "st-task-w"));
+  assert.deepEqual(JSON.parse(storage.spaceOpens), {});
+  for (const key of COUNT_BADGES) assert.equal(m.shows(key), false);
+  m.reload();
+  assert.equal(m.shows("st-task-w"), false);
+  m.toggle("task");
+  assert.ok(m.shows("st-task-w"));
+});
+
+test("a space that is no task space folds from the chevron, stays folded after a reload and opens again", () => {
+  const storage = {};
+  const m = foldFixture(storage);
+  m.toggle("home");
+  assert.equal(m.shows("st-home-a"), false);
+  m.reload();
+  assert.equal(m.shows("st-home-a"), false);
+  m.toggle("home");
+  assert.ok(m.shows("st-home-a"));
+  assert.deepEqual([JSON.parse(storage.spaceFolds), JSON.parse(storage.spaceOpens)], [{}, {}]);
+});
+
+test("an opened task space stays open under a new id (a restore) and a new name (a rename)", () => {
+  const storage = opened();
+  const m = foldFixture(storage);
+  m.spaces[1].id = "restored";
+  assert.ok(m.shows("st-restored-w"));
+  assert.deepEqual(Object.keys(JSON.parse(storage.spaceOpens)), ["restored"]);
+  m.spaces[1].name = "[acme10] other work";
+  assert.ok(m.shows("st-restored-w"));
+  assert.equal(JSON.parse(storage.spaceOpens).restored.name, "[acme10] other work");
+  m.spaces[1].id = "restored-2";
+  assert.ok(m.shows("st-restored-2-w"));
+});
+
+test("a second task space with the name of an opened one starts folded and stays folded when that one closes", () => {
+  const m = foldFixture(opened());
+  m.spaces.push({ id: "twin", name: m.spaces[1].name, tabs: [{ id: "twin-tab", name: "twin" }] });
+  m.panes.push({ pane: "twin-pane", tab: "twin-tab", terminal: "tw", cwd: "/w/server-11" });
+  m.terminals.push({ address: "tw", state: "live" });
+  assert.ok(m.shows("st-task-w"));
+  assert.ok(m.shows("space-twin"));
+  assert.equal(m.shows("st-twin-tw"), false);
+  m.spaces.splice(1, 1);
+  assert.ok(m.shows("space-twin"));
+  assert.equal(m.shows("st-twin-tw"), false);
+});
+
+test("a restore finds opened spaces by name one by one, never a machine space or one the user folded", () => {
+  const name = "[acme1] twins", seen = Date.now();
+  const m = foldFixture({ spaceOpens: JSON.stringify({ a: { name, seen }, b: { name, seen } }), spaceFolds: JSON.stringify({ folded: seen }) });
+  const list = [{ id: "remote", name, machine: "box" }, { id: "folded", name }];
+  const keep = () => { m.spacesList.keepSpaceFolds([...list], Date.now()); return Object.keys(m.spacesList.spaceOpens).sort(); };
+  assert.deepEqual(keep(), ["a", "b"]);
+  list.push({ id: "c", name });
+  assert.deepEqual(keep(), ["b", "c"]);
+  list.push({ id: "d", name });
+  assert.deepEqual(keep(), ["c", "d"]);
+  assert.deepEqual(Object.keys(m.spacesList.spaceFolds), ["folded"]);
+});
+
+test("the choice for a space gone for 30 days is dropped, a newer one is kept, also with no space listed yet", () => {
+  const storage = { spaceOpens: JSON.stringify({ old: { name: "[acme1] old", seen: daysAgo(31) }, new: { name: "[acme2] new", seen: daysAgo(29) } }),
+    spaceFolds: JSON.stringify({ gone: daysAgo(31), kept: daysAgo(29) }) };
+  const m = foldFixture(storage);
+  m.spacesList.keepSpaceFolds([], Date.now());
+  assert.deepEqual(Object.keys(JSON.parse(storage.spaceOpens)), ["new"]);
+  assert.deepEqual(Object.keys(JSON.parse(storage.spaceFolds)), ["kept"]);
+});
+
+test("the fold choices are written only on a change, and an open space's time at most hourly", () => {
+  const storage = opened();
+  const m = foldFixture(storage);
+  m.spacesList.saveSpaceFolds = () => { m.saves = (m.saves ?? 0) + 1; };
+  m.spacesList.render();
+  assert.equal(m.saves, undefined);
+  m.spacesList.keepSpaceFolds(m.spaces, Date.now() + 2 * 3600000);
+  assert.equal(m.saves, 1);
+});
+
+test("with no Orchestrator folder in the Settings every space starts open", () => {
+  const m = foldFixture({}, unregistered("/w/herdr"));
+  assert.ok(m.shows("st-task-w"));
+});
+
+test("broken fold choices count as none", () => {
+  for (const value of ["{", "[]", "null", JSON.stringify({ task: 1, home: null, x: { name: "x" } })]) {
+    const m = foldFixture({ spaceOpens: value });
+    assert.equal(m.shows("st-task-w"), false, value);
+    assert.ok(m.shows("st-home-a"), value);
+    assert.deepEqual(plain(m.spacesList.spaceOpens), {}, value);
+  }
 });
 
 test("a terminal row click shows its pane; an alias row shows the alias in its task space", () => {

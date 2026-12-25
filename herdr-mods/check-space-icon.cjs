@@ -12,7 +12,7 @@ const source = fs.readFileSync(path.join(__dirname, "space-icon.js"), "utf8")
 
 function load(config) {
   const context = vm.createContext({ shared: () => ({}), ...config });
-  vm.runInContext(source + "\nglobalThis.api = { spaceIcon, isOrchestratorSpace, ORCHESTRATOR_ICON };", context);
+  vm.runInContext(source + "\nglobalThis.api = { spaceIcon, isOrchestratorSpace, isTaskSpace, ORCHESTRATOR_ICON };", context);
   return context.api;
 }
 
@@ -59,4 +59,12 @@ test("no Orchestrator folder in the Settings: no crown", () => {
   assert.equal(m.isOrchestratorSpace({ name: "orchestrator" }), false);
   assert.equal(m.spaceIcon({ name: "orchestrator", tabs: [] }, [], MAP), null);
   assert.equal(m.spaceIcon(task, panes, MAP), MAP.acme);
+});
+
+test("a task space is a local space named `[<word><N>] ...`, only with an Orchestrator folder in the Settings", () => {
+  const m = load(integration("/w/herdr", {}, "/w/orchestrator"));
+  for (const name of ["[acme1] login page", "[acme12] x", "[acme] login page"]) assert.equal(m.isTaskSpace({ name }), true, name);
+  for (const name of ["orchestrator", "_apps-acme", "login page", "login [acme1]", "[1] x", "", undefined]) assert.equal(m.isTaskSpace({ name }), false, String(name));
+  assert.equal(m.isTaskSpace({ ...task, machine: "box" }), false);
+  assert.equal(load(unregistered("/w/herdr")).isTaskSpace(task), false);
 });
