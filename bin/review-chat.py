@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The Review chat (REVIEW CHAT, herdr-dev references/panels.md): a Claude terminal shown inside the Review
-dialog (Cmd+R), beside or below the diff, one per space, never in a space's tabs or the Spaces list. It starts on the
+dialog (Cmd+Shift+R), beside or below the diff, one per space, never in a space's tabs or the Spaces list. It starts on the
 user's first click in the dialog's chat card. It answers questions about the code under review and sends the user's
 instructions to the space's Orchestrator.
 
@@ -49,13 +49,14 @@ import session as S  # noqa: E402
 from owners import is_orchestrator, space_terminals  # noqa: E402
 
 LABEL = owners.CHAT_LABEL
-CHAT_ROOT = os.path.join(S.WORKSPACE, ".review-chat")  # under the workspace (trusted folder), outside the repos
+CHAT_ROOT = os.path.join(S.WORKSPACE, owners.CHAT_FOLDER)  # under the workspace (trusted folder), outside the repos
 REPORTS = integration.VALUES["reportDir"] or os.path.join(integration.SESSION_DIR, "review-chat")  # the requests a chat sends
 VALID_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 SPACE_PREFIX = re.compile(r"^\[([a-z0-9]+)\]", re.I)
 LINE_MAX, DIFF_MAX, NEW_FILE_READ = 300, 20_000, 60_000
 DELIVER_FOR, KEEP_UNSENT, WAIT_TURN = 2 * 3600, 7 * 86400, 300
 DIALOG = re.compile(r"Implement\s+this\s+plan\?|Would\s+you\s+like\s+to\s+proceed\?|keep\s+planning|Do\s+you\s+want\s+to", re.I)
+CLAUDE_BOX = re.compile(r"─{10,}[^\n]*\n\s*❯(?!\s*\d+\.)")  # Claude's input box under its line; a dialog takes its place
 # Git runs only through `review-chat.py git` (read verbs, no --output): a `Bash(git ...)` rule is a prefix match, so
 # `git -C <dir> commit` or `git diff --output=<file>` would run unasked.
 READ_TOOLS = ["Read", "Grep", "Glob", "Bash(hc read:*)", "Bash(hc ls:*)", "Bash(hc get:*)"]
@@ -157,7 +158,7 @@ def brief(sp, task):
     here = os.path.realpath(__file__)
     where = f'the Herdr space "{sp.get("name")}"' + (f' (task {task["slug"]})' if task else "")
     return "\n".join([
-        f"You are the Review chat of {where}. The user talks to you from the Review dialog (Cmd+R), where they read the",
+        f"You are the Review chat of {where}. The user talks to you from the Review dialog (Cmd+Shift+R), where they read the",
         "space's diffs; your terminal shows only there, beside or below the diff. You are not a worker and not an Orchestrator.",
         "",
         "What you do:",
@@ -445,8 +446,10 @@ def plan_for(status, harness, dialog=False):
 
 
 def dialog_open(addr):
+    """A dialog's words with no input box below them: a reply that says them ("How do you want to ...") is no dialog."""
     code, screen, _ = S.sh([S.HC, "read", addr, "--lines", "0"], timeout=15)
-    return code == 0 and bool(DIALOG.search(screen))
+    found = list(DIALOG.finditer(screen)) if code == 0 else []
+    return bool(found) and not CLAUDE_BOX.search(screen, found[-1].end())
 
 
 def queue_dir(addr):

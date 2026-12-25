@@ -3,10 +3,10 @@
 #   setup-check.sh         report only (exit 1 when something is missing)
 #   setup-check.sh --fix   run bin/install.sh when something is missing, then check again
 # Checks: hc / herdr-app, the Herdr window,
-# the herdr-claude / herdr-codex launchers, the mods tab-namer + app-link + herdr-picker + herdr-spaces + herdr-tabs + herdr-new-menu + t3-limits + pr-flow + git-graph + tab-switcher + quiet-toast + herdr-notices + herdr-help + herdr-chrome + space-notes + herdr-questions + herdr-settings (copies up to date; notices.js in tab-namer + herdr-notices, git-graph icons/ too),
+# the herdr-claude / herdr-codex launchers, the mods tab-namer + app-link + herdr-picker + herdr-spaces + herdr-tabs + herdr-new-menu + t3-limits + pr-flow + git-graph + tab-switcher + quiet-toast + herdr-notices + herdr-help + herdr-chrome + space-notes + herdr-questions + herdr-feedbacks + herdr-settings (copies up to date; notices.js in tab-namer + herdr-notices, git-graph icons/ too),
 # space-icon.js + config.js in the favicon mods, tab-pins.js in herdr-tabs + tab-namer + herdr-spaces + app-link, default-agent.js in tab-namer + herdr-picker + pr-flow, terminal-icon.js (the harness list) in every mod that reads it, open-vscode.js in git-graph + pr-flow, vscode.svg in git-graph + pr-flow + herdr-picker, syntax.js in git-graph + pr-flow, diff-view.js in git-graph + pr-flow, the favicon collection copied,
 # the Herdr.app Dock icon (bin/app-icon.sh), the agent notifiers, no legacy LaunchAgents (NO OS BACKGROUND JOBS), tab-namer config.js (session autosave), the env guard (warning only)
-# and a clean hc holder env (warning only), cmd-p -> herdr-picker, cmd-/ -> herdr-help, ctrl-tab / ctrl-shift-tab -> tab switcher, cmd-w -> tab-namer.close-tab, cmd-shift-w -> tab-namer.close-pane, cmd-shift-n -> tab-namer.next-notice, cmd-b -> herdr-responsive.toggle-sidebar, cmd-1..9 -> the strip (herdr-tabs), layout "herdr" (tab bar herdr-tabs) active with no mod errors, the Claude prompt-title hook, the Claude status line wrapper, the user CLI default models and the reviewer models of the role files (models.json);
+# and a clean hc holder env (warning only), cmd-p -> herdr-picker, cmd-/ -> herdr-help, ctrl-tab / ctrl-shift-tab -> tab switcher, cmd-w -> tab-namer.close-tab, cmd-shift-w -> tab-namer.close-pane, cmd-shift-n -> tab-namer.next-notice, cmd-shift-g -> herdr-tabs.toggle-overseer, cmd-shift-e / r / f -> herdr-tabs.toggle-questions / review / feedbacks, cmd-b -> herdr-responsive.toggle-sidebar, cmd-1..9 -> the strip (herdr-tabs), layout "herdr" (tab bar herdr-tabs) active with no mod errors, the Claude prompt-title hook, the Claude status line wrapper, the user CLI default models and the reviewer models of the role files (models.json);
 # and the Settings Orchestrator folder (when one is set: the folder and its provider exist; a warning only).
 set -uo pipefail
 source "$(dirname "$0")/_lib.sh"
@@ -29,7 +29,7 @@ check() {
     [ "$(readlink "$HOME/.local/bin/$w" 2>/dev/null)" = "$HERDR_DIR/bin/$w" ] && ok "launcher $w" || bad "launcher $w"
   done
 
-  for mod in tab-namer app-link herdr-picker herdr-spaces herdr-tabs herdr-menu herdr-new-menu t3-limits pr-flow git-graph tab-switcher herdr-jobs quiet-toast herdr-notices herdr-help herdr-chrome space-notes herdr-responsive herdr-questions herdr-settings; do
+  for mod in tab-namer app-link herdr-picker herdr-spaces herdr-tabs herdr-menu herdr-new-menu t3-limits pr-flow git-graph tab-switcher herdr-jobs quiet-toast herdr-notices herdr-help herdr-chrome space-notes herdr-responsive herdr-questions herdr-feedbacks herdr-settings; do
     local same=1
     for f in "$HERDR_DIR/herdr-mods/$mod"/*.js "$HERDR_DIR/herdr-mods/$mod/mod.json" "$HERDR_DIR/herdr-mods/$mod"/*.svg "$HERDR_DIR/herdr-mods/$mod"/*.png "$HERDR_DIR/herdr-mods/$mod"/icons/*; do
       [ -e "$f" ] || continue
@@ -64,6 +64,13 @@ check() {
   for f in config.js terminal-icon.js tab-pins.js responsive.js; do
     [ -f "$APP_HOME/mods/herdr-questions/$f" ] || bad "herdr-questions $f missing"
   done
+  # ORCHESTRATOR FEEDBACKS: the panel's shared files, and the reader in the tab bar.
+  local feed=1
+  for f in feedbacks.js settings.js terminal-icon.js space-icon.js responsive.js tab-pins.js notices.js questions.js spinner.js; do
+    cmp -s "$HERDR_DIR/herdr-mods/$f" "$APP_HOME/mods/herdr-feedbacks/$f" || feed=0
+  done
+  [ -f "$APP_HOME/mods/herdr-feedbacks/config.js" ] && cmp -s "$HERDR_DIR/herdr-mods/feedbacks.js" "$APP_HOME/mods/herdr-tabs/feedbacks.js" || feed=0
+  [ "$feed" = 1 ] && ok "herdr-feedbacks shared files + herdr-tabs feedbacks.js" || bad "herdr-feedbacks: a shared file is missing or outdated (also herdr-tabs feedbacks.js)"
   for mod in app-link herdr-spaces herdr-tabs herdr-menu tab-switcher tab-namer herdr-notices herdr-picker pr-flow git-graph herdr-jobs; do
     cmp -s "$HERDR_DIR/herdr-mods/terminal-icon.js" "$APP_HOME/mods/$mod/terminal-icon.js" && ok "$mod terminal-icon.js" || bad "$mod terminal-icon.js missing or outdated"
   done
@@ -88,6 +95,10 @@ check() {
   [ -f "$APP_HOME/mods/space-notes/config.js" ] && cmp -s "$HERDR_DIR/herdr-mods/code-editor.js" "$APP_HOME/mods/space-notes/code-editor.js" \
     && cmp -s "$HERDR_DIR/herdr-mods/syntax.js" "$APP_HOME/mods/space-notes/syntax.js" \
     && ok "space-notes config.js + code-editor.js + syntax.js" || bad "space-notes config.js, code-editor.js or syntax.js missing or outdated"
+  for f in notes-view.js terminal-icon.js settings.js; do
+    cmp -s "$HERDR_DIR/herdr-mods/$f" "$APP_HOME/mods/space-notes/$f" && ok "space-notes $f" || bad "space-notes $f missing or outdated"
+  done
+  cmp -s "$HERDR_DIR/herdr-mods/notes-view.js" "$APP_HOME/mods/herdr-tabs/notes-view.js" && ok "herdr-tabs notes-view.js" || bad "herdr-tabs notes-view.js missing or outdated (no tab bar)"
   for mod in herdr-tabs tab-namer herdr-spaces app-link herdr-menu herdr-picker; do
     cmp -s "$HERDR_DIR/herdr-mods/tab-pins.js" "$APP_HOME/mods/$mod/tab-pins.js" && ok "$mod tab-pins.js" || bad "$mod tab-pins.js missing or outdated"
   done
@@ -133,7 +144,7 @@ check() {
   done
   [ -f "$APP_HOME/mods/git-graph/review.js" ] && ok "git-graph mod (Review dialog)" || bad "git-graph mod missing"
   grep -q '"id": "graph"' "$APP_HOME/layouts/herdr.json" 2>/dev/null && bad "layout herdr: old Git panel block" || ok "layout herdr: no Git panel"
-  for node in review questions; do  # PANEL VIEWS: the contained Review and Questions
+  for node in review questions feedbacks; do  # PANEL VIEWS: the contained Review, Questions and Feedbacks
     grep -q "\"id\": \"$node\"" "$APP_HOME/layouts/herdr.json" 2>/dev/null && ok "layout herdr: $node panel" || bad "layout herdr: $node panel missing"
   done
   grep -q '"mod": "herdr-chrome"' "$APP_HOME/layouts/herdr.json" 2>/dev/null && ok "layout herdr: sidebar header herdr-chrome (resume-limited button)" || bad "layout herdr: sidebar header not herdr-chrome"
@@ -143,6 +154,15 @@ check() {
   grep -q '"cmd-w": "tab-namer.close-tab"' "$APP_HOME/keys.json" 2>/dev/null && ok "cmd-w -> tab-namer.close-tab" || bad "cmd-w not bound to tab-namer.close-tab"
   grep -q '"cmd-shift-w": "tab-namer.close-pane"' "$APP_HOME/keys.json" 2>/dev/null && ok "cmd-shift-w -> tab-namer.close-pane" || bad "cmd-shift-w not bound to tab-namer.close-pane"
   grep -q '"cmd-shift-n": "tab-namer.next-notice"' "$APP_HOME/keys.json" 2>/dev/null && ok "cmd-shift-n -> tab-namer.next-notice" || bad "cmd-shift-n not bound to tab-namer.next-notice"
+  grep -q '"cmd-shift-g": "herdr-tabs.toggle-overseer"' "$APP_HOME/keys.json" 2>/dev/null && ok "cmd-shift-g -> herdr-tabs.toggle-overseer" \
+    || { grep -q '"cmd-shift-g": "' "$APP_HOME/keys.json" 2>/dev/null && warn "cmd-shift-g holds another command of yours: no key opens the Overseer"; } || bad "cmd-shift-g not bound to herdr-tabs.toggle-overseer"
+  # PANEL KEYS (keys-picker.md): the older tab-namer commands are not a binding of the user's own; --fix moves them.
+  for panel in "e questions tab-namer.questions" "r review tab-namer.review" "f feedbacks tab-namer.(feedbacks|file-search)"; do
+    read -r key item old <<<"cmd-shift-$panel"
+    if grep -q "\"$key\": \"herdr-tabs.toggle-$item\"" "$APP_HOME/keys.json" 2>/dev/null; then ok "$key -> herdr-tabs.toggle-$item"
+    elif grep "\"$key\": " "$APP_HOME/keys.json" 2>/dev/null | grep -qvE "\"$old\""; then warn "$key holds another command of yours: it does not open the $item panel"
+    else bad "$key not bound to herdr-tabs.toggle-$item"; fi
+  done
   grep -q '"cmd-1": "herdr-tabs.tab-1"' "$APP_HOME/keys.json" 2>/dev/null && grep -q '"cmd-9": "herdr-tabs.tab-9"' "$APP_HOME/keys.json" 2>/dev/null \
     && ok "cmd-1..9 -> strip" || bad "cmd-1..9 not bound to herdr-tabs.tab-1..9"
   grep -q '"cmd-b": "herdr-responsive.toggle-sidebar"' "$APP_HOME/keys.json" 2>/dev/null && ok "cmd-b -> herdr-responsive.toggle-sidebar" || bad "cmd-b not bound to herdr-responsive.toggle-sidebar"
@@ -157,6 +177,35 @@ check() {
     errors="$(printf '%s' "$status" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("errors") or []))')"
     [ "$layout" = "herdr" ] && ok "window on layout herdr" || bad "window on layout '$layout', not herdr"
     [ "$errors" = "0" ] && ok "no mod errors" || bad "$errors mod error(s) in herdr-app status"
+    # PERMANENT ORCHESTRATOR: its terminal has its place beside the note (the controller puts it back within seconds of an install).
+    local beside
+    beside="$(HERDR_DIR="$HERDR_DIR" APP_HOME="$APP_HOME" python3 - <<'PY'
+import json, os, subprocess, sys, time
+def placed(node, address):
+    return (node.get("id") == "notes-overseer" and (node.get("content") or {}).get("terminal") == address) \
+        or any(placed(c, address) for c in node.get("children") or [])
+try:
+    for wait in (0, 3, 5):
+        time.sleep(wait)
+        r = subprocess.run([sys.executable, os.path.join(os.environ["HERDR_DIR"], "bin", "overseer.py"), "status", "--json"],
+                           capture_output=True, text=True, check=True)
+        address = json.loads(r.stdout).get("address")
+        if not address:
+            print("none"); break
+        with open(os.path.join(os.environ["APP_HOME"], "layouts", "herdr.json")) as f:
+            if placed(json.load(f), address):
+                print("ok"); break
+    else:
+        print("missing")
+except Exception as e:
+    print(f"not read: {type(e).__name__}")
+PY
+)"
+    case "$beside" in
+      ok) ok "permanent Orchestrator beside the note" ;;
+      none) ;;
+      *) bad "permanent Orchestrator has no place in the Overseer panel ($beside)" ;;
+    esac
   fi
 
   grep -qF "\"$HERDR_DIR/bin/prompt-title.py\"" "$HOME/.claude/settings.json" 2>/dev/null && ok "claude hook prompt-title (tab titles)" || bad "claude hook prompt-title missing"

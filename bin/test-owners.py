@@ -115,8 +115,33 @@ class Others(Base):
         self.assertIsNone(self.owner("t", rows, space("s0", "orchestrator", "t", "o")))
 
 
+class PermanentOrchestrator(Base):
+    overseer = dict(row("p", cwd=ORC, where=None), name=O.OVERSEER)
+
+    def test_it_owns_the_agents_nobody_else_owns(self):
+        rows = [self.overseer, row("w", "gone"), row("mine", cwd=OTHER)]
+        spaces = [space("s1", "[acme1] task", "w"), space("s2", "notes", "mine")]
+        self.assertEqual([self.owner(a, rows, *spaces) for a in ("w", "mine", "p")], ["p", "p", None])
+
+    def test_the_orchestrator_of_the_space_comes_first(self):
+        rows = [self.overseer, row("w", "gone"), row("o", cwd=ORC)]
+        self.assertEqual(self.owner("w", rows, space("s1", "[acme1] task", "w", "o")), "o")
+
+    def test_a_terminal_with_its_name_but_no_agent_owns_nothing(self):
+        rows = [dict(self.overseer, agent="zsh"), row("w", "gone")]
+        self.assertIsNone(self.owner("w", rows, space("s1", "[acme1] task", "w")))
+
+    def test_a_review_chat_stays_with_the_user(self):
+        rows = [self.overseer, row("c", cwd=f"/w/{O.CHAT_FOLDER}/s1", where=None)]
+        self.assertIsNone(self.owner("c", rows, space("s1", "[acme1] task")))
+
+
 class NoFolder(Base):
     home = ""
+
+    def test_the_permanent_orchestrator_owns_nothing(self):
+        rows = [dict(row("p", cwd=ORC), name=O.OVERSEER), row("lost", "gone")]
+        self.assertIsNone(self.owner("lost", rows, space("s1", "[acme1] task", "lost")))
 
     def test_only_a_live_parent_owns(self):
         rows = [row("p"), row("w", "p"), row("lost", "gone")]

@@ -97,11 +97,23 @@ test("a local space's menu opens the review dialog; a remote space has no Review
     await new Promise((r) => setImmediate(r));
     const o = m.overlays[0];
     assert.deepEqual(plain([o.kind, o.modal, o.layout.type, o.layout.children[1].type]), ["dialog", true, "column", middle]);
-    assert.deepEqual(plain(roles(o)), ["review-head", "review", "terminal:tC", "review-foot"]);
+    assert.deepEqual(plain(roles(o)), ["review-head", "review", "review-divider", "terminal:tC", "review-foot"]);
     const body = blocks(o.layout)[1].props;
     assert.deepEqual(plain([body.space, body.orc, body.chat, body.parts, body.arrange]), ["s1", null, "tC", true, middle === "row" ? "beside" : "below"]);
-    assert.deepEqual(plain(blocks(o.layout).map((c) => c.size?.px ?? null)), [74, null, null, 48]);
+    assert.deepEqual(plain(blocks(o.layout).map((c) => c.size?.px ?? null)), [74, null, 5, null, 48]);
     assert.equal(o.width, want);
+    // CHAT DIVIDER: no divider of Herdr's own; the diff's share as kept for this arrangement, else its default.
+    const arrange = middle === "row" ? "beside" : "below", mins = middle === "row" ? [480, 320] : [200, 160];
+    for (const [saved, share] of [[undefined, middle === "row" ? 0.7 : 0.6], [{ [arrange]: 0.5 }, 0.5], [{ [arrange]: 1 }, middle === "row" ? 0.7 : 0.6], [{ [arrange]: "x" }, middle === "row" ? 0.7 : 0.6]]) {
+      m.overlays = [];
+      m.shared = { "git-graph.review-chat-split": saved };
+      ctx.openReviewWithChat("s1");
+      await new Promise((r) => setImmediate(r));
+      const { layout } = m.overlays[0], [diff, bar, chat] = layout.children[1].children;
+      assert.deepEqual(plain([layout.resizable, layout.children[1].resizable, layout.children[1].divider ?? null]), [false, false, null]);
+      assert.deepEqual(plain([diff.size.weight, chat.size.weight, bar.content.props.share, bar.content.props.arrange]), [share, 1 - share, share, arrange]);
+      assert.deepEqual(plain([diff.min, chat.min]), mins);
+    }
   }
   m.exec = null;
   m.terminals = [];
@@ -120,7 +132,7 @@ test("the Review opens at once with the card; a listed chat is confirmed first",
   m.exec = async (cmd, args) => { calls.push([cmd, ...args]); return { code: 1 }; };
   ctx.openReviewWithChat("s1");
   assert.equal(m.overlays.length, 1, "at once");
-  assert.deepEqual(plain(roles(m.overlays[0])), ["review-head", "review", "review-chat-card", "review-foot"]);
+  assert.deepEqual(plain(roles(m.overlays[0])), ["review-head", "review", "review-divider", "review-chat-card", "review-foot"]);
   assert.equal(calls.length, 0, "no chat started on open");
   m.terminals = [chatRow()];
   for (const [reply, want] of [[{ code: 0, stdout: '{"terminal":"tC","started":false}' }, "terminal:tC"], [{ code: 4, stderr: "no chat" }, "review-chat-card"]]) {
@@ -131,7 +143,7 @@ test("the Review opens at once with the card; a listed chat is confirmed first",
     assert.equal(m.shared["git-graph.review"].overlay, null);
     assert.equal(m.overlays.length, 0);
     await new Promise((r) => setImmediate(r));
-    assert.equal(plain(roles(m.overlays[0]))[2], want);
+    assert.equal(plain(roles(m.overlays[0]))[3], want);
     assert.ok(m.shared["git-graph.review"].overlay);
   }
   assert.deepEqual(calls[0], ["python3", "/w/_herdr/bin/review-chat.py", "ensure", "--space", "s1", "--no-start"]);

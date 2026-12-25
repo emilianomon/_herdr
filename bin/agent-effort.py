@@ -11,9 +11,10 @@ Terminals without a known model, effort, mode, parked job state or pending input
 medium / high / xhigh.
 
 Claude Code, first match wins:
-  1. LIVE: ~/.config/herdr-app/data/agent-effort/live/<pid>.json, written by bin/statusline.sh (the
-     status line wrapper) from the session's `effort.level` on every status line update; follows
-     /effort and /model at once. Used when written after the process started.
+  1. LIVE: ~/.config/herdr-app/data/agent-effort/live/<pid>.json, from bin/statusline.sh (the status
+     line wrapper), with the session's `effort.level`: written when it changed, and given a new file
+     time on every status line update; follows /effort and /model at once. Used when its file time is
+     after the process start.
   2. SCREEN: "... with <level> effort" (while it thinks) or "effort level to <level>" (after /effort).
   3. TRANSCRIPT: the effort of the last main-thread API request (`params.output_config.effort`). The
      transcript comes from ~/.claude/sessions/<pid>.json, else `--resume <id>`, else the transcripts of
@@ -38,14 +39,20 @@ Codex, first match wins:
 needs_input, every harness: Herdr reports `done` or `idle` and a plan approval dialog is the last thing on screen
   (session.claude_plan_dialog / codex_plan_dialog, the check the Questions panel uses; a plan phrase in reply text does
   not count). A question asked only in reply text is no proposed question and sets nothing
-  (QUESTIONS ONLY IN THE QUESTION TOOL, AGENTS.md): the badge shows what the Questions panel shows."""
+  (QUESTIONS ONLY IN THE QUESTION TOOL, AGENTS.md): the badge shows what the Questions panel shows.
+
+ONE CONNECTION: this runs every 5 s for every agent terminal, so all questions to hc go over one `hc connect` (JSON-RPC,
+one line each way) and one `ps` lists every process start. Without a working connection each question is its own `hc`
+command, and a process missing from the list gets its own `ps`."""
 import glob
 import json
 import os
 import re
+import select
 import sqlite3
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 import session as S  # bin/session.py: codex_plan_dialog, reply_kind
@@ -68,11 +75,88 @@ def sh(args, timeout=5):
         return ""
 
 
+class HcConnection:
+    """One `hc connect` for every question of a run."""
+    COMMAND = ["hc", "connect"]
+    TIMEOUT = 5  # s for one answer, as for one command (sh)
+    UNKNOWN_METHOD = -32601
+
+    def __init__(self):
+        self.process, self.usable, self.asked = None, True, 0
+
+    def ask(self, method, **params):
+        """(answered, result). answered False: no working connection (also when the first question gets no answer in
+        time), or an hc without this method. result None: hc refused (a terminal that is gone) or gave no answer in time."""
+        if not self.usable or not (self.process or self.open()):
+            return False, None
+        self.asked += 1
+        try:
+            self.process.stdin.write(json.dumps(
+                {"jsonrpc": "2.0", "id": self.asked, "method": method, "params": params}).encode() + b"\n")
+            line = self.answer()
+            if line is None and self.asked == 1:
+                raise EOFError("hc connect gives no answers")
+            if line is None:
+                self.close()  # its late answer would be read as the next one's
+                return True, None
+            reply = json.loads(line)
+            if reply["id"] != self.asked or (reply.get("error") or {}).get("code") == self.UNKNOWN_METHOD:
+                raise ValueError(line)
+        except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError):
+            self.usable = False
+            self.close()
+            return False, None
+        return True, reply.get("result")
+
+    def open(self):
+        try:
+            self.process = subprocess.Popen(self.COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.DEVNULL, bufsize=0)
+        except OSError:
+            self.usable = False
+        return self.usable
+
+    def answer(self):
+        """One line, None when it is not complete in time."""
+        line, until = b"", time.monotonic() + self.TIMEOUT
+        while not line.endswith(b"\n"):
+            if not select.select([self.process.stdout], [], [], max(0, until - time.monotonic()))[0]:
+                return None
+            part = self.process.stdout.read(CHUNK)
+            if not part:
+                raise EOFError("hc connect ended")
+            line += part
+        return line
+
+    def close(self):
+        if not self.process:
+            return
+        self.process.kill()
+        self.process.wait()
+        self.process.stdin.close()
+        self.process.stdout.close()
+        self.process = None
+
+
+hc = HcConnection()
+
+
 def hc_get(address):
+    answered, info = hc.ask("terminal.get", terminal=address)
+    if answered:
+        return info or {}
     try:
         return json.loads(sh(["hc", "get", address]) or "{}")
     except ValueError:
         return {}
+
+
+def hc_read(address, lines):
+    """The screen of a terminal below `lines` lines of its history."""
+    answered, read = hc.ask("terminal.read", terminal=address, lines=lines)
+    if answered:
+        return (read or {}).get("text") or ""
+    return sh(["hc", "read", address, "--lines", str(lines)])
 
 
 def screen_mode(screen, program):
@@ -134,14 +218,26 @@ def read_json(path, default=None):
         return default
 
 
+_listed = {}  # pid (text) -> its `lstart`, of every process when the run began
 _starts = {}
+
+
+def ps(*args):
+    return sh(["env", "LC_ALL=C", "ps", *args])  # lstart in the form proc_start reads, in any locale
+
+
+def list_processes():
+    for line in ps("-A", "-o", "pid=", "-o", "lstart=").splitlines():
+        pid, _, lstart = line.strip().partition(" ")
+        _listed[pid] = lstart
 
 
 def proc_start(pid):
     """Start time of a process (epoch s), None when gone."""
     if pid not in _starts:
+        lstart = _listed.get(str(pid)) or ps("-o", "lstart=", "-p", str(pid))
         try:
-            _starts[pid] = datetime.strptime(" ".join(sh(["ps", "-o", "lstart=", "-p", str(pid)]).split()), "%a %b %d %H:%M:%S %Y").timestamp()
+            _starts[pid] = datetime.strptime(" ".join(lstart.split()), "%a %b %d %H:%M:%S %Y").timestamp()
         except ValueError:
             _starts[pid] = None
     return _starts[pid]
@@ -297,10 +393,19 @@ def transcript_model(d):
     return None
 
 
+def live_record(pid):
+    """What bin/statusline.sh recorded of this process ({}: nothing, or an earlier process with the same pid)."""
+    path, start = f"{DATA}/live/{pid}.json", proc_start(pid)
+    try:
+        current = start is not None and os.path.getmtime(path) >= start
+    except OSError:
+        current = False
+    return current and read_json(path) or {}
+
+
 def claude_model(pid, argv, path):
-    live = read_json(f"{DATA}/live/{pid}.json") or {}
-    start = proc_start(pid)
-    if live.get("model") and start is not None and live.get("at", 0) >= start:
+    live = live_record(pid)
+    if live.get("model"):
         return live["model"]
     return ((last_line(path, transcript_model, b'"model"') if path else None)
             or flag(argv, "--model") or (read_json(f"{HOME}/.claude/settings.json") or {}).get("model"))
@@ -328,11 +433,10 @@ def settings_effort(argv):
 
 def claude_effort(address, pid, argv, path, seen, screens):
     """(effort, ultracode, mode, screen)."""
-    start = proc_start(pid)
-    key = f"{pid}@{start}"
-    live = read_json(f"{DATA}/live/{pid}.json") or {}
-    fresh = live.get("effort") and start is not None and live.get("at", 0) >= start
-    screen = sh(["hc", "read", address, "--lines", "0" if fresh and not screens else "80"])
+    key = f"{pid}@{proc_start(pid)}"
+    live = live_record(pid)
+    fresh = live.get("effort")
+    screen = hc_read(address, 0 if fresh and not screens else 80)
     mode = screen_mode(screen, "claude")
     if fresh and not screens:
         seen[key] = live["effort"]
@@ -479,6 +583,10 @@ def main():
     claude, codex, state = [], [], {}
     args = sys.argv[1:]
     screens = "--screens" in args
+    # Live records of Claude processes (and their left-over .tmp files), listed before the processes: a Claude that starts
+    # in between keeps its new file.
+    records = glob.glob(f"{DATA}/live/*.json") + glob.glob(f"{DATA}/live/*.json.tmp")
+    list_processes()
     for address in (a for a in args if a != "--screens"):
         info = hc_get(address)
         fg, title = info.get("foreground") or {}, info.get("title")
@@ -519,7 +627,7 @@ def main():
             e, model = e or context.get("effort"), model or context.get("model")
         e = e or codex_config_value(argv, "model_reasoning_effort")
         model = model_fields(model or flag(argv, "--model") or flag(argv, "-m") or codex_config_value(argv, "model"), names)
-        screen = sh(["hc", "read", address, "--lines", "0"])
+        screen = hc_read(address, 0)
         mode = screen_mode(screen, "codex")
         needs_input = codex_needs_input(screen) or asks(state.get(address), screen)
         if e or mode or model or needs_input:
@@ -534,13 +642,10 @@ def main():
                 json.dump({k: v for k, v in seen.items() if (k[3:] if k.startswith("uc:") else k) in live}, f)
         except OSError:
             pass
-    # Live records of ended Claude processes (and their left-over .tmp files); one ps for all of them.
-    # Files first, then ps: a Claude that starts in between keeps its new file.
-    paths = glob.glob(f"{DATA}/live/*.json") + glob.glob(f"{DATA}/live/*.json.tmp")
-    running = set(sh(["ps", "-A", "-o", "pid="]).split())
-    for path in paths:
+    hc.close()
+    for path in records:
         pid = os.path.basename(path).split(".")[0]
-        if running and pid.isdigit() and pid not in running:
+        if _listed and pid.isdigit() and pid not in _listed:
             try:
                 os.remove(path)
             except OSError:

@@ -18,7 +18,8 @@ turned blocked again), a run that finds it blocked again and a run hc does not a
 `--adopted`: an agent whose hc parent is gone stopped at `--since` (hc tells only the dead parent): its owner gets one
 line. An agent that never had a parent and has no hc name counts only while it asks a question, which the Questions
 panel leaves to its owner. Each stop is told once per owner (.session/held-notes/adopted/). An owner in a dialog gets
-it with the note above, once it leaves the dialog (kept by address: it never widens the span). Nothing during a shutdown or restore (.session/frozen).
+it with the note above, once it leaves the dialog (kept by address: it never widens the span). Nothing during a
+shutdown or restore (.session/frozen).
 Log: .session/held-notes.log.
 """
 import argparse

@@ -560,6 +560,10 @@ class QuestionSets(unittest.TestCase):
         with patch.dict(Q.os.environ, {}, clear=True), self.assertRaises(Q.Refused):
             Q.ask(SET)
 
+    def test_the_permanent_orchestrator_is_called_overseer(self):
+        own = dict(row(cwd=ORC), name=Q.owners.OVERSEER, where=None)
+        self.assertEqual([Q.place(own), Q.place(row())], ["overseer / overseer", "[acme1] task / [portal] ui"])
+
     def test_scan_shows_the_set_and_hides_the_text_item(self):
         self.publish()
         text = {"id": "t9:x", "kind": "text", "terminal": "t9", "questions": []}

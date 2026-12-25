@@ -77,7 +77,7 @@ class HerdrBackupTests(unittest.TestCase):
         code, out, err = self.run_cli("restore")
         self.assertEqual(code, 0, err)
         self.assertEqual((self.home / "settings.json").read_text(), '{"theme": "mine"}')
-        self.assertEqual((self.home / "data" / "space-notes" / "sp1.md").read_text(), "note")
+        self.assertEqual((self.home / "data" / "space-notes" / "note.md").read_text(), "## sp1\n\nnote\n")  # SPACE NOTES: one note
         self.assertEqual((self.home / "data" / "new.json").read_text(), "kept")
         [pre] = B.archives(str(self.backups / "pre-restore"))
         with tarfile.open(pre) as tar:

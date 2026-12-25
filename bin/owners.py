@@ -7,8 +7,9 @@ worked out here instead, first match:
   2. its hc parent, while that is live and runs an agent;
   3. an agent that leads others (live hc children and no parent, or live child agents): none;
   4. the live Orchestrator of its space: its own tab there, else the one most workers there report to;
-  5. none: its questions show in the Questions panel.
-No Orchestrator folder set: step 4 is off. The same rule for the mods: herdr-mods/terminal-icon.js questionOwners.
+  5. the permanent Orchestrator (bin/overseer.py), while it runs;
+  6. none: its questions show in the Questions panel.
+No Orchestrator folder set: steps 4 and 5 are off. The same rule for the mods: herdr-mods/terminal-icon.js questionOwners.
 """
 import os
 import sys
@@ -17,7 +18,9 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import integration  # noqa: E402
 import models  # noqa: E402
 
+OVERSEER = "herdr-overseer"  # the hc name of the permanent Orchestrator
 CHAT_LABEL = "review.chat"  # bin/review-chat.py: a Review chat is never an Orchestrator
+CHAT_FOLDER = ".review-chat"
 
 
 def is_agent(row):
@@ -25,9 +28,14 @@ def is_agent(row):
     return bool(row) and bool(models.harness_of_app(str(row.get("agent") or "").removeprefix("herdr-")))
 
 
+def is_review_chat(row):
+    """By its label (hc get) or its folder (hc ls gives no labels): <workspace>/.review-chat/<space>."""
+    return CHAT_LABEL in (row.get("labels") or {}) or os.path.basename(os.path.dirname(row.get("cwd") or "")) == CHAT_FOLDER
+
+
 def is_orchestrator(row):
     """A live agent in the Orchestrator folder (INTEGRATION CONTRACT)."""
-    return is_agent(row) and integration.in_orchestrator_home(row.get("cwd")) and CHAT_LABEL not in (row.get("labels") or {})
+    return is_agent(row) and integration.in_orchestrator_home(row.get("cwd")) and not is_review_chat(row)
 
 
 def space_terminals(sp):
@@ -111,10 +119,11 @@ class Owners:
             return None
         if is_agent(self.live.get(row.get("parent"))):
             return row["parent"]
-        if self.leads(addr) or not integration.ORCHESTRATOR_DIR:
+        if self.leads(addr) or not integration.ORCHESTRATOR_DIR or is_review_chat(row):
             return None
         space = self.space_of(addr)
-        return self.of_space(space) if space else None
+        found = self.of_space(space) if space else None
+        return found or next((a for a, r in self.live.items() if r.get("name") == OVERSEER and is_orchestrator(r)), None)
 
 
 def where_space(row):

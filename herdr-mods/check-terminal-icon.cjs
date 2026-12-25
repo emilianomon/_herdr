@@ -136,4 +136,61 @@ test("questionOwners: who an agent's questions go through", () => {
   assert.equal(owner(on, "w", [agent("w", "p"), ended("p"), orc]), "o");
   assert.equal(owner(on, "w", [lost, ended("k", "w"), orc]), "o");
   assert.equal(owner(on, "w", [lost, orc], { orchestrator: ["w", "o"] }), null);
+  // PERMANENT ORCHESTRATOR: the last owner, only in the Settings folder; a Review chat has none.
+  const last = { ...agent("p", undefined, "/w/orc"), labels: { "herdr.overseer": "1" } };
+  const tabs = { "[acme1] one": ["w"] };
+  assert.equal(owner(on, "w", [lost, last], tabs), "p");
+  assert.equal(owner(on, "w", [lost, orc, last], { "[acme1] one": ["w", "o"] }), "o");
+  assert.equal(owner(on, "p", [lost, last], tabs), null);
+  assert.equal(owner(on, "w", [lost, { ...last, cwd: "/w/repo" }], tabs), null);
+  assert.equal(owner(on, "w", [{ ...lost, labels: { "review.chat": "s1" } }, last], tabs), null);
+  assert.equal(owner(off, "w", [lost, last], tabs), null);
+});
+
+test("the Notes icon and name: the outline crown and Overseer with an Orchestrator folder, the notebook and Notes without; both are Lucide outlines", () => {
+  assert.equal(vm.runInContext("notesIcon()", context), "mods/space-notes/crown-outline.svg");
+  const off = vm.createContext({ div: element, svg: element, image: element, ...unregistered("/w/_herdr") });
+  vm.runInContext(source, off);
+  assert.equal(vm.runInContext("notesIcon()", off), "mods/space-notes/notebook-pen.svg");
+  assert.deepEqual([vm.runInContext("notesName()", context), vm.runInContext("notesName()", off)], ["Overseer", "Notes"]);
+  for (const name of ["crown-outline", "notebook-pen"]) {
+    const icon = fs.readFileSync(path.join(__dirname, "space-notes", `${name}.svg`), "utf8");
+    assert.match(icon, /viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"/);
+  }
+});
+
+test("the permanent Orchestrator is the live local terminal with its label", () => {
+  const labels = { "herdr.overseer": "1" };
+  assert.equal(context.overseerTerminal([{ address: "t1", state: "live" }, { address: "m/t2", state: "live", labels }, { address: "t3", state: "exited", labels }, { address: "t4", state: "live", labels }]), "t4");
+  assert.equal(context.overseerTerminal([]), null);
+});
+
+test("workFocus: the shown tab's terminal while the permanent Orchestrator has the keyboard, else the focus itself", () => {
+  const c = vm.createContext({ div: element, svg: element, image: element, ...integration("/w/_herdr", {}, "/w/orc") });
+  vm.runInContext(source, c);
+  c.terminals = () => [{ address: "t9", state: "live", labels: { "herdr.overseer": "1" } }];
+  c.panes = () => [{ pane: "p1", tab: "c1", terminal: "t1", cwd: "/w/repo" }];
+  c.shared = () => null;
+  const other = { space: "s1", tab: "c1", pane: "p2", terminal: "t2", cwd: "/w/x" };
+  c.focused = () => other;
+  assert.equal(c.workFocus(), other);
+  c.focused = () => null;
+  assert.equal(c.workFocus(), null);
+  const own = { space: "s1", tab: "c1", pane: null, terminal: "t9", cwd: "/w/orc" };
+  const at = (f) => { const r = c.workFocus(f); return [r.space, r.tab, r.pane, r.terminal, r.cwd]; };
+  assert.deepEqual(at(own), ["s1", "c1", "p1", "t1", "/w/repo"]);
+  // A split tab: the pane last used, which Herdr names only until the keyboard leaves it.
+  const kept = [];
+  c.setShared = (key, value) => { kept.push(value); c.shared = (k) => (k === key ? value : null); };
+  c.keepWorkPane(other); // one pane: nothing to keep
+  c.panes = () => [{ pane: "p1", tab: "c1", terminal: "t1", cwd: "/w/repo" }, { pane: "p2", tab: "c1", terminal: "t2", cwd: "/w/other" }];
+  assert.deepEqual(at(own), ["s1", "c1", "p1", "t1", "/w/repo"]);
+  c.keepWorkPane(other);
+  c.keepWorkPane(other);
+  c.keepWorkPane(own);
+  c.keepWorkPane({ ...other, pane: "p3", terminal: null }); // a mod pane
+  assert.equal(kept.length, 1);
+  assert.deepEqual(at(own), ["s1", "c1", "p2", "t2", "/w/other"]);
+  c.panes = () => [];
+  assert.deepEqual(at(own), ["s1", "c1", null, null, null]);
 });

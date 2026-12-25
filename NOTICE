@@ -27,7 +27,8 @@ Lucide (https://lucide.dev, ISC License, see LICENSES/lucide-ISC.txt)
   These icons are Lucide icons or drawn after them: herdr-mods/app-link/handoff.svg, link.svg, more.svg;
   herdr-mods/herdr-chrome/resume.svg; herdr-mods/herdr-jobs/chevron.svg, clock.svg;
   herdr-mods/herdr-notices/sort-newest.svg, sort-oldest.svg, sort-space.svg; herdr-mods/herdr-picker/keyboard.svg;
-  herdr-mods/herdr-questions/message-circle-question.svg; herdr-mods/herdr-spaces/auto-plan.svg;
+  herdr-mods/herdr-questions/message-circle-question.svg;
+  herdr-mods/herdr-feedbacks/message-circle-warning.svg; herdr-mods/herdr-spaces/auto-plan.svg;
   herdr-mods/herdr-tabs/eye.svg, link.svg, maximize-2.svg, minimize-2.svg, more.svg, rocket.svg, shortcut.svg;
-  herdr-mods/space-notes/notebook-pen.svg; herdr-mods/t3-limits/currency.svg; and
+  herdr-mods/space-notes/crown-outline.svg, notebook-pen.svg, pencil.svg; herdr-mods/t3-limits/currency.svg; and
   herdr-mods/git-graph/icons/graph.svg (see the LICENSE-lucide.txt there).

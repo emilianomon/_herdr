@@ -14,6 +14,7 @@ const CONCURRENCY = 4;
 const FLOW_POLL_MS = 15_000;
 const MINE_MS = 60_000; // _herdr: was 5 min
 const WORKSPACE_MS = 3 * 60_000; // _herdr: every repo of the workspace
+const LIST_CHECKS = 100; // _herdr: `gh pr list` gives at most this many checks of a PR, `gh pr view` all of them
 const NO_ACCESS_MS = 30 * 60_000; // a repo no account can read is asked again after this
 const CARDS_TTL_MS = 1000;
 
@@ -24,7 +25,7 @@ function clean(pr) {
 export function createTracker({ gh, remoteOf, store, settings, now = Date.now, workspaceRepos = async () => [], onProgress = () => {} }) {
   const tracked = store.load();
   // _herdr: the last PR data is kept (store.loadLive / saveLive), so rows show at once after a reload.
-  const live = new Map(Object.entries((store.loadLive?.() ?? {})).filter(([url]) => tracked[url])); // url -> { pr, threads, issues, fetchedAt, error }
+  const live = new Map(Object.entries((store.loadLive?.() ?? {})).filter(([url]) => tracked[url])); // url -> { pr, threads, issues, fetchedAt, error, scanned }
   let liveDirty = false, trackedDirty = false;
   const saveLive = () => {
     if (!liveDirty) return;
@@ -50,6 +51,7 @@ export function createTracker({ gh, remoteOf, store, settings, now = Date.now, w
   let agents = [];
   let lastError = '';
   let mineAt = -Infinity;
+  const own = new Set(); // _herdr: urls of the PRs you authored (discoverMine)
   let workspaceAt = -Infinity;
   const noAccess = new Map(Object.entries(store.loadNoAccess?.() ?? {})); // repo -> at; _herdr: kept across reloads
 
@@ -95,29 +97,33 @@ export function createTracker({ gh, remoteOf, store, settings, now = Date.now, w
   async function discoverMine(force = false) {
     if (!settings.mine || (!force && now() - mineAt < MINE_MS)) return;
     mineAt = now();
-    const urls = await gh.mine().catch((error) => { lastError = error.message; return []; });
-    for (const url of urls) track(url);
+    const urls = await gh.mine().catch((error) => { lastError = error.message; return null; });
+    if (!urls) return;
+    // Only added to: a search that failed for one account brings none of its PRs. prune drops the closed ones.
+    for (const url of urls) { const entry = track(url); if (entry) own.add(entry.url); }
     saveTracked();
   }
 
   // _herdr: every open PR of every GitHub repo in the workspace folder, agent or not. One call for the
-  // PRs of a repo and one for their threads, so these PRs need no single refresh; rows fill in per batch.
+  // PRs of a repo and one for their threads, so these PRs (`scanned`) need no single refresh; rows fill in per batch.
   async function discoverWorkspace(force = false) {
     if (!settings.workspace || (!force && now() - workspaceAt < WORKSPACE_MS)) return;
     workspaceAt = now();
     const repos = (await workspaceRepos().catch(() => [])).filter((r) => now() - (noAccess.get(r) ?? -Infinity) >= NO_ACCESS_MS);
     let blocked = false;
     await inBatches(repos, async (repo) => {
-      const [prs, threads] = await Promise.all([
-        gh.repoPrs(repo).catch(() => { noAccess.set(repo, now()); blocked = true; return []; }),
-        gh.repoThreads(repo).catch(() => null),
-      ]);
+      // A scan that works clears an earlier error, as a single refresh does.
+      const prs = await gh.repoPrs(repo).then((list) => { lastError = ''; return list; }, () => { noAccess.set(repo, now()); blocked = true; return []; });
+      // After the list, for as many PRs as it holds: a repo without open PRs costs no thread call.
+      const threads = prs.length ? await gh.repoThreads(repo, prs.length).catch(() => null) : null;
+      // A PR this scan does not bring again (merged, closed, a failed scan) goes back to single refreshes at once.
+      for (const [url, data] of live) if (tracked[url]?.repo === repo) data.scanned = false;
       for (const pr of prs) {
         if (!parsePrUrl(pr.url)) continue;
         const entry = track(pr.url);
         const extra = threads?.[pr.number];
         // No thread data: keep the PR shown, but leave it due so a single refresh fills the threads.
-        if (extra) apply(entry, pr, extra);
+        if (extra) { apply(entry, pr, extra); live.get(entry.url).scanned = (pr.statusCheckRollup?.length ?? 0) < LIST_CHECKS; }
         else { const old = live.get(entry.url); apply(entry, pr, { threads: old?.threads ?? [], issues: old?.issues ?? [] }); live.get(entry.url).fetchedAt = old?.fetchedAt ?? 0; }
       }
     }, () => { saveLive(); onProgress(); });
@@ -125,7 +131,8 @@ export function createTracker({ gh, remoteOf, store, settings, now = Date.now, w
     if (blocked) store.saveNoAccess?.(Object.fromEntries(noAccess));
   }
 
-  // The PR and thread data of one PR into `live` (same shape for single and per-repo fetches).
+  // The PR and thread data of one PR into `live` (same shape for single and per-repo fetches). _herdr: always without
+  // `scanned`, which only a workspace scan sets.
   function apply(entry, pr, extra) {
     if (pr.headRefOid !== entry.headSha) {
       entry.headSha = pr.headRefOid;
@@ -150,7 +157,7 @@ export function createTracker({ gh, remoteOf, store, settings, now = Date.now, w
       prune();
     } catch (error) {
       lastError = error.message;
-      setLive(url, { ...live.get(url), error: error.message, fetchedAt: now() });
+      setLive(url, { ...live.get(url), error: error.message, fetchedAt: now(), scanned: false });
     }
     saveTracked();
   }
@@ -194,6 +201,7 @@ export function createTracker({ gh, remoteOf, store, settings, now = Date.now, w
         delete tracked[entry.url];
         live.delete(entry.url);
         flows.delete(entry.url);
+        own.delete(entry.url);
         liveDirty = trackedDirty = true;
         version++;
       }
@@ -247,7 +255,10 @@ export function createTracker({ gh, remoteOf, store, settings, now = Date.now, w
       if (!data) return true;
       if (['MERGED', 'CLOSED'].includes(data.pr?.state)) return false;
       if (fresh.has(entry.url)) return true;
-      return now() - data.fetchedAt >= settings.pollMs * (agentFor(entry) ? 1 : SETTLED_FACTOR);
+      if (agentFor(entry)) return now() - data.fetchedAt >= settings.pollMs;
+      const settled = settings.pollMs * SETTLED_FACTOR;
+      // _herdr: the next workspace scan brings a scanned PR; your own PRs keep the shorter wait.
+      return now() - data.fetchedAt >= (data.scanned && !own.has(entry.url) ? Math.max(settled, WORKSPACE_MS) : settled);
     });
     await refreshBatches(due);
     const flowing = Object.values(tracked).filter((e) => !due.includes(e) && flowBusy(e.url) && now() - (flows.get(e.url)?.checkedAt ?? -Infinity) >= FLOW_POLL_MS);

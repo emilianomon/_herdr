@@ -1,7 +1,7 @@
 8ea9ab5b7519b2156196283d885cfd43b31bf412
 github.com/jjangsky/herdr-pr-flow mods/pr-flow (MIT)
 local: mod.json place none (opened as the "pr" child of panel-body, button PR in herdr-tabs)
-local: lists ALL open PRs: every open PR of the workspace repos (props.workspace, else the Settings workspace; every 3 min; tracker.js discoverWorkspace, gh.js repoPrs)
+local: lists ALL open PRs: every open PR of the workspace repos (props.workspace, else the Settings workspace; every 3 min; tracker.js discoverWorkspace, gh.js repoPrs); a PR it brought (`scanned`) gets no single refresh, but for one with an agent, your own and one with 100 checks or more
 local: props.mine searches every logged-in gh account, every 1 min (upstream: @me of the active account, 5 min; tests/tracker.test.js "with `mine`" expects 5 min)
 local: gh calls per owner go to the account that can read it, remembered in shared pr-flow.accounts (gh.js ownerOf / run)
 local: list grouped by owner with a section header each (main.js shown / groupedRows); refresh also searches again
@@ -12,7 +12,7 @@ local: TICK_MS 30 s (upstream 5 s): agent / PR checks every 30 s, less backgroun
 local: "Mine" switch (gpui-base Switch, drawn track + sliding knob, main.js mineSwitch) at the far right of the owner chips, key m: only PRs authored by / assigned to a logged-in gh account, kept in localStorage "mine" (main.js orgBar / setMine / list, present.js isMine / byMine, gh.js logins, i18n mine / no_mine)
 local: pause file ~/.config/herdr-app/data/pr-flow.paused stops ticks (no gh calls); the list shows a "Paused" line and rows read "Paused" (main.js tick / pausedNote, i18n paused / paused_note)
 local: rows fill in after each batch of 4 PR refreshes (tracker.js refreshBatches / onProgress)
-local: load speed: PR data cached in localStorage "live" (tracker.js saveLive, main.js store.loadLive / saveLive); workspace repos fetched whole (gh.js repoPrs with PR_FIELDS + repoThreads GraphQL, tracker.js discoverWorkspace / apply), first in tick, rows fill per repo batch; noAccess kept in localStorage "noAccess"; refreshAll refreshes singly only what the repo fetch did not cover
+local: load speed: PR data cached in localStorage "live" (tracker.js saveLive, main.js store.loadLive / saveLive); workspace repos fetched whole (gh.js repoPrs with PR_FIELDS, then repoThreads GraphQL for as many PRs as that list holds, never a fixed 100: GitHub's hourly limit counts the PRs asked for; tracker.js discoverWorkspace / apply), first in tick, rows fill per repo batch; noAccess kept in localStorage "noAccess"; refreshAll refreshes singly only what the repo fetch did not cover
 local: the list shows open PRs only, merged ones hidden (main.js openCards; upstream keeps merged PRs 24 h with their Actions runs)
 local: space chip per PR (row + detail, key s / command space): the agent's space, else the space of a live local pane on the PR branch in a folder named after the repo (main.js spaceFor / spaceChip, space.svg)
 local: local title and metadata search with the shared fuzzy scorer (herdr-mods/fuzzy.js, port of VS Code Quick Open, installed into pr-flow); combines with Mine and org filters, ranks within org groups
@@ -27,3 +27,4 @@ local: SHEET CONTAINERS (references/panels.md): the panel shell draws no rounded
 local: PANEL OVERLAY (references/responsive.md): render wraps the panel shell in panelRoot and close() calls panelCopyClose (the panel overlay copy of medium and tablet); close() / resumeView / restoreView keep the overlay copy's view across opens (panelViewSave / panelViewLoad: PR, issue, settings, expanded rows, search, selection); the search change handler ignores an unchanged text; goToSpace / goToAgent close the overlay
 local: LONG PUSHES (_herdr references/panels.md): pr.js pushRepo and performPrAction's base fetch run with exec timeout 600000, prText generation 120000 (Herdr's cap; default 30 s cut off large pushes)
 local: GIT ACCOUNT OF THE URL (_herdr references/panels.md): pr.js pushRepo and performPrAction's base fetch pass GH_URL_USER (git-operation.js, a last credential helper: the gh account the remote URL names) to git
+local: PERMANENT ORCHESTRATOR (_herdr references/panels.md, NOTES VIEW): detailLocation reads workFocus() (terminal-icon.js), so the PR of the shown tab stays while that terminal has the keyboard

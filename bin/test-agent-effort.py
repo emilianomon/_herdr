@@ -1,6 +1,8 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,6 +11,7 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("agent_effort", Path(__file__).with_name("agent-effort.py"))
 agent_effort = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent_effort)
+agent_effort.HcConnection.COMMAND = ["false"]  # no test reaches the running hc: every question becomes a command (sh)
 
 
 def codex_screen(status, hint="← for agents · ? for shortcuts"):
@@ -139,6 +142,114 @@ class CodexInputTests(unittest.TestCase):
                 self.assertEqual(len(screen_reads), 1)
 
 
+# A stand-in for `hc connect`: answers by terminal name and notes each start in the file argv[1].
+CONNECT = """
+import json, sys, time
+open(sys.argv[1], "a").write("start\\n")
+for line in sys.stdin:
+    q = json.loads(line)
+    name = q["params"]["terminal"]
+    if name == "ends":
+        sys.exit()
+    if name == "late":
+        time.sleep(60)
+    answer = ({"error": {"code": -32000, "message": "no terminal"}} if name == "gone" else
+              {"error": {"code": -32601, "message": "unknown method"}} if name == "old" else
+              {"result": {"text": f"{name} {q['params']['lines']}"} if q["method"] == "terminal.read" else {"title": name}})
+    print(json.dumps({"jsonrpc": "2.0", "id": q["id"], **answer}), flush=True)
+"""
+
+
+class HcConnectionTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.starts, script = Path(folder.name, "starts"), Path(folder.name, "connect.py")
+        script.write_text(CONNECT)
+        self.connection = agent_effort.HcConnection()
+        self.connection.COMMAND = [sys.executable, str(script), str(self.starts)]
+        self.addCleanup(self.connection.close)
+        for name, value in (("hc", self.connection), ("sh", lambda args: json.dumps({"title": " ".join(args)}))):
+            patcher = patch.object(agent_effort, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def started(self):
+        return len(self.starts.read_text().split())
+
+    def test_one_connection_answers_every_question(self):
+        self.assertEqual(agent_effort.hc_get("a"), {"title": "a"})
+        self.assertEqual(agent_effort.hc_read("b", 80), "b 80")
+        self.assertEqual(agent_effort.hc_get("gone"), {})
+        self.assertEqual(agent_effort.hc_read("gone", 0), "")
+        self.assertEqual(agent_effort.hc_get("c"), {"title": "c"})
+        self.assertEqual(self.started(), 1)
+
+    def test_commands_when_the_connection_cannot_answer(self):
+        for terminal in ("ends", "old"):
+            with self.subTest(terminal=terminal):
+                self.connection.usable = True
+                self.assertEqual(agent_effort.hc_get(terminal), {"title": f"hc get {terminal}"})
+                self.assertEqual(agent_effort.hc_get("a"), {"title": "hc get a"})
+                self.assertIsNone(self.connection.process)
+        self.assertEqual(json.loads(agent_effort.hc_read("a", 80)), {"title": "hc read a --lines 80"})
+        self.connection.usable, self.connection.COMMAND = True, [str(self.starts) + "-missing"]
+        self.assertEqual(agent_effort.hc_get("a"), {"title": "hc get a"})
+
+    def test_commands_when_the_connection_never_answers(self):
+        self.connection.TIMEOUT = 0.2
+        self.assertEqual(agent_effort.hc_get("late"), {"title": "hc get late"})
+        self.assertEqual(agent_effort.hc_get("a"), {"title": "hc get a"})
+
+    def test_a_late_answer_costs_only_its_own_terminal(self):
+        self.assertEqual(agent_effort.hc_read("a", 0), "a 0")
+        self.connection.TIMEOUT = 0.2
+        self.assertEqual(agent_effort.hc_read("late", 80), "")
+        self.connection.TIMEOUT = 5
+        self.assertEqual(agent_effort.hc_read("a", 0), "a 0")
+        self.assertEqual(self.started(), 2)
+
+
+class ProcessListTests(unittest.TestCase):
+    def test_one_list_for_every_start_and_a_command_for_a_new_process(self):
+        asked = []
+
+        def ps(args):
+            asked.append(args)
+            return "    7 Thu Nov 12 21:45:21 2026    \n  812 Fri Nov 13 08:00:00 2026    \n" if "-A" in args else "Fri Nov 13 09:00:00 2026\n"
+
+        with patch.object(agent_effort, "sh", ps), patch.dict(agent_effort._starts, clear=True), patch.dict(agent_effort._listed, clear=True):
+            agent_effort.list_processes()
+            starts = [agent_effort.proc_start(pid) for pid in (7, 812, 7)]
+            self.assertEqual(starts[1] - starts[0], 10 * 3600 + 14 * 60 + 39)
+            self.assertEqual(len(asked), 1)
+            self.assertEqual(agent_effort.proc_start(900) - starts[1], 3600)
+            self.assertEqual(len(asked), 2)
+
+    def test_starts_are_read_in_any_locale(self):
+        with patch.dict(os.environ, {"LC_ALL": "pt_BR.UTF-8"}), patch.dict(agent_effort._starts, clear=True), \
+             patch.dict(agent_effort._listed, clear=True):
+            self.assertIsNotNone(agent_effort.proc_start(os.getpid()))
+            agent_effort._starts.clear()
+            agent_effort.list_processes()
+            with patch.object(agent_effort, "ps", side_effect=AssertionError("already listed")):
+                self.assertIsNotNone(agent_effort.proc_start(os.getpid()))
+
+    def test_live_records_of_ended_processes_go(self):
+        for listed, kept in (("  7 Thu Nov 12 21:45:21 2026\n", ["7.json"]), ("", ["7.json", "8.json", "9.json.tmp"])):
+            with self.subTest(listed=listed), tempfile.TemporaryDirectory() as data:
+                live = Path(data, "live")
+                live.mkdir()
+                for name in ("7.json", "8.json", "9.json.tmp"):
+                    (live / name).write_text("{}")
+                with patch.object(agent_effort, "DATA", data), patch.object(agent_effort, "SEEN", f"{data}/seen.json"), \
+                     patch.object(agent_effort, "HOME", data), patch.object(agent_effort, "sh", return_value=listed), \
+                     patch.dict(agent_effort._listed, clear=True), patch.object(agent_effort.sys, "argv", ["agent-effort.py"]), \
+                     patch("builtins.print"):
+                    agent_effort.main()
+                self.assertEqual(sorted(path.name for path in live.iterdir()), kept)
+
+
 class AsksTests(unittest.TestCase):
     QUESTION = "❯ check\n⏺ 28 files are deleted. Restore them?\n❯ \n  ? for shortcuts"
     PLAN = ("❯ plan it\n Ready to code?\n Here is Claude's plan:\n 1. Edit the file\n Would you like to proceed?\n"
@@ -203,17 +314,21 @@ class ModelBadgeTests(unittest.TestCase):
         self.assertEqual(agent_effort.model_fields(None, names), {})
 
     def test_claude_live_model_switch_without_effort(self):
-        with patch.object(agent_effort, "proc_start", return_value=100), \
-             patch.object(agent_effort, "read_json", return_value={"model": "new-model", "at": 101}), \
+        with patch.object(agent_effort, "live_record", return_value={"model": "new-model"}), \
              patch.object(agent_effort, "last_line") as transcript:
             self.assertEqual(agent_effort.claude_model(7, ["claude", "--model", "old-model"], "session"), "new-model")
             transcript.assert_not_called()
 
     def test_claude_stale_live_model_uses_transcript(self):
-        with patch.object(agent_effort, "proc_start", return_value=100), \
-             patch.object(agent_effort, "read_json", return_value={"model": "stale-model", "at": 99}), \
+        with tempfile.TemporaryDirectory() as data, patch.object(agent_effort, "DATA", data), \
+             patch.object(agent_effort, "proc_start", return_value=100), \
              patch.object(agent_effort, "last_line", return_value="session-model"):
-            self.assertEqual(agent_effort.claude_model(7, ["claude", "--model", "old-model"], "session"), "session-model")
+            record = Path(data, "live/7.json")
+            record.parent.mkdir()
+            record.write_text(json.dumps({"model": "live-model"}))
+            for file_time, model in ((99, "session-model"), (100, "live-model")):
+                os.utime(record, (file_time, file_time))
+                self.assertEqual(agent_effort.claude_model(7, ["claude", "--model", "old-model"], "session"), model)
 
     def test_rollout_model_without_effort_and_synthetic_claude_messages(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -222,6 +222,15 @@ class SendTests(Base):
         self.assertIn("first", Path(a).read_text())
         self.assertIn("second", Path(b).read_text())
 
+    def test_a_reply_with_a_dialogs_words_is_no_dialog(self):
+        rule = "─" * 40
+        for screen, is_open in ((f"⏺ How do you want to edit it?\n{rule}\n❯ \n{rule}\n  auto mode on", False),
+                                (f"⏺ Do you want to go on?\n{rule} name ──\n❯ half a msg\n{rule}", False),
+                                (f"{rule}\n❯ earlier\n{rule}\n Do you want to proceed?\n ❯ 1. Yes\n   2. No", True),
+                                (f" Would you like to proceed?\n{rule}\n ❯ 1. Yes\n   2. No", True), ("⏺ Done.\n❯ ", False)):
+            with patch.object(R.S, "sh", return_value=(0, screen, "")):
+                self.assertEqual(R.dialog_open("t1"), is_open, screen)
+
     def test_a_draft_in_the_orchestrator_waits(self):
         g = {"state": "live", "status": {"state": "idle", "app": "claude"}, "foreground": {"argv": ["claude"]}}
         with patch.object(R, "dialog_open", return_value=False), patch.object(R.S, "typed_draft", return_value="half a msg"), \

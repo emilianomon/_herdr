@@ -626,6 +626,8 @@ test("esc clears the search first, then closes; cmd+f and / focus the search", (
   key("f", { platform: true });
   key("/");
   assert.equal(d.search.focused, 2);
+  key("f", { platform: true, shift: true }); // Cmd+Shift+F: the Feedbacks
+  assert.equal(d.search.focused, 2);
   d.searchFocused = true;
   key("/");
   assert.equal(d.search.focused, 2);
@@ -1526,7 +1528,7 @@ test("REVIEW DIALOG: Cmd+Shift+P pushes the shown tab; Fetch fetches the shown p
   store[REVIEW_PUSH] = { at: 8 };
   polls[0](cx);
   assert.equal(d.projects[1].pushState.busy, true);
-  assert.equal(store["git-graph.review"].busy, true, "Cmd+R leaves a pushing dialog open");
+  assert.equal(store["git-graph.review"].busy, true, "Cmd+Shift+R leaves a pushing dialog open");
   await Promise.all(jobs.splice(0));
   assert.equal(d.projects[1].pushState?.busy ?? false, false);
   for (let i = 0; i < 50 && d.projects[1].reloading; i++) await new Promise((r) => setImmediate(r)); // the pushed tab's re-read
@@ -1562,7 +1564,7 @@ test("PUSH RUNNER: a Review tab with no diff pushes through the runner and the d
   d.at = 0;
   d.pushBare(0, cx);
   assert.equal(d.projects[0].pushState.busy, true);
-  assert.equal(store["git-graph.review"].busy, false, "the runner runs it: Cmd+R may close the dialog");
+  assert.equal(store["git-graph.review"].busy, false, "the runner runs it: Cmd+Shift+R may close the dialog");
   assert.equal(d.anyPinned(), false);
   beats.forEach((fn) => fn(cx)); // the runner starts it
   const running = spawned.splice(0);
@@ -1652,7 +1654,7 @@ test("REVIEW DIALOG: opening fetches every project once, then refreshes its Push
   assert.equal(made.length, 3, "an empty tab shows its message, no diff view");
 });
 
-// Cmd+R / Cmd+Opt+Left / Right (references/panels.md, REVIEW DIALOG): the dialog keeps the shared open flag fresh and
+// Cmd+Shift+R / Cmd+Opt+Left / Right (references/panels.md, REVIEW DIALOG): the dialog keeps the shared open flag fresh and
 // takes the steps herdr-tabs forwards; the flag readers in herdr-tabs and tab-namer use the same names and freshness.
 test("REVIEW DIALOG: the open flag is set, refreshed and cleared; forwarded steps after the open switch the project tab", () => {
   const store = { "git-graph.review-step": { dir: 1, at: 5 } }, timers = [];
@@ -1699,7 +1701,7 @@ test("REVIEW DIALOG: the open flag is set, refreshed and cleared; forwarded step
   assert.equal(store[REVIEW], null); // closed: no more beats
 });
 
-// PANEL VIEWS: tab-namer (Cmd+R, Cmd+E) and the Cmd+P picker go through herdr-tabs, which alone reads the flag's freshness.
+// PANEL VIEWS: the panel keys (PANEL KEYS), tab-namer's older commands and the Cmd+P picker go through herdr-tabs, which alone reads the flag's freshness.
 test("REVIEW DIALOG: herdr-tabs reads the open flag and the contained Review's state with review.js's names and freshness", () => {
   const review = fs.readFileSync(path.join(__dirname, "review.js"), "utf8");
   const fresh = Number(/REVIEW_FRESH_MS = (\d+)/.exec(review)[1]);
@@ -1809,6 +1811,7 @@ test("PANEL VIEWS: the contained Review lists its files above the diff, 30/70 by
 // outside its box, draws its head and foot for the other copies (their clicks run in its own context), re-opens fitted
 // after a resize, starts the chat from its card; the contained copy's Chat expands to the dialog.
 test("REVIEW CHAT: the dialog in parts: context.json, outside its box, head and foot, refit, chat card, Chat expands", async () => {
+  let zoom = 1;
   const writes = [], runs = [], polls = [], refits = [], closes = [];
   let size = { width: 1600, height: 1000 }, started = null;
   const { ReviewDialog, reviewMain } = reviewModule({
@@ -1818,7 +1821,7 @@ test("REVIEW CHAT: the dialog in parts: context.json, outside its box, head and 
     window: Object.assign(() => null, { viewport_size: () => size }), closeOverlay: (o) => closes.push(o),
     shared: (key) => (key === "git-graph.review-push" ? { at: 9 } : undefined), setShared() {},
     dialogRect: () => ({ x: 100, y: 50, width: 1400, height: 900 }),
-    refitReview: (...a) => refits.push(a), startChat: (space, orc) => { started = [space, orc]; return Promise.resolve({ terminal: "tN" }); } });
+    settings: () => ({ zoom }), refitReview: (...a) => refits.push(a), startChat: (space, orc) => { started = [space, orc]; return Promise.resolve({ terminal: "tN" }); } });
   const d = new ReviewDialog(), jobs = [];
   const cx = { notify() {}, focus_handle: () => ({ focus() {} }), spawn: (fn) => jobs.push(fn(cx)), timer: { every: (ms, fn) => polls.push([ms, fn]) } };
   d.init(cx);
@@ -1844,6 +1847,9 @@ test("REVIEW CHAT: the dialog in parts: context.json, outside its box, head and 
   d.outside({ position: { x: 1300, y: 600 } });
   assert.deepEqual(closes, [], "a press in the chat (inside the box) stays");
   assert.equal(d.inDialog({ position: { x: 50, y: 600 } }), false, "the margin is outside");
+  zoom = 1.5; // the press comes in zoomed window px, the box in logical ones
+  assert.deepEqual([[2200, 1400], [2300, 600], [140, 600]].map(([x, y]) => d.inDialog({ position: { x, y } })), [true, false, false]);
+  zoom = 1;
   assert.equal(d.inDialog({}), true, "no position: never close on a guess");
   // Parts: the main copy draws no tab strip and no footer; the head has the strip and the shown tab's header, the foot
   // its footer; a tab with no diff has a Fetch / Push foot.
@@ -1889,6 +1895,210 @@ test("REVIEW CHAT: the dialog in parts: context.json, outside its box, head and 
   panel.at = 0;
   panel.expandWithChat();
   assert.deepEqual(runs, ["herdr-tabs.expand-review"]);
+});
+
+// CHAT DIVIDER (references/panels.md, REVIEW CHAT): the bar between the diff and the chat and the line its drag shows, over
+// a fake dialog box; `size` is the window in raw px (logical px times the zoom).
+function chatDivider(arrange, { size = { width: 1600, height: 1000 }, zoom = 1, share = arrange === "beside" ? 0.7 : 0.6, box = { width: 1407, height: 929 } } = {}) {
+  const m = { stored: {}, opened: [], closed: [], resplits: 0, refocused: 0, beats: [] };
+  const env = { settings: () => ({ zoom }), window: Object.assign(() => null, { viewport_size: () => size }), shared: (k) => m.stored[k], setShared: (k, v) => { m.stored[k] = v; },
+    theme: () => ({ accent: "accent", border: "border" }), div: element, props: () => m.props };
+  const chat = load("../review-chat.js", "CHAT_SPLIT, CHAT_SHARES, CHAT_MINS, CHAT_DIVIDER_PX, CHAT_HEAD_PX, CHAT_FOOT_PX, dialogRect",
+    { ...env, ...integration("/w/herdr", {}, "/w/orchestrator") });
+  const main = { act: (fn) => () => fn(), refocus: () => { m.refocused++; }, resplit: () => { m.resplits++; } };
+  const { ReviewDivider, ReviewDividerLine } = load("review-divider.js", "ReviewDivider, ReviewDividerLine", { ...env, ...chat, reviewMain: () => main,
+    openOverlay: (o) => { m.opened.push(o); return "line1"; }, closeOverlay: (id) => { m.closed.push(id); m.line?.close(); } });
+  const cx = { notify() { bar.drawn = null; }, stop_propagation() {}, timer: { every: (_ms, fn) => m.beats.push(fn) } };
+  m.props = { arrange, box, share, overlay: "o1" };
+  const bar = new ReviewDivider();
+  bar.init(cx);
+  m.props = { overlay: "line1" };
+  m.line = new ReviewDividerLine();
+  m.line.init();
+  const at = (v) => (arrange === "beside" ? { x: v, y: 300 } : { x: 300, y: v });
+  const handlers = () => bar.render().node.handlers;
+  return { m, bar, cx, press: (v, extra = {}) => handlers().on_mouse_down({ position: at(v), click_count: 1, ...extra }, cx),
+    move: (v, extra = {}) => handlers().on_window_mouse_move?.({ position: at(v), pressed_button: "left", ...extra }, cx),
+    up: () => handlers().on_window_mouse_up?.({}, cx), saved: () => m.stored["git-graph.review-chat-split"]?.[arrange] };
+}
+
+test("CHAT DIVIDER: a drag keeps the diff's share once, within both minimums, and re-opens the dialog", () => {
+  // Beside: 1407 - 2 (border) - 5 (bar) = 1400 px for both. Below: 929 - 122 (head, foot) - 7 = 800 px.
+  for (const [arrange, from, by, want, lo, hi] of [["beside", 980, 100, 1080 / 1400, 480 / 1400, 1080 / 1400], ["beside", 980, -280, 0.5, 480 / 1400, 1080 / 1400],
+    ["below", 480, -80, 0.5, 0.25, 0.8]]) {
+    for (const zoom of [1, 2]) {
+      const go = (d) => {
+        const c = chatDivider(arrange, { zoom, size: { width: 1600 * zoom, height: 1000 * zoom } });
+        c.press(from * zoom);
+        c.move((from + d) * zoom);
+        assert.equal(c.saved(), undefined, "nothing kept while it moves");
+        c.up();
+        assert.deepEqual([c.m.opened.length, c.m.closed.length, c.m.resplits], [1, 1, 1]);
+        return c.saved();
+      };
+      const near = (a, b) => assert.ok(Math.abs(a - b) < 0.001, `${arrange} at zoom ${zoom}: ${a} is not ${b}`);
+      near(go(by), want);
+      near(go(-5000), lo);
+      near(go(5000), hi);
+    }
+  }
+  const c = chatDivider("below");
+  c.m.stored["git-graph.review-chat-split"] = { beside: 0.5 };
+  c.press(480);
+  c.move(400);
+  c.up();
+  assert.deepEqual(JSON.parse(JSON.stringify(c.m.stored["git-graph.review-chat-split"])), { beside: 0.5, below: 0.5 }, "one share per arrangement");
+  assert.deepEqual(c.bar.render().node.styles.bg, ["accent"], "marked until the dialog re-opens");
+});
+
+test("CHAT DIVIDER: a click, Esc, a lost button and a closed dialog keep nothing; a double click resets", () => {
+  const still = chatDivider("beside");
+  still.press(900);
+  still.move(902);
+  still.up();
+  assert.deepEqual([still.saved(), still.m.opened.length, still.m.resplits, still.m.refocused], [undefined, 0, 0, 0], "a click opens no line and leaves the keyboard");
+  const esc = chatDivider("beside");
+  esc.press(900);
+  esc.move(700);
+  assert.deepEqual(esc.bar.render().node.styles.bg, ["accent"]);
+  esc.m.line.close(); // Herdr closed the popup
+  esc.m.beats[0](esc.cx);
+  assert.equal(esc.bar.drawn, null, "the bar redraws by itself");
+  assert.deepEqual(esc.bar.render().node.styles.bg, ["border"]);
+  esc.move(600);
+  esc.up();
+  assert.deepEqual([esc.saved(), esc.m.resplits, esc.m.refocused], [undefined, 0, 1]);
+  const lost = chatDivider("beside");
+  lost.press(900);
+  lost.move(700);
+  lost.move(650, { pressed_button: undefined });
+  lost.up();
+  assert.deepEqual([lost.saved(), lost.m.closed.length], [undefined, 1]);
+  const gone = chatDivider("beside");
+  gone.press(900);
+  gone.move(700);
+  gone.bar.close();
+  assert.deepEqual([gone.saved(), gone.m.closed.length], [undefined, 1]);
+  const reset = chatDivider("beside", { share: 0.5 });
+  reset.press(700, { click_count: 2 });
+  assert.deepEqual([reset.saved(), reset.m.resplits], [0.7, 1]);
+  const same = chatDivider("beside");
+  same.press(900, { click_count: 2 });
+  assert.equal(same.m.resplits, 0, "already the default");
+  const small = chatDivider("below", { box: { width: 900, height: 400 } });
+  small.press(200);
+  small.move(100);
+  small.up();
+  assert.deepEqual([small.saved(), small.m.opened.length], [undefined, 0], "no room for both minimums");
+});
+
+test("CHAT DIVIDER: the line follows the pointer from the popup's own corner", () => {
+  for (const [arrange, key, at] of [["beside", "left", 97 + 880 - 8], ["below", "top", 35 + 74 + 380 - 8]]) {
+    const c = chatDivider(arrange, { size: { width: 1599, height: 997 } }); // the box starts at 96, 34
+    const from = arrange === "beside" ? 980 : 480, to = from - 100, position = arrange === "beside" ? { x: to, y: 300 } : { x: 300, y: to };
+    let redraws = 0;
+    c.press(from);
+    c.move(from - 10);
+    c.m.line.move({ position, local_position: { x: position.x - 8, y: position.y - 8 } }, { notify() { redraws++; } });
+    c.m.line.move({ position, local_position: { x: position.x - 8, y: position.y - 8 } }, { notify() { redraws++; } });
+    assert.equal(redraws, 1, "a move that leaves the edge in place draws nothing");
+    const [line] = c.m.line.render().node.children;
+    assert.equal(line.node.styles[key][0], at);
+    c.up();
+    assert.equal(c.m.line.render().node.children.length, 0);
+  }
+});
+
+test("CHAT DIVIDER: the re-open waits for a Fetch and keeps the file filter and the diff row", async () => {
+  const polls = [], refits = [];
+  const { ReviewDialog } = reviewModule({ props: () => ({ space: "s1", chat: "tC", overlay: "o1", parts: true, arrange: "beside" }), shared: () => undefined, setShared() {},
+    window: Object.assign(() => null, { viewport_size: () => ({ width: 1600, height: 1000 }) }), refitReview: (...a) => refits.push(a) });
+  const r = new ReviewDialog(), jobs = [];
+  const rcx = { notify() {}, focus_handle: () => ({ focus() {} }), spawn: (fn) => jobs.push(fn(rcx)), timer: { every: (ms, fn) => polls.push([ms, fn]) } };
+  r.init(rcx);
+  await Promise.all(jobs.splice(0));
+  const tick = polls.find(([ms]) => ms === 40)[1];
+  r.projects = [{ root: "/a", label: "a", mode: "uncommitted", files: [{ path: "b" }], more: 0, fetching: true }];
+  r.views.set(0, { files: [{ path: "b" }], index: 0, kept: () => ({ query: "x", row: 7 }), showingRaw: () => false, close() {} });
+  r.resplit();
+  tick(rcx);
+  assert.equal(refits.length, 0, "held while the project is fetched");
+  r.projects[0].fetching = false;
+  tick(rcx);
+  tick(rcx);
+  assert.equal(refits.length, 1);
+  const { carry } = refits[0][3];
+  assert.deepEqual(JSON.parse(JSON.stringify(carry)), { root: "/a", file: "b", raw: false, refit: true, query: "x", row: 7 });
+  // The new view: the file stays although only its diff matches, until every diff is searched.
+  let answer;
+  const patch = "diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n+needle\n";
+  const { d, cx, jobs: reads } = diffDialog({ exec: (_c, args) => (args.includes("all") ? new Promise((done) => { answer = () => done({ code: 0, stdout: patch }); }) : Promise.resolve({ code: 0, stdout: "@@ -1 +1 @@" })) });
+  d.restore({ query: "needle", row: 7 }, cx);
+  assert.equal(d.search.value(), "needle");
+  assert.equal(d.index, 1);
+  answer();
+  await Promise.all(reads);
+  assert.equal(d.index, 1);
+  assert.deepEqual([...d.shown], [1]);
+  assert.deepEqual({ ...d.textSel.openAt }, { id: "git-diff-1", row: 7 });
+  // The kept file left the list meanwhile: the filter stays, the row does not move to another file.
+  const back = [];
+  r.views.set(0, { files: [{ path: "c" }], index: 0, showingRaw: () => false, restore: (c) => back.push([c.query, c.row]), close() {} });
+  r.restoreView(carry, rcx);
+  assert.deepEqual(back, [["x", 0]]);
+});
+
+test("CHAT DIVIDER: a re-opened diff shows its kept row once its width is known", () => {
+  const { sel, rows, scrolls } = selection(`@@ -0,0 +1,20 @@\n${Array.from({ length: 20 }, (_, i) => `+line ${i}`).join("\n")}`);
+  const drawn = sel.rows;
+  sel.openAt = { id: "list", row: 9 };
+  sel.bind("list", { rows }, drawn, false);
+  assert.deepEqual(scrolls, [0]);
+  sel.bind("list", { rows }, drawn, true);
+  sel.bind("list", { rows }, drawn, true);
+  assert.deepEqual(scrolls, [0, 9], "once");
+  // The first width was not the final one: the re-wrap keeps the row now at the top (row 6, scrolled by the user).
+  const twice = drawn.flatMap((r) => [r, { ...r, first: false }]);
+  sel.scroll.offset = () => ({ x: 0, y: 125 });
+  sel.keepTop();
+  sel.bind("list", { rows }, twice, true);
+  assert.deepEqual(scrolls, [0, 9, 12]);
+  sel.bind("other", null, null, true); // still loading
+  sel.bind("list", { rows }, twice, true);
+  assert.deepEqual([scrolls.length, sel.openAt], [3, null], "back before the other file loaded: the list stays where it was");
+  sel.bind("other", { rows }, drawn, true);
+  assert.equal(scrolls.at(-1), 0, "another file opens at its top");
+});
+
+test("CHAT DIVIDER: the kept row stays at the top when a narrow diff turns stacked and wraps again", async () => {
+  const text = Array.from({ length: 200 }, (_, i) => `+${`row ${i} `.padEnd(50, "x y ")}`).join("\n");
+  for (const width of [375, 500, 900]) {
+    const timers = [];
+    let y = 0;
+    const handle = () => ({ offset: () => ({ x: 0, y }), viewport_size: () => ({ width: 400, height: 400 }), scroll_to_item: (i) => { y = i * 20; }, release() {} });
+    const { d, cx, jobs } = diffDialog({ ...dialogUi, VirtualListScrollHandle: { new: handle }, exec: async () => ({ code: 0, stdout: `@@ -0,0 +1,200 @@\n${text}` }) }, { parts: true });
+    const c = { ...cx, timer: { after: (_ms, fn) => timers.push(fn) } };
+    const nodes = () => descendants(d.render()), sized = (list, id, w) => list.find((n) => id.test(n.styles.id?.[0] ?? "")).handlers.on_size_change({ width: w, height: 600 }, c);
+    d.restore({ query: "", row: 100 }, c);
+    const first = nodes(); // side by side: the width is not known yet
+    sized(first, /^git-graph-diff$/, width);
+    sized(first, /-pane$/, width - 285);
+    await Promise.all(jobs);
+    sized(nodes(), /-pane$/, d.split.stacked() ? width : width - 285);
+    nodes();
+    timers.splice(0).forEach((fn) => fn(c));
+    nodes();
+    assert.equal(d.textSel.topRow(), 100, `at ${width} px`);
+    const probe = (w) => { nodes().find((n) => /-probe$/.test(n.styles.id?.[0] ?? "")).handlers.on_size_change({ width: w, height: 20 }, c); nodes(); };
+    probe(132);
+    y = d.textSel.rows.findIndex((r) => r.index === 40) * 20; // the user scrolled, then the font changes
+    probe(300);
+    assert.equal(d.textSel.topRow(), 40, `another font at ${width} px`);
+    sized(nodes(), /-pane$/, 200);
+    d.textSel.scroll.offset = () => { throw new Error("the scroll handle was released"); };
+    d.close(); // before the re-wrap
+    timers.splice(0).forEach((fn) => fn(c));
+  }
 });
 
 // DIFF TEXT SELECTION: a DiffSelection over these rows, wrapped at `cols`, its scroll handle at the top.

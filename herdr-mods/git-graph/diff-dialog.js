@@ -63,6 +63,7 @@ export class DiffDialog {
     this.raw = null;
     // File search: a path or a changed (+ / -) line holding the query. content: path -> changed lines, read on the first query.
     this.query = "";
+    this.restoring = false; // a re-opened view searches its kept filter again: its file stays selected meanwhile
     this.shown = this.files.map((_f, i) => i);
     this.content = null;
     this.indexing = null;
@@ -85,6 +86,7 @@ export class DiffDialog {
   }
 
   setQuery(query, cx) {
+    if (query !== this.query) this.restoring = false;
     this.query = query;
     if (query.trim() && !this.content) this.indexContent(cx);
     this.refilter(cx);
@@ -94,6 +96,7 @@ export class DiffDialog {
     const q = this.query.trim().toLowerCase(), before = this.shown.indexOf(this.index);
     this.shown = this.files.flatMap((f, i) => (!q || this.matches(f, q) ? [i] : []));
     const at = this.shown.indexOf(this.index);
+    if (this.restoring && this.indexing === "loading") { cx.notify(); return; } // the kept file stays until every diff is searched
     if (this.shown.length && at < 0) this.select(this.shown[0], cx, false);
     else if (at >= 0 && at !== before) this.list.scroll_to_item(at);
     cx.notify();
@@ -450,6 +453,19 @@ export class DiffDialog {
     cx.notify();
   }
 
+  // What the Review's re-open keeps of this view (review.js viewState), and its return: the file filter and, in Diff
+  // mode, the source row at the top.
+  kept() { return { query: this.query, row: this.showingRaw() ? 0 : this.textSel.topRow() }; }
+
+  restore({ query, row }, cx) {
+    if (row > 0) this.textSel.openAt = { id: `git-diff-${this.spec.key ?? ""}${this.index}`, row };
+    if (!query) return;
+    this.search.set_value(query);
+    this.query = query;
+    this.restoring = true;
+    this.setQuery(query, cx);
+  }
+
   clearSearch(cx) {
     this.search.set_value("");
     this.setQuery("", cx);
@@ -458,7 +474,7 @@ export class DiffDialog {
   keyDown(e, cx) {
     if (e.key === "escape" && this.query) this.clearSearch(cx);
     else if (e.key === "escape") { if (!this.held()) this.closeOwn(); }
-    else if (e.key === "f" && e.modifiers?.platform) this.findFile();
+    else if (e.key === "f" && e.modifiers?.platform && !e.modifiers.shift) this.findFile();
     else if (this.showingRaw() && this.raw?.focused) return;
     else if (e.key === "c" && e.modifiers?.platform && this.diffShown()) { if (!this.copySelection(cx)) return; }
     else if (e.key === "a" && e.modifiers?.platform && this.diffShown()) { if (!this.textSel.selectAll(cx)) return; }

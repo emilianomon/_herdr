@@ -17,10 +17,10 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
-import { agents, spaces, terminals, panes, run, hc, exec, focused, notify, knownAgents, theme, settings, props, closeOverlay, shared, setShared } from "herdr";
+import { agents, spaces, terminals, panes, run, hc, exec, notify, knownAgents, theme, settings, props, closeOverlay, shared, setShared } from "herdr";
 import { spaceIcon } from "./space-icon.js";
 import { AGENTS, defaultAgent, otherAgent, setDefaultAgent } from "./default-agent.js";
-import { displayProgram } from "./terminal-icon.js";
+import { displayProgram, notesIcon, workFocus } from "./terminal-icon.js";
 import { closeTab } from "./tab-pins.js"; // _herdr: Ctrl+D records the tab (CLOSED TERMINALS); an Orchestrator asks first (ORCHESTRATOR CLOSE CONFIRM)
 import { openPanel, FORCE, viewport } from "./responsive.js"; // _herdr: RESPONSIVE MODES
 import { hasOrchestrator, refreshSettings } from "./settings.js"; // _herdr: the Settings Orchestrator folder
@@ -35,11 +35,11 @@ export function layoutMatch(a, f) {
   return !!word && a.label.toLowerCase().slice("layout: ".length).includes(f.slice(word.length + 1).trim());
 }
 
-// _herdr: REVIEW DIALOG / PANEL VIEWS: the "Review changes", "Answer questions" and "Open notes" actions run herdr-tabs
+// _herdr: REVIEW DIALOG / PANEL VIEWS: the "Review changes", "Answer questions", "Open feedbacks" and "Open notes" / "Open Overseer" actions run herdr-tabs
 // show-<item>: the item in its view (contained in the side panel or its dialog, the one used last), never closed by the
 // action; the Review is shown only while the shown tab's terminal is in a git repo (this.git, checked as the picker
 // opens).
-// REVIEW DIALOG: true when `cwd` sits in a git work tree (the Review action shows only there, as Cmd+R).
+// REVIEW DIALOG: true when `cwd` sits in a git work tree (the Review action shows only there, as Cmd+Shift+R).
 export async function inGitRepo(cwd) {
   if (!cwd) return false;
   try {
@@ -51,11 +51,13 @@ export async function inGitRepo(cwd) {
 const ACTIONS = [
   { id: "pr", label: "Open pull requests", keys: "pr", icon: { svg: "mods/herdr-tabs/rocket.svg" } },
   { id: "jobs", label: "Open Jobs", icon: { svg: "mods/herdr-jobs/clock.svg" } },
-  { id: "notes", label: "Open notes", icon: { svg: "mods/space-notes/notebook-pen.svg" } },
+  { id: "notes", label: "Open notes", keys: "notes" }, // its icon, and "Open Overseer" with an Orchestrator folder: actionList
   // REVIEW DIALOG: the Review action is in the actions list too.
   { id: "review", label: "Review changes", keys: "review git diff push fetch", icon: { svg: "mods/workspace-chrome/git-compare.svg" }, need: "space" },
-  // _herdr: QUESTIONS FEED: the Questions dialog, as Cmd+E.
+  // _herdr: QUESTIONS FEED: the Questions dialog, as Cmd+Shift+E.
   { id: "questions", label: "Answer questions", keys: "questions answer pending permissions plans feed", icon: { svg: "mods/herdr-questions/message-circle-question.svg" } },
+  // _herdr: ORCHESTRATOR FEEDBACKS: listed only while an Orchestrator folder is set (actionList).
+  { id: "feedbacks", label: "Open feedbacks", keys: "feedback warnings", icon: { svg: "mods/herdr-feedbacks/message-circle-warning.svg" } },
   ...Object.entries(AGENTS).map(([key, h]) => ({ id: key, label: `New ${h.label} terminal`, agent: key, fallback: [h.launcher] })),
   // _herdr: NEW ORCHESTRATOR: the Cmd+Shift+O command (tab-namer.orc-tab: p1Model's harness, in the Orchestrator folder
   // and space of the Settings); listed only while a folder is set; it does not change the default agent.
@@ -87,7 +89,7 @@ export function takeMode(now = Date.now()) {
 }
 // _herdr: the actions with the default-agent toggle filled in (label: the current default, icon: the one it switches to).
 function actionList() {
-  return ACTIONS.filter((a) => a.id !== "orchestrator" || hasOrchestrator()).map((a) => (a.id !== "default-agent" ? a : {
+  return ACTIONS.filter((a) => !["orchestrator", "feedbacks"].includes(a.id) || hasOrchestrator()).map((a) => (a.id === "notes" ? { ...a, label: hasOrchestrator() ? "Open Overseer" : a.label, icon: { svg: notesIcon() } } : a.id !== "default-agent" ? a : {
     ...a,
     label: `Default agent: ${AGENTS[defaultAgent()].label} → switch to ${AGENTS[otherAgent()].label}`,
     agentIcon: otherAgent(),
@@ -161,7 +163,7 @@ export default class Picker extends View {
     this.machines = [];
     this.handle = cx.focus_handle();
     // _herdr: the folder the actions use = the focused terminal's, else the shown space's folder.
-    const f = focused(), space = spaces().find((s) => s.active);
+    const f = workFocus(), space = spaces().find((s) => s.active);
     this.cwd = f?.cwd || space?.folder || null;
     this.machine = space?.machine ?? null;
     this.known = [];
@@ -269,7 +271,7 @@ export default class Picker extends View {
         notify({ title: `Default agent: ${AGENTS[next].label}`, body: `New agent tabs start ${AGENTS[next].label}` });
       } else if (a.id === "orchestrator") {
         run("tab-namer.orc-tab");
-      } else if (["review", "questions", "notes"].includes(a.id)) {
+      } else if (["review", "questions", "feedbacks", "notes"].includes(a.id)) {
         run(`herdr-tabs.show-${a.id}`); // PANEL VIEWS
       } else if (["pr", "jobs"].includes(a.id)) {
         openPanel(a.id); // RESPONSIVE MODES: below 1100 px it opens on demand (phone: the panel region)

@@ -23,7 +23,8 @@ Rules: AGENTS.md, SUBSCRIPTION ROTATION. Spec: herdr-dev skill, references/syste
   moves to the next soonest, and once the earlier one's window clears it is live again. Resets within SAME_RESET
   count as equal: the live account stays, else the lowest weekly use. An account with no weekly reset time
   (no weekly window, or one that has not started) comes last.
-  A manual switch (the card's Use) holds until that account reaches LIMIT.
+  A manual switch (the card's Use) lasts until the next round. An unread live account is left only when its last
+  reading's weekly reset is still ahead and a free account's comes sooner.
 - After a switch the agents of that harness that ran before it move. Claude agents follow the live login by
   themselves (CLAUDE_MOVES "refresh"): the ones a limit stopped are told to continue; when the old account still rises
   after the switch settled (FOLLOW_SETTLE), the move escalates to a relaunch at FOLLOW_GRACE. Codex agents (and an escalated move): idle ones are
@@ -104,9 +105,11 @@ MOVED_MESSAGE = ("Your turn was stopped to move this session to another subscrip
 ACCOUNT_MESSAGE = ("A message sent to you was not delivered: this session moved to another subscription account of the "
                    "same organization, and the move is approved now. Continue where you left off. If you were waiting "
                    "for an answer or a message, say so in one line and stop.")
+CONTINUE = ("Continue the work the limit stopped, from where it stopped, and run again any subagent or command it cut "
+            "short. If that work was already finished, reply in one line and stop.")
 LIMIT_MESSAGE = ("This session now runs on another subscription account, so the usage limit no longer blocks it. "
-                 "Continue the work the limit stopped, from where it stopped, and run again any subagent or command it "
-                 "cut short. If that work was already finished, reply in one line and stop.")
+                 f"{CONTINUE}")
+FREE_MESSAGE = f"This session's subscription account is free again, so the usage limit no longer blocks it. {CONTINUE}"
 
 
 def now_ms():
@@ -276,8 +279,8 @@ def claude_config(folder=None):
 def probe_claude(folder=None):
     """The windows of the live account (folder None) or of a parked one in its own CLAUDE_CONFIG_DIR. While a Claude
     session keeps Claude Code's own usage snapshot fresh, get_usage answers from it with `rate_limits: null`:
-    the snapshot is read instead (a Reading dated when it was fetched); with none usable it raises, so
-    the last reading stays."""
+    the snapshot is read instead (a Reading dated when it was fetched). It answers the same way after a 429, which
+    Claude Code remembers for that login for 300 s. With no usable snapshot it raises, so the last reading stays."""
     extra = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "CLAUDE_CODE_AUTO_CONNECT_IDE": "0",
              "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL": "1"}
     if folder:
@@ -433,8 +436,15 @@ def reset_of(w, checked, now):
     return at
 
 
+def weekly_reset(gate, checked, now):
+    """The soonest reset of the running 7-day windows, else None."""
+    weekly = [w for w in gate if not is_short(w) and num(w.get("mins")) and w["mins"] <= WEEK_MINS]
+    return min(filter(None, (reset_of(w, checked, now) for w in weekly)), default=None)
+
+
 def view(provider, a, ps, now, fams):
-    """One account as decide() sees it. state: free, limit (a gating window at LIMIT or more) or None (unread: why)."""
+    """One account as decide() sees it. state: free, limit (a gating window at LIMIT or more) or None (unread: why; a
+    reading too old still gives longReset)."""
     r = (ps.get("readings") or {}).get(a["id"]) or {}
     v = {"id": a["id"], "label": a.get("label") or a["id"], "live": bool(a.get("live")), "state": None,
          "short": 0.0, "long": 0.0, "raw": 0.0, "shortReset": None, "longReset": None, "hard": False, "extra": False,
@@ -447,6 +457,7 @@ def view(provider, a, ps, now, fams):
         v["why"] = r.get("error") or "not read yet"
     elif now - r["checkedAt"] > STALE:
         v["why"] = "reading too old" + (f" ({r['error']})" if r.get("error") else "")
+        v["longReset"] = weekly_reset(gating(provider, windows, fams), r["checkedAt"], now)
     if v["why"]:
         return v
     spend = next((w for w in windows if isinstance(w, dict) and w.get("id") == "monthly_spend"), None)
@@ -456,11 +467,10 @@ def view(provider, a, ps, now, fams):
         v["why"] = "no limits reported"
         return v
     short, long = [w for w in gate if is_short(w)], [w for w in gate if not is_short(w)]
-    weekly = [w for w in long if num(w.get("mins")) and w["mins"] <= WEEK_MINS]
     for key, ws in (("short", short), ("long", long)):
         v[key] = max((used_now(w, now) for w in ws), default=0.0)
-    for key, ws in (("shortReset", short), ("longReset", weekly)):
-        v[key] = min(filter(None, (reset_of(w, r["checkedAt"], now) for w in ws)), default=None)
+    v["shortReset"] = min(filter(None, (reset_of(w, r["checkedAt"], now) for w in short)), default=None)
+    v["longReset"] = weekly_reset(gate, r["checkedAt"], now)
     v["raw"] = max(v["short"], v["long"])
     v["hard"] = v["raw"] >= HARD
     v["state"] = "limit" if v["raw"] >= LIMIT else "free"
@@ -487,19 +497,18 @@ def soonest(views):
                key=lambda v: (not v["live"], v["long"], v["short"]))
 
 
-def decide(views, ps):
+def decide(views):
     """{action: stay | switch | wait | alert, to, reason, kind, stop}. views: view() of each stored account."""
     live = next((v for v in views if v["live"]), None)
     if live is None:
         return {"action": "wait", "reason": "no stored account is live"}
-    if live["state"] is None:
-        return {"action": "wait", "reason": f"{live['label']}: {live['why']}"}
-    if live["state"] == "free" and ps.get("hold") == live["id"]:
-        return {"action": "stay", "reason": "manual choice held"}
     best = soonest(views)
     if best is live:
         return {"action": "stay", "reason": "no free account's weekly window ends sooner"}
-    if live["state"] == "free":
+    if live["state"] is None and not (best and live["longReset"]
+                                      and (best["longReset"] or INF) + SAME_RESET < live["longReset"]):
+        return {"action": "wait", "reason": f"{live['label']}: {live['why']}"}
+    if live["state"] != "limit":
         return {"action": "switch", "to": best["id"], "kind": "preferred",
                 "reason": f"{best['label']}'s weekly window ends first"}
     out = f"{live['label']} " + (f"weekly {pct(live['long'])}" if live["long"] >= LIMIT else f"5h {pct(live['short'])}")
@@ -522,6 +531,14 @@ def harness_terminals(provider):
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         gets = list(pool.map(S.hc_get, addrs))
     return [(a, g) for a, g in zip(addrs, gets) if g and S.harness_of_terminal(g) == provider]
+
+
+def agents_now(provider):
+    """harness_terminals(), None also when it fails: a switch stands without its agents."""
+    try:
+        return harness_terminals(provider)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 _LIMITS = []
@@ -557,16 +574,29 @@ def moves(provider):
     return CLAUDE_MOVES if provider == "claude" else "relaunch"
 
 
-def origins(provider, known, frm, terms):
-    """{terminal: {on: the account its agent runs on, pid, urgent}} at a switch off frm. A relaunched harness's agent
-    keeps the account it started on: one a move before did not get to (known), still the same process, is where it was."""
+def origins(provider, known, frm, urgent, terms):
+    """{terminal: {on: the account its agent runs on, pid, urgent}} at a switch off frm (urgent: frm is at a limit).
+    A relaunched harness's agent keeps the account it started on: one a move before did not get to (known), still the
+    same process, is where it was."""
     out = {}
     for addr, g in terms:
         pid = (g.get("foreground") or {}).get("pid")
         old = (known or {}).get(addr) or {}
         same = pid and old.get("pid") == pid and moves(provider) == "relaunch"
-        out[addr] = old if same else {"on": frm, "pid": pid}
+        out[addr] = old if same else {"on": frm, "pid": pid, "urgent": urgent}
     return out
+
+
+def record_use(provider, ps, was, live, limits, terms):
+    """origins after a switch made outside this script (the card's Use) from was to live. The agents stay on was; one
+    started since was last seen live (or at an unknown time) can be on either, so it counts as on live: at worst one
+    relaunch, never left behind."""
+    seen, known = ps.get("lastLiveAt") or 0, dict(ps.get("origins") or {})
+    for addr, g in terms:
+        pid = (g.get("foreground") or {}).get("pid")
+        if pid and (known.get(addr) or {}).get("pid") != pid and 0 < S.proc_info(pid)[0] * 1000 < seen:
+            known[addr] = {"on": was, "pid": pid, "urgent": was in limits}
+    ps["origins"] = origins(provider, known, live, live in limits, terms)
 
 
 def still_used(pend, old, now):
@@ -599,6 +629,7 @@ def migrate(provider, ps, views, state, now, dry, persist=None):
         if not dry:
             log({"provider": provider, "action": "escalate", "from": pend.get("from"), "raw": old["raw"]})
     alive = {a for a, _ in terms}
+    live = next((v for v in views if v.get("live")), None)
     for addr in [a for a in pend.get("terminals", []) if a not in done]:
         if addr not in alive:
             done[addr] = "gone"
@@ -610,11 +641,28 @@ def migrate(provider, ps, views, state, now, dry, persist=None):
             entry["urgent"] = origin["state"] != "free"  # kept while the account cannot be read
         urgent = origin is None or entry.get("urgent", True)
         status = (g.get("status") or {}).get("state")
+        # Its account is live again before it left: nothing to move. One a limit stopped is told to continue below, or
+        # by auto resume when that is on (never by both).
+        back = live and entry["on"] == live["id"] and moves(provider) == "relaunch"
+        if back and (status == "working" or resume_enabled(provider) or not limited(g)):
+            done[addr] = "there"
+            continue
         if in_transfer(addr):
             rows.append({"terminal": addr, "action": "wait", "why": "in a transfer"})
             continue
         if status == "blocked":
             rows.append({"terminal": addr, "action": "wait", "why": "waiting on the user"})
+            continue
+        if back:
+            why = ("its account is not free" if live["state"] != "free" else
+                   "a draft is in its input box" if S.typed_draft(addr, provider) else "")
+            if not why and not dry:
+                if S.send_submitted(addr, FREE_MESSAGE)[0] == 0:
+                    done[addr] = "continued"
+                else:
+                    why = "the message was not sent"
+            rows.append({"terminal": addr, "action": "wait" if why else "would continue" if dry else "continued",
+                         "why": why or "limit"})
             continue
         if provider == "claude" and status != "working" and refused(addr):
             # Claude Code dropped a message because the session started on the old account (ACCOUNT MOVES
@@ -763,27 +811,30 @@ def tick_provider(provider, state, snap, dry, force_read=False, persist=None):
     if not stored_count(provider):
         return None  # nothing stored: no list call each round
     ps = state.setdefault("providers", {}).setdefault(provider, {})
-    ps.pop("history", None)  # kept by older versions
+    for key in ("history", "hold"):  # kept by older versions
+        ps.pop(key, None)
+    seen = now_ms()
     accounts, blocked = accounts_of(provider)
     stored = [a for a in accounts if not a.get("pending")]
     if not accounts and blocked is None:
         return None  # nothing stored: this provider does not rotate here
     report = {"provider": provider, "enabled": enabled(provider), "rows": []}
     live = next((a for a in accounts if a.get("live")), None)
+    # Also while idle: an account made live by hand, or Auto rotate just turned on, has a reading at once.
+    merge(ps, from_snapshot(provider, snap, accounts))
+    now, fams, was = now_ms(), families(), ps.get("lastLive")
+    used = bool(live and was and was != live["id"] and moves(provider) == "relaunch")  # by hand: the card's Use
+    limits = {a["id"] for a in accounts if view(provider, a, ps, now, fams)["state"] == "limit"} if used else set()
+    if used and (terms := agents_now(provider)) is not None:
+        record_use(provider, ps, was, live["id"], limits, terms)
+        used = False
+    if accounts and not used:  # else the next round sees the change again
+        ps.update(lastLive=live["id"] if live else None, lastLiveAt=seen)
     if blocked or not report["enabled"] or len(stored) < 2 or live is None:
         report["decision"] = {"action": "idle", "reason": blocked or ("off" if not report["enabled"] else
                               "fewer than 2 accounts" if len(stored) < 2 else "no stored account is live")}
         ps["decision"] = {**report["decision"], "at": now_ms()}
-        ps["lastLive"] = live["id"] if live else None
         return report
-    now = now_ms()
-    # A manual switch (the card's Use): hold it until it reaches LIMIT.
-    if ps.get("lastLive") and ps["lastLive"] != live["id"]:
-        ps["hold"] = live["id"]
-    if ps.get("hold") and ps["hold"] != live["id"]:
-        ps.pop("hold", None)
-    merge(ps, from_snapshot(provider, snap, accounts))
-    fams = families()
     # Hot: the live account near its limits (a 5h window every round, a weekly one every 4 min) and the accounts a move
     # is pending from (every 2 min; in Claude's refresh mode only once its reading counts, after FOLLOW_SETTLE).
     hot, pend = {}, ps.get("pending") or {}
@@ -814,14 +865,14 @@ def tick_provider(provider, state, snap, dry, force_read=False, persist=None):
     now = now_ms()
     views = [view(provider, a, ps, now, fams) for a in accounts]
     report["accounts"] = views
-    if ps.get("hold") and next((v["state"] for v in views if v["live"]), None) == "limit":
-        ps.pop("hold", None)
-    d = decide(views, ps)
+    d = decide(views)
     report["decision"] = d
     if d["action"] == "switch":
         target = next(v for v in views if v["id"] == d["to"])
         frm = next(v for v in views if v["live"])
         if not dry:
+            if persist:
+                persist()  # a round cut off after the switch keeps the readings it was decided on
             _, out, err = run([sys.executable, *PROVIDERS[provider]["script"], "switch", d["to"]], timeout=120)
             try:
                 res = json.loads(out)
@@ -832,16 +883,13 @@ def tick_provider(provider, state, snap, dry, force_read=False, persist=None):
             else:
                 ps["lastSwitch"] = {"from": frm["id"], "to": target["id"], "at": now_ms(), "kind": d["kind"],
                                     "reason": d["reason"]}
-                ps["lastLive"] = target["id"]
-                try:
-                    terms = harness_terminals(provider)
-                except Exception:  # noqa: BLE001 (the switch stands; no agents to move this time)
-                    terms = []
-                ps["origins"] = origins(provider, ps.get("origins"), frm["id"], terms or [])
+                terms = agents_now(provider) or []
+                if used:  # hc did not answer above
+                    record_use(provider, ps, was, frm["id"], limits, terms)
+                ps.update(lastLive=target["id"], lastLiveAt=now_ms())
+                ps["origins"] = origins(provider, ps.get("origins"), frm["id"], frm["state"] == "limit", terms)
                 ps["pending"] = {"from": frm["id"], "to": target["id"], "at": now_ms(), "done": {},
-                                 "terminals": [a for a, o in ps["origins"].items() if o["on"] != target["id"]]}
-                ps.pop("hold", None)
-                ps["lastLive"] = target["id"]
+                                 "terminals": list(ps["origins"])}
                 for v in views:
                     v["live"] = v["id"] == target["id"]
                 label = PROVIDERS[provider]["label"]
@@ -862,8 +910,6 @@ def tick_provider(provider, state, snap, dry, force_read=False, persist=None):
             report["rows"] += stop_working(provider, dry)
     if d["action"] != "alert" and not dry:
         ps.pop("alert", None)
-    if d["action"] != "switch" or not dry:
-        ps["lastLive"] = next((v["id"] for v in views if v["live"]), ps.get("lastLive"))
     report["rows"] += migrate(provider, ps, views, state, now_ms(), dry, persist)
     ps["decision"] = {**{k: v for k, v in d.items() if k != "stop"}, "at": now_ms()}
     return report
@@ -989,6 +1035,7 @@ def resume_round(state, snap, dry, only=None, since=None):
         pend = ps.get("pending") or {}
         moving = {a for a in pend.get("terminals", []) if a not in (pend.get("done") or {})}
         accounts, login = live_list(p)
+        home = next((a["id"] for a in accounts if a.get("live")), None)
         reading = live_reading(p, ps, snap, accounts, login, since)
         last = ps.get("resumeProbedAt") or 0  # a probe from before a reset (`since`) never holds back a new one
         if p in PROBES and login and (not reading or now - reading["checkedAt"] > RESUME_FRESH) \
@@ -1016,10 +1063,14 @@ def resume_round(state, snap, dry, only=None, since=None):
                 continue
             # Limited again at once after the last message (within RESUME_BOUNCE): the session runs on another account
             # than the live one (a Codex session keeps the account it started on), so only its own reset time frees
-            # it. A reset used after that message (since) frees it again.
+            # it. A reset used after that message (since) frees it again, and so does a rotation switch after it back to
+            # the account the session runs on (origins, relaunch harness).
             sent_at = mark.get("sentAt", mark.get("at"))
             again = (num(row.get("limit_at")) and num(sent_at) and 0 <= row["limit_at"] - sent_at <= RESUME_BOUNCE
-                     and not (since and sent_at * 1000 < since))
+                     and not (since and sent_at * 1000 < since)
+                     and not (moves(p) == "relaunch" and home
+                              and ((ps.get("origins") or {}).get(addr) or {}).get("on") == home
+                              and sent_at * 1000 < ((ps.get("lastSwitch") or {}).get("at") or 0)))
             why = free_reason(p, row, None if again else reading, now_ms(), fams)
             if not why:
                 info["waiting"] += 1
@@ -1194,7 +1245,7 @@ def status():
     for p, ps in (state.get("providers") or {}).items():
         if p in PROVIDERS:
             out["providers"][p] = {"enabled": enabled(p), "decision": ps.get("decision"),
-                                   "lastSwitch": ps.get("lastSwitch"), "pending": ps.get("pending"), "hold": ps.get("hold")}
+                                   "lastSwitch": ps.get("lastSwitch"), "pending": ps.get("pending")}
     resumed = (state.get("resume") or {}).get("providers") or {}
     for p in PROVIDERS:
         out["providers"].setdefault(p, {"enabled": enabled(p)})

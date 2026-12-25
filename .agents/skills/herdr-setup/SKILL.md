@@ -1,6 +1,6 @@
 ---
 name: herdr-setup
-description: Routine to install, reinstall, update or repair Herdr with every customization of this repo (mods, layout `herdr`, keys, launchers, notifiers, app icon, CLI model defaults) and to back up and restore the user's own Herdr state (settings, keys, themes, pins, space order, space notes, mod data) with `bin/herdr-backup.py`. Use for "reinstall / update / fresh install Herdr", "set Herdr up on a new machine", "how do I get the mods back", "mods / keys / layout / launchers missing" (mods that stopped working after a Herdr update: /fix-mods), "back up / restore my Herdr settings".
+description: Routine to install, reinstall, update or repair Herdr with every customization of this repo (mods, layout `herdr`, keys, launchers, notifiers, app icon, CLI model defaults) and to back up and restore the user's own Herdr state (settings, keys, themes, pins, space order, the note, mod data) with `bin/herdr-backup.py`. Use for "reinstall / update / fresh install Herdr", "set Herdr up on a new machine", "how do I get the mods back", "mods / keys / layout / launchers missing" (mods that stopped working after a Herdr update: /fix-mods), "back up / restore my Herdr settings".
 ---
 
 # Herdr setup
@@ -14,7 +14,7 @@ Rules referenced by name are in `AGENTS.md` at the repo root. Read it first. Run
 | Herdr's own mods and layouts (`agents`, `spaces`, `tabs`, `main`, ...) | Herdr | listed in `~/.config/herdr-app/installed.json` | the Herdr install itself |
 | Layout `herdr`, our keys in `keys.json`, launchers, notifiers, app icon, CLI model defaults | `bin/install.sh`, `bin/tab-namer-install.sh` | `~/.config/herdr-app`, `~/.local/bin`, `~/.claude`, `~/.codex` | `bin/setup-check.sh --fix` |
 | The Orchestrator folder (Settings > Orchestrator) and its cached workflow values | `~/.config/herdr-app/data/herdr-settings/` | — | `bin/herdr-backup.py restore` (part of `data/`), or set it again in the Settings dialog |
-| User state: `settings.json`, `keys.json`, `themes/`, `shared.json` (pins, space order, colors, Notifications, toggles), personal `layouts/` and `layouts/.state/`, `data/` (space notes, usage, costs, mod data) | only `~/.config/herdr-app` | — | `bin/herdr-backup.py restore` |
+| User state: `settings.json`, `keys.json`, `themes/`, `shared.json` (pins, space order, colors, Notifications, toggles), personal `layouts/` and `layouts/.state/`, `data/` (the note, usage, costs, mod data) | only `~/.config/herdr-app` | — | `bin/herdr-backup.py restore` |
 | Subscription accounts (Settings > Subscriptions) and their rotation state (`data/t3-limits/accounts`, `data/t3-limits/rotation`) | this machine's keychain and CLI logins | — | not backed up (logins and tokens bound to this machine): the user adds them again in Settings > Subscriptions |
 | Sessions and jobs (`.session/`, `jobs.local.json`), MCP config, CLI logins | outside the Herdr config | — | not touched by a reinstall; `bin/restore.sh` brings the saved session back |
 

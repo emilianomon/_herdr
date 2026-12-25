@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { integration } = require("../integration-fixture.cjs");
+const { integration, unregistered } = require("../integration-fixture.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -44,7 +44,7 @@ const hover = (node, on = true) => node.handlers.on_hover(on, { notify() {} });
 const asset = (path) => { const node = element(); node.asset = path; return node; };
 const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? []).flatMap(nodes)];
 
-function fixture(storage = {}) {
+function fixture(storage = {}, values = integration("/w/herdr", {}, "/w/orchestrator")) {
   const m = { shared: {}, runs: [], jobs: [], commands: [], overlays: [], closed: [], activeProps: {}, focus: { space: "task", tab: "apps", pane: "app-pane" } };
   m.spaces = [
     { id: "home", name: "orchestrator", tabs: [
@@ -86,12 +86,12 @@ function fixture(storage = {}) {
       on(event, handler) { this.handlers[event] = handler; }, release() { this.released = true; } }) },
     Slider: { new: element }, SliderTrack: { new: element }, SliderIndicator: { new: element }, SliderThumb: { new: element },
     Scrollbar: { horizontal: element, vertical: element },
-    ...integration("/w/herdr", {}, "/w/orchestrator"), branchOf: async () => null,
+    ...values, branchOf: async () => null,
     spaces: () => m.spaces, panes: () => m.panes, terminals: () => m.terminals,
     agents: () => m.agents ?? [], focused: () => m.focus, layout: () => m.layout,
-    props: () => m.activeProps, keys: () => [], settings: () => ({ zoom: 1 }),
+    props: () => m.activeProps, keys: () => m.keys ?? [], settings: () => ({ zoom: 1 }),
     theme: () => ({ border: "border", chrome: "chrome", raised: "raised", selected: "selected", foreground: "foreground", accent: "accent" }),
-    window: () => ({ platform: "macos" }),
+    window: () => ({ platform: m.platform ?? "macos" }),
     shared: (key) => m.shared[key] ?? null,
     setShared: (key, value) => { m.shared[key] = value; },
     localStorage: { getItem: (key) => storage[key] ?? null, setItem: (key, value) => { storage[key] = value; }, removeItem: (key) => { delete storage[key]; } },
@@ -99,7 +99,7 @@ function fixture(storage = {}) {
     exec: async (cmd, args, ...rest) => (cmd === "python3" && args?.[1] === "ensure" && m.chat ? { code: 0, stdout: JSON.stringify({ terminal: m.chat }) }
       : m.exec ? m.exec(cmd, args, ...rest) : { code: 0, stdout: "" }),
     readTextFile: async () => "{}",
-    watchFolder: () => new Promise(() => {}),
+    watchFolder: () => new Promise(() => {}), checking: () => true, // no FeedbackReader (check-feedbacks.cjs runs it)
     openOverlay: (spec) => { m.overlays.push(plain(spec)); return `ov${m.overlays.length}`; },
     closeOverlay: (id) => { m.closed.push(id); },
     spaceIcon: (space) => m.icons?.[space.id] ?? null, // SPACE LOGO: space-icon.js
@@ -139,11 +139,13 @@ function fixture(storage = {}) {
   m.FollowScroll = context.FollowScroll;
   vm.runInContext(source("../terminal-icon.js"), context);
   // terminal-icon.js's exports, for the mods loaded in their own contexts below.
-  const iconHelpers = () => vm.runInContext("({ terminalIcon, isOrchestratorTerminal, displayProgram, isAgentPane, agentLike, isReviewChat, HARNESSES, HARNESS_ORDER, AGENT_APPS, harnessOf, harnessOfApp })", context);
+  const iconHelpers = () => vm.runInContext("({ terminalIcon, isOrchestratorTerminal, displayProgram, isAgentPane, agentLike, isReviewChat, isOverseer, overseerTerminal, HARNESSES, HARNESS_ORDER, AGENT_APPS, harnessOf, harnessOfApp })", context);
   vm.runInContext(source("../responsive.js"), context); // RESPONSIVE MODES helpers (wide unless a test sets the mode)
+  vm.runInContext(source("../notes-view.js"), context); // NOTES VIEW
   vm.runInContext(source("../hover-summary.js") + "\nglobalThis.lookup = orchestratorsOf; globalThis.primary = orchestratorOf;", context);
   vm.runInContext(source("../agent-rows.js"), context); // agentNameBadge
   vm.runInContext(source("../questions.js"), context); // QUESTIONS FEED (the Questions button)
+  vm.runInContext(source("../feedbacks.js"), context); // ORCHESTRATOR FEEDBACKS (the Feedbacks button)
   vm.runInContext(source("../review-chat.js"), context); // REVIEW CHAT (the Review dialog's chat)
   vm.runInContext(source("main.js") + "\nglobalThis.Tabs = Tabs;", context);
   m.tabs = new context.Tabs();
@@ -634,7 +636,7 @@ test("the item buttons sit before PR, outside the strip; no Board button and no 
   const m = fixture();
   find(m.layout, "panel-body").children = ["pr", "jobs"].map(id => ({ id }));
   const bar = m.tabs.render();
-  assert.deepEqual(bar.items.map((n) => n.key).filter(Boolean).slice(0, 5), ["space-logo", "tab-new", "tab-questions", "tab-review", "panel-pr"]);
+  assert.deepEqual(bar.items.map((n) => n.key).filter(Boolean).slice(0, 6), ["space-logo", "tab-new", "tab-questions", "tab-feedbacks", "tab-review", "panel-pr"]);
   assert.equal(find(bar, "tab-board"), null);
   for (const command of ["board", "toggle-board", "show-board", "expand-board"]) await m.command(command);
   assert.equal(m.overlays.length, 0);
@@ -703,7 +705,9 @@ test("Spaces follows the focused terminal row, else the active space, and preser
   assert.equal(m.spacesList.follow.offset, 0);
 });
 
-test("a space lists its single Orchestrator first, then its tabs' terminals, with count badges", () => {
+const COUNT_BADGES = ["counts-space-task", "count-ag-space-task", "count-sh-space-task"];
+
+test("a space lists its single Orchestrator first, then its tabs' terminals, with no count badges", () => {
   const m = fixture();
   m.loadSpaces();
   m.spacesList.follow.viewport = 10000;
@@ -713,9 +717,7 @@ test("a space lists its single Orchestrator first, then its tabs' terminals, wit
     ["st-home-a", "st-home-b", "st-task-a", "st-task-app", "st-task-w"]);
   assert.ok(find(tree, "st-task-a").items.some((n) => n.asset === "mods/herdr-tabs/shortcut.svg" || nodes(n).some((x) => x.asset === "mods/herdr-tabs/shortcut.svg")));
   assert.equal(nodes(find(tree, "st-task-app")).some((x) => x.asset === "mods/herdr-tabs/shortcut.svg"), false);
-  assert.ok(find(tree, "counts-space-task"));
-  assert.ok(find(tree, "count-ag-space-task"));
-  assert.ok(find(tree, "count-sh-space-task"));
+  for (const key of COUNT_BADGES) assert.equal(find(tree, key), null);
 });
 
 test("a space's terminal rows start open, fold from the chevron and stay folded after a reload", () => {
@@ -730,7 +732,7 @@ test("a space's terminal rows start open, fold from the chevron and stay folded 
   click(find(tree, "fold-space-task"));
   tree = m.spacesList.render();
   assert.equal(find(tree, "st-task-w"), null);
-  assert.ok(find(tree, "counts-space-task"));
+  for (const key of COUNT_BADGES) assert.equal(find(tree, key), null);
   assert.ok(JSON.parse(storage.spaceFolds).task);
   m.loadSpaces();
   m.spacesList.follow.viewport = 10000;
@@ -904,7 +906,7 @@ test("SPACE GIT BADGE: a space row shows the Git icon while an agent row of it h
   assert.equal(find(m.spacesList.render(), "space-dirty-task"), null);
 });
 
-test("no Git button or file count badge: the Git panel is removed (the Review dialog, Cmd+R)", () => {
+test("no Git button or file count badge: the Git panel is removed (the Review dialog, Cmd+Shift+R)", () => {
   const m = fixture();
   find(m.layout, "panel-body").children = [{ id: "graph" }, { id: "pr" }];
   const bar = m.tabs.render();
@@ -1262,12 +1264,12 @@ test("ICONS ONLY: panel and item buttons show icons only at every width, with th
     if (mode !== "wide") setMode(m, mode);
     find(m.layout, "panel-body").children = ["notes", "pr", "jobs"].map(id => ({ id }));
     const bar = m.tabs.render();
-    for (const [key, label] of [["panel-notes", "Notes"], ["tab-questions", "Questions"], ["tab-review", "Review"],
+    for (const [key, label] of [["panel-notes", "Overseer"], ["tab-questions", "Questions"], ["tab-review", "Review"],
       ["panel-pr", "PR"], ["panel-jobs", "Jobs"]]) {
       assert.ok(!labels(find(bar, key)).includes(label), `${mode}: ${key} has no label`);
     }
     assert.deepEqual(find(bar, "panel-jobs").style.tooltip, ["Jobs"]);
-    assert.deepEqual(find(bar, "panel-notes").style.tooltip, ["Notes"]);
+    assert.deepEqual(find(bar, "panel-notes").style.tooltip, ["Overseer"]);
   }
 });
 
@@ -1437,7 +1439,7 @@ test("REVIEW BUTTON: opens the Review; none on a remote space", async () => {
 const viewLayout = (m, active = "pr", hidden = false) => {
   find(m.layout, "panel").hidden = hidden;
   const body = find(m.layout, "panel-body");
-  body.children = ["pr", "notes", "review", "questions", "jobs"].map((id) => ({ id }));
+  body.children = ["pr", "notes", "review", "questions", "feedbacks", "jobs"].map((id) => ({ id }));
   body.active = active;
 };
 
@@ -1446,7 +1448,8 @@ test("PANEL VIEWS: the Questions button sits left of Review; its badge counts bl
   viewLayout(m);
   let bar = m.tabs.render();
   const keys = bar.items.map((n) => n.key).filter(Boolean);
-  assert.equal(keys.indexOf("tab-review"), keys.indexOf("tab-questions") + 1);
+  assert.equal(keys.indexOf("tab-feedbacks"), keys.indexOf("tab-questions") + 1);
+  assert.equal(keys.indexOf("tab-review"), keys.indexOf("tab-feedbacks") + 1);
   assert.equal(String(find(bar, "tab-questions").style.tooltip[0]).startsWith("Questions"), true);
   assert.ok(!labels(find(bar, "tab-questions")).includes("1"), "nothing blocked: no badge");
   m.panes.find((p) => p.terminal === "b").status = "blocked"; // an Orchestrator (no parent)
@@ -1464,6 +1467,98 @@ test("PANEL VIEWS: the Questions button sits left of Review; its badge counts bl
   assert.ok(labels(find(m.tabs.render(), "tab-questions")).includes("2"));
   w.report = { kind: "question" };
   assert.ok(labels(find(m.tabs.render(), "tab-questions")).includes("1"));
+});
+
+test("ORCHESTRATOR FEEDBACKS: the button counts the open warnings, names its key and opens contained only", async () => {
+  const m = fixture();
+  viewLayout(m);
+  m.exec = async () => ({ code: 0, stdout: "" });
+  const count = () => labels(find(m.tabs.render(), "tab-feedbacks"));
+  const menuCount = () => {
+    m.activeProps = { panelMenu: true, overlay: "ov1" };
+    try { return labels(find(m.tabs.render(), "pm-feedbacks")); } finally { m.activeProps = {}; }
+  };
+  assert.deepEqual(count(), []);
+  assert.deepEqual(menuCount(), ["Feedbacks"]);
+  const questions = labels(find(m.tabs.render(), "tab-questions"));
+  const open = (id, extra = {}) => ({ id, terminal: "a", withdrawn: false, feedback: null, ...extra });
+  m.shared["herdr-feedbacks.cards"] = { at: 1, items: [open("f1"), open("f2"), open("f3", { withdrawn: true })] };
+  assert.deepEqual(count(), ["2"]);
+  assert.deepEqual(menuCount(), ["Feedbacks", "2"]);
+  const button = find(m.tabs.render(), "tab-feedbacks");
+  assert.equal(button.items[0].style.text_color, undefined, "the icon keeps its color");
+  assert.deepEqual(button.style.tooltip, ["Feedbacks"]);
+  assert.deepEqual(labels(find(m.tabs.render(), "tab-questions")), questions, "a warning is no question");
+  m.shared["herdr-feedbacks.cards"] = { at: 2, items: Array.from({ length: 10 }, (_, i) => open(`g${i}`)) };
+  assert.deepEqual(count(), ["9+"]);
+  assert.deepEqual(menuCount(), ["Feedbacks", "9+"]);
+  m.runs = [];
+  click(button);
+  assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === "feedbacks"));
+  m.shared["herdr-tabs.views"] = { feedbacks: "dialog" };
+  await m.command("expand-feedbacks");
+  assert.equal(m.overlays.length, 0);
+  find(m.layout, "panel-body").children = [{ id: "pr" }]; // a layout with no panel child
+  await m.command("show-feedbacks");
+  assert.equal(m.overlays.at(-1).mod, "herdr-feedbacks");
+  await m.command("show-feedbacks");
+  assert.ok(m.shared["herdr-feedbacks.open"], "show never closes");
+  await m.command("toggle-feedbacks");
+  assert.equal(m.shared["herdr-feedbacks.open"], null);
+});
+
+test("PANEL BUTTONS: a tooltip names the button's key, as glyphs on macOS only", () => {
+  const tip = (combo, platform, action = "herdr-tabs.toggle-feedbacks") => {
+    const m = fixture();
+    viewLayout(m);
+    Object.assign(m, { platform, keys: [{ section: "global", keys: combo, action }] });
+    return find(m.tabs.render(), "tab-feedbacks").style.tooltip[0];
+  };
+  assert.equal(tip("cmd-shift-f", "macos"), "Feedbacks (⇧⌘F)");
+  assert.equal(tip("cmd-shift-f", "linux"), "Feedbacks (cmd-shift-f)");
+  assert.equal(tip("cmd-enter", "macos"), "Feedbacks (cmd-enter)");
+  assert.equal(tip("cmd-shift-f", "macos", "tab-namer.feedbacks"), "Feedbacks (⇧⌘F)"); // PANEL KEYS: an older keys.json
+});
+
+test("PANEL KEYS: each key's own herdr-tabs command opens its panel and closes it again; the tooltips name the keys", async () => {
+  const m = fixture();
+  viewLayout(m);
+  m.exec = async () => ({ code: 0, stdout: "true" });
+  m.focus = { ...m.focus, cwd: "/w/server-10" };
+  const reads = [];
+  m.tabs.checkGit({ spawn: (fn) => reads.push(fn({ notify() {} })) }); await Promise.all(reads);
+  const items = [["questions", "E"], ["review", "R"], ["feedbacks", "F"]];
+  Object.assign(m, { platform: "macos", keys: items.map(([item, k]) => ({ section: "global", keys: `cmd-shift-${k.toLowerCase()}`, action: `herdr-tabs.toggle-${item}` })) });
+  for (const [item, k] of items) {
+    assert.ok(find(m.tabs.render(), `tab-${item}`).style.tooltip[0].endsWith(`(⇧⌘${k})`), item);
+    const shown = find(m.layout, "panel-body");
+    m.runs = [];
+    await m.command(`toggle-${item}`); await flush();
+    assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === item), `${item} opens`);
+    shown.active = item;
+    m.tabs.render();
+    m.runs = [];
+    await m.command(`toggle-${item}`); await flush();
+    assert.ok(m.runs.length && !m.runs.some(([c, a]) => c === "layout.select" && a.child === item), `${item} closes`);
+    assert.ok(!m.runs.some(([c]) => c.startsWith("tab-namer.")));
+    shown.active = "pr";
+  }
+});
+
+test("ORCHESTRATOR FEEDBACKS: with no Orchestrator folder the button, the menu entry and the panel are off", async () => {
+  const m = fixture({}, unregistered("/w/herdr"));
+  viewLayout(m, "feedbacks");
+  m.runs = [];
+  assert.equal(find(m.tabs.render(), "tab-feedbacks"), null);
+  assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === "pr"), "a saved Feedbacks panel falls back to PR");
+  m.activeProps = { panelMenu: true, overlay: "ov1" };
+  assert.equal(find(m.tabs.render(), "pm-feedbacks"), null);
+  assert.ok(find(m.tabs.render(), "pm-questions"));
+  m.activeProps = {};
+  m.runs = [];
+  await m.command("show-feedbacks");
+  assert.deepEqual(m.runs, []);
+  assert.equal(m.overlays.length, 0);
 });
 
 test("PANEL VIEWS: a button shows its item contained by default and asks its copy to take the keyboard; Questions never expands", async () => {
@@ -1524,9 +1619,16 @@ test("PANEL VIEWS: expand opens the dialog and gives the panel back; collapse cl
   assert.equal(m.shared["herdr-tabs.view-focus"].item, "notes");
   // The Notes dialog: space-notes with props.view "dialog", its open key written at once.
   await m.command("expand-notes");
-  assert.deepEqual(plain(m.overlays.at(-1)), { mod: "space-notes", kind: "dialog", width: 1, height: 1, frame: "none", props: { view: "dialog" } });
+  assert.deepEqual(plain(m.overlays.at(-1).layout.children.map((c) => c.content ?? c.children.map((x) => x.content))),
+    [[{ mod: "space-notes", props: { view: "overseer" } }], { mod: "space-notes", props: { view: "dialog", framed: true } }]);
   assert.equal(m.shared["space-notes.dialog"].overlay, `ov${m.overlays.length}`);
   await m.command("toggle-notes");
+  assert.equal(m.shared["space-notes.dialog"], null);
+  const none = fixture({}, unregistered("/w/herdr")); // no Orchestrator folder: the note alone
+  viewLayout(none);
+  none.tabs.render();
+  await none.command("expand-notes");
+  assert.deepEqual(plain(none.overlays.at(-1)), { mod: "space-notes", kind: "dialog", width: 1, height: 1, frame: "none", props: { view: "dialog" } });
   assert.equal(m.shared["space-notes.dialog"], null);
   // A Review dialog whose Push runs stays: no collapse.
   m.shared["git-graph.review"] = { overlay: "ovr", space: "task", seen: Date.now(), busy: true };
@@ -1573,7 +1675,7 @@ test("PANEL VIEWS: close-<item> only closes; a contained item opened under anoth
   const before = m.overlays.length;
   await m.command("show-notes");
   assert.equal(m.overlays.length, before + 1);
-  assert.equal(m.overlays.at(-1).mod, "space-notes");
+  assert.equal(m.overlays.at(-1).layout.children[1].content.mod, "space-notes");
 });
 
 test("PANEL VIEWS: a contained Review whose Push runs is neither expanded nor hidden", async () => {
@@ -1595,7 +1697,7 @@ test("PANEL VIEWS: a contained Review whose Push runs is neither expanded nor hi
 });
 
 test("PANEL VIEWS: no contained copy calls focus() in render (Herdr refuses it; focusLater runs it after the frame)", () => {
-  const files = ["../herdr-questions/main.js", "../space-notes/main.js", "../git-graph/review.js"];
+  const files = ["../herdr-questions/main.js", "../herdr-feedbacks/main.js", "../space-notes/main.js", "../git-graph/review.js"];
   for (const f of files) {
     const lines = fs.readFileSync(path.join(__dirname, f), "utf8").split("\n");
     lines.forEach((l, i) => {
@@ -1607,4 +1709,95 @@ test("PANEL VIEWS: no contained copy calls focus() in render (Herdr refuses it; 
       }
     });
   }
+});
+
+const withOverseer = (m, status = "idle") => m.terminals.push({ address: "p", state: "live", status, cwd: "/w/orchestrator", labels: { "herdr.overseer": "1" }, program: { agent: true, name: "Agent" } });
+
+test("PERMANENT ORCHESTRATOR: show-overseer shows the Notes and gives its terminal the keyboard, not the note", async () => {
+  const m = fixture();
+  viewLayout(m);
+  m.tabs.render();
+  m.runs = [];
+  await m.command("show-overseer");
+  assert.deepEqual(m.runs, [], "none is running");
+  withOverseer(m);
+  await m.command("show-overseer");
+  assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === "notes"));
+  assert.deepEqual(plain(m.runs.at(-1)), ["pane.focus", { terminal: "p" }]);
+  m.shared["herdr-tabs.views"] = { notes: "dialog" };
+  find(m.layout, "panel-body").active = "pr";
+  await m.command("show-overseer");
+  assert.equal(m.overlays.at(-1).layout.children[1].content.props.view, "dialog");
+  assert.deepEqual(plain(m.runs.at(-1)), ["pane.focus", { terminal: "p" }]);
+  assert.equal(m.shared["space-notes.terminal-keys"], undefined, "newly opened: the note has no keyboard to give back");
+  await m.command("show-overseer");
+  assert.ok(m.shared["space-notes.terminal-keys"] > 0);
+});
+
+test("OVERSEER KEY: opens with the keyboard in the terminal, closes again and gives the keyboard back", async () => {
+  const m = fixture();
+  viewLayout(m, "jobs");
+  m.tabs.render();
+  withOverseer(m);
+  m.panes.push({ tab: "apps", pane: "two", terminal: "b" });
+  m.focus = { space: "task", tab: "apps", pane: "two", terminal: "b" }; // a split tab, its second pane in use
+  m.runs = [];
+  await m.command("toggle-overseer");
+  assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === "notes"));
+  assert.deepEqual(plain(m.runs.at(-1)), ["pane.focus", { terminal: "p" }]);
+  find(m.layout, "panel-body").active = "notes";
+  m.tabs.render(); // the panel shown before the notes: jobs
+  m.focus = { space: "task", tab: "apps", pane: null, terminal: "p", cwd: "/w/orchestrator" };
+  m.runs = [];
+  await m.command("toggle-overseer");
+  assert.deepEqual(plain(m.runs), [["layout.select", { stack: "panel-body", child: "jobs" }], ["pane.focus", { pane: "two" }]]);
+  // An Orchestrator alias over the tab: the keyboard goes back to it.
+  click(find(m.tabs.render(), "alias-orc-a"));
+  m.focus = { space: "task", tab: "apps", pane: null, terminal: "p", cwd: "/w/orchestrator" };
+  find(m.layout, "panel-body").active = "notes";
+  m.runs = [];
+  await m.command("toggle-overseer");
+  assert.deepEqual(plain(m.runs.at(-1)), ["pane.focus", { terminal: "a" }]);
+  // The keyboard elsewhere (the note): it only closes.
+  m.focus = { space: "task", tab: "apps", pane: "app-pane", terminal: "app" };
+  find(m.layout, "panel-body").active = "notes";
+  m.runs = [];
+  await m.command("toggle-overseer");
+  assert.ok(!m.runs.some(([c]) => c === "pane.focus"));
+});
+
+test("OVERSEER KEY: with no terminal or no Orchestrator folder it opens the note, as the button", async () => {
+  for (const [settings, name] of [[undefined, "Overseer"], [unregistered("/w/herdr"), "Notes"]]) {
+    const m = fixture({}, settings);
+    viewLayout(m);
+    m.keys = [{ section: "global", keys: "cmd-shift-g", action: "herdr-tabs.toggle-overseer" }];
+    const tip = find(m.tabs.render(), "panel-notes").style.tooltip[0];
+    assert.equal(tip, `${name} (⇧⌘G)`);
+    m.runs = [];
+    await m.command("toggle-overseer");
+    assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === "notes"));
+    assert.equal(m.shared["herdr-tabs.view-focus"].item, "notes", "the note reads itself again");
+  }
+});
+
+test("PERMANENT ORCHESTRATOR: its dialog counts in the Questions badge", () => {
+  const m = fixture();
+  const count = () => m.tabs.blockedQuestions({ panes: [], terminals: m.terminals, byAddress: new Map(), children: new Map() });
+  withOverseer(m, "blocked");
+  assert.equal(count(), 1);
+});
+
+test("PERMANENT ORCHESTRATOR: Cmd+W and Cmd+Shift+W close nothing while it has the keyboard", async () => {
+  const m = fixture();
+  withOverseer(m);
+  m.loadNamer();
+  m.focus = { space: "task", tab: "apps", pane: null, terminal: "p" };
+  m.layout = { id: "panel", children: [{ id: "panel-body", active: "notes", children: [] }] };
+  m.runs = [];
+  await m.namerCommand("close-tab");
+  await m.namerCommand("close-pane");
+  assert.deepEqual(m.runs, []);
+  m.focus = { space: "task", tab: "apps", pane: "app-pane", terminal: "app" };
+  await m.namerCommand("close-tab");
+  assert.notDeepEqual(m.runs, []);
 });

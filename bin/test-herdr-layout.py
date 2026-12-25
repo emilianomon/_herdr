@@ -87,7 +87,7 @@ class LayoutTests(unittest.TestCase):
         self.assertIsNone(layout.find(tree, "files"))
         self.assertIsNone(layout.find(tree, "changes"))
         self.assertEqual([c["id"] for c in layout.find(tree, "sidebar-lists")["children"]], ["spaces", "notices", "t3-limits"])
-        self.assertEqual([c["id"] for c in layout.find(tree, "panel-body")["children"]], ["pr", "notes", "review", "questions", "jobs"])
+        self.assertEqual([c["id"] for c in layout.find(tree, "panel-body")["children"]], ["pr", "notes", "review", "questions", "feedbacks", "jobs"])
         self.assertEqual(list(tree["options"]), ["pane_gaps"])
         patch = tree["options"]["pane_gaps"]["set"]["4"]
         self.assertNotIn("main", patch)
@@ -150,7 +150,7 @@ class LayoutTests(unittest.TestCase):
         self.assertIsNone(layout.find(tree, "agents"))  # the Orchestrators list is removed
         self.assertIsNone(layout.find(tree, "files"))  # the Files panel is removed
         self.assertEqual(layout.find(tree, "panel-body")["active"], "pr")
-        self.assertEqual([c["id"] for c in layout.find(tree, "panel-body")["children"]], ["pr", "notes", "review", "questions", "jobs"])
+        self.assertEqual([c["id"] for c in layout.find(tree, "panel-body")["children"]], ["pr", "notes", "review", "questions", "feedbacks", "jobs"])
         self.assertIsNone(layout.find(tree, "graph"))  # the Git panel is removed (Review dialog only)
         self.assertIsNone(layout.find(tree, "changes"))
         self.assertEqual(layout.find(tree, "pr")["content"]["props"]["workspace"], "/workspace")
@@ -179,7 +179,11 @@ class LayoutTests(unittest.TestCase):
         # PANEL VIEWS: the contained Review and Questions
         self.assertEqual(layout.find(tree, "review")["content"], {"mod": "git-graph", "props": {"role": "review", "view": "panel"}})
         self.assertEqual(layout.find(tree, "questions")["content"], {"mod": "herdr-questions", "props": {"view": "panel"}})
+        self.assertEqual(layout.find(tree, "feedbacks")["content"], {"mod": "herdr-feedbacks", "props": {"view": "panel"}})
         self.assertEqual(layout.find(tree, "notes-controller")["content"], {"mod": "space-notes", "props": {"mode": "controller"}})
+        self.assertNotIn("notes-controller", [c["id"] for c in layout.find(tree, "sidebar")["children"]])  # runs with the sidebar hidden
+        self.assertEqual([c["id"] for c in layout.find(tree, "work")["children"]][-4:],
+                         ["notes-controller", "push-runner", "rotation-runner", "responsive-controller-work"])
         self.assertIsNone(layout.find(tree, "job-terminal"))
         self.assertEqual(tree["toast"], "quiet-toast")
         self.assertEqual(tree["terminal_menu"], "herdr-menu")

@@ -149,19 +149,20 @@ let charWidth = null;
 const zoom = () => Number(settings()?.zoom) || 1;
 const colsFor = (width) => (width ? Math.max(MIN_COLS, Math.floor((width - GUTTER) / (charWidth ?? CHAR))) : Infinity);
 
-function measureChar(px, cx) {
+function measureChar(px, cx, sel) {
   const w = px / zoom() / PROBE.length;
   if (!(w > 0) || Math.abs((charWidth ?? 0) - w) < 0.001) return;
+  sel?.keepTop();
   charWidth = w;
   cx.notify();
 }
 
-function measurePane(view, px, cx) {
+function measurePane(view, px, cx, sel) {
   const w = px / zoom();
   if (!(w > 0)) return;
   const gen = view.paneGen = (view.paneGen ?? 0) + 1; // a newer size drops a pending one
   if (view.paneWidth != null && colsFor(w) === colsFor(view.paneWidth)) { view.paneWidth = w; return; }
-  const apply = (cx) => { if (view.paneGen !== gen) return; view.paneWidth = w; cx.notify(); };
+  const apply = (cx) => { if (view.paneGen !== gen) return; sel?.keepTop(); view.paneWidth = w; cx.notify(); };
   if (view.paneWidth == null || !cx.timer?.after) apply(cx);
   else cx.timer.after(SETTLE_MS, apply);
 }
@@ -218,15 +219,34 @@ export class DiffSelection {
     this.edge = 0;
     this.beat = null;
     this.listId = null;
+    this.openAt = null; // { id, row, shown }: the source row list `id` opens at; once shown, a re-wrap keeps its top row
   }
 
   // Called by diffPane on each render: its list id, the diff's source rows and its visual rows. New source rows drop the
   // selection; another list (another file) starts at its top once drawn, as the scroll handle is shared by the lists.
-  bind(id, diff, rows) {
+  // `measured`: the pane's width is known. A pane's first width may still change (a narrow dialog turns stacked), so
+  // openAt stays until another list shows.
+  bind(id, diff, rows, measured) {
+    if (this.openAt && this.openAt.id !== id) this.openAt = null;
     if (diff && id !== this.listId) { this.listId = id; this.scroll.scroll_to_item(0, "top"); }
     const source = diff?.rows ?? null;
     if (source !== this.source) { this.source = source; this.clear(); }
+    const open = diff && measured ? this.openAt : null, same = open?.shown && rows === this.rows;
     this.rows = rows;
+    if (!open || same) return;
+    open.shown = true;
+    const at = rows.findIndex((r) => r.index >= open.row);
+    if (at >= 0) this.scroll.scroll_to_item(at, "top");
+  }
+
+  // A width change is about to re-wrap the rows (measurePane, measureChar; the scroll offset is not read while drawing).
+  keepTop() {
+    if (this.openAt?.shown) this.openAt.row = this.topRow();
+  }
+
+  // The source row at the top of the pane.
+  topRow() {
+    return this.rows?.[Math.floor(this.scroll.offset().y / DIFF_ROW)]?.index ?? 0;
   }
 
   clear() {
@@ -237,6 +257,7 @@ export class DiffSelection {
 
   close() {
     this.clear();
+    this.openAt = null; // a pending re-wrap reads no released handle
     this.scroll.release();
   }
 
@@ -373,18 +394,18 @@ export class DiffSelection {
 // the pane's text can be selected (DIFF TEXT SELECTION).
 export function diffPane(id, diff, t, mono, view, sel = null) {
   const colors = syntaxColors(t), rows = diff ? wrapped(diff, colsFor(view.paneWidth)) : null;
-  sel?.bind(id, diff, rows);
+  sel?.bind(id, diff, rows, view.paneWidth != null);
   const list = () => {
     const l = v_virtual_list(id, rows.length, DIFF_ROW, (i) => String(i),
       (range) => rows.slice(range.start, range.end).map((r) => diffRow(r, t, colors, sel)));
     return (sel ? l.track_scroll(sel.scroll) : l).size_full();
   };
   return div().id(`${id}-pane`).flex_1().min_w(0).h_full().relative().font_family(mono).text_size(11)
-    .on_size_change((size, cx) => measurePane(view, size.width, cx))
+    .on_size_change((size, cx) => measurePane(view, size.width, cx, sel))
     .when(Boolean(sel && diff), (e) => e.cursor_text().on_mouse_down("left", (ev, cx) => sel.press(ev, cx)))
     .when(Boolean(sel?.dragging && diff), (e) => e.on_window_mouse_move((ev, cx) => sel.drag(ev, cx)).on_window_mouse_up("left", (_e, cx) => sel.release(cx)))
     .child(div().id(`${id}-probe`).absolute().top(0).left(0).flex_none().whitespace_nowrap().text_color("#00000000").child(PROBE)
-      .on_size_change((size, cx) => measureChar(size.width, cx)))
+      .on_size_change((size, cx) => measureChar(size.width, cx, sel)))
     .when(!diff, (e) => e.child(div().p(12).text_color(t.dim).child("Loading diff…")))
     .when(Boolean(diff), (e) => e.child(list())
       .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0()));

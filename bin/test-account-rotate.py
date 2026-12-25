@@ -38,12 +38,12 @@ def views(spec, ps=None, now=NOW):
     for aid, (live, ws) in spec.items():
         if ws is not None:
             ps["readings"][aid] = {"windows": ws, "checkedAt": now - M}
-    return [R.view("claude", acct(aid, live), ps, now, FAMS) for aid, (live, _) in spec.items()], ps
+    return [R.view("claude", acct(aid, live), ps, now, FAMS) for aid, (live, _) in spec.items()]
 
 
 class States(unittest.TestCase):
     def test_states_and_exclusions(self):
-        vs, _ = views({"a": (True, windows(98.9, 98.9)), "b": (False, windows(99, 10)), "c": (False, windows(10, 99)),
+        vs = views({"a": (True, windows(98.9, 98.9)), "b": (False, windows(99, 10)), "c": (False, windows(10, 99)),
                        "d": (False, windows(10, 100)), "e": (False, None)})
         self.assertEqual([v["state"] for v in vs], ["free", "limit", "limit", "limit", None])
         self.assertEqual([v["hard"] for v in vs], [False, False, False, True, False])
@@ -56,7 +56,7 @@ class States(unittest.TestCase):
         self.assertEqual(R.view("claude", acct("a", pending=True), ps, NOW, FAMS)["why"], "sign-in pending")
 
     def test_window_past_its_reset_counts_empty(self):
-        vs, _ = views({"a": (True, windows(100, 10, five_reset=-M)), "b": (False, windows(10, 100, week_reset=-M))})
+        vs = views({"a": (True, windows(100, 10, five_reset=-M)), "b": (False, windows(10, 100, week_reset=-M))})
         self.assertEqual([(v["state"], v["raw"]) for v in vs], [("free", 10), ("free", 10)])
         self.assertIsNone(vs[1]["longReset"])
 
@@ -66,7 +66,7 @@ class States(unittest.TestCase):
         self.assertEqual(R.view("claude", acct("a"), ps, NOW, {"sonnet"})["state"], "free")
 
     def test_monthly_spend_marks_extra_usage_but_does_not_gate(self):
-        vs, _ = views({"a": (True, windows(10, 10, extra=99))})
+        vs = views({"a": (True, windows(10, 10, extra=99))})
         self.assertTrue(vs[0]["extra"])
         self.assertEqual(vs[0]["state"], "free")
 
@@ -93,8 +93,7 @@ class States(unittest.TestCase):
 
 class Decide(unittest.TestCase):
     def decide(self, spec, ps=None):
-        vs, ps = views(spec, ps)
-        return R.decide(vs, ps)
+        return R.decide(views(spec, ps))
 
     def test_soonest_weekly_reset_wins_whatever_the_use(self):
         d = self.decide({"a": (True, windows(90, 98, week_reset=D)), "b": (False, windows(0, 0, week_reset=5 * D))})
@@ -113,13 +112,12 @@ class Decide(unittest.TestCase):
             self.assertEqual((d["action"], d["to"], d["kind"], d["reason"]), ("switch", "c", "limit", reason))
         self.assertEqual(self.decide({"a": (True, windows(98.9, 98.9, week_reset=D)), **others})["action"], "stay")
 
-    def test_returns_once_the_5h_window_clears_even_right_after_a_switch(self):
+    def test_returns_once_the_5h_window_clears(self):
         live = (True, windows(40, 40, week_reset=5 * D))
-        ps = {"lastSwitch": {"at": NOW - M}}
         spec = {"a": (False, windows(99, 40, five_reset=M, week_reset=D)), "b": live}
-        self.assertEqual(self.decide(spec, ps)["action"], "stay")
+        self.assertEqual(self.decide(spec)["action"], "stay")
         spec["a"] = (False, windows(99, 40, five_reset=-M, week_reset=D))  # the same reading, its reset time passed
-        d = self.decide(spec, ps)
+        d = self.decide(spec)
         self.assertEqual((d["action"], d["to"], d["kind"]), ("switch", "a", "preferred"))
 
     def test_equal_resets_keep_the_live_account_else_the_lowest_weekly(self):
@@ -145,14 +143,17 @@ class Decide(unittest.TestCase):
             d = self.decide({"a": (True, live), "b": full})
             self.assertEqual((d["action"], d["stop"]), ("alert", stop))
 
-    def test_manual_choice_holds_until_its_limit(self):
-        spec = {"a": (True, windows(98, 98, week_reset=5 * D)), "b": (False, windows(0, 40, week_reset=D))}
-        self.assertEqual(self.decide(spec, {"hold": "a"})["reason"], "manual choice held")
-        spec["a"] = (True, windows(99, 20, week_reset=5 * D))
-        self.assertEqual(self.decide(spec, {"hold": "a"})["to"], "b")
-
-    def test_unread_live_account_waits(self):
+    def test_unread_live_account_waits_unless_its_known_reset_is_later(self):
+        def d(week_reset, other=2 * D, old=R.STALE + M):
+            ps = {"readings": {"a": {"windows": windows(10, 10, week_reset=week_reset), "checkedAt": NOW - old}}}
+            return self.decide({"a": (True, None), "b": (False, windows(week_reset=other))}, ps)
         self.assertEqual(self.decide({"a": (True, None), "b": (False, windows())})["action"], "wait")
+        self.assertEqual({k: d(5 * D)[k] for k in ("action", "to", "kind")}, {"action": "switch", "to": "b", "kind": "preferred"})
+        self.assertEqual(d(D)["action"], "wait")  # it is the soonest
+        self.assertEqual(d(2 * D + R.SAME_RESET)["action"], "wait")
+        self.assertEqual(d(-D, old=13 * D)["action"], "wait")  # its week is over: the next reset is not known
+        self.assertEqual(d(None)["action"], "wait")
+        self.assertEqual(d(5 * D, other=None)["action"], "wait")
 
 
 class Probes(unittest.TestCase):
@@ -375,7 +376,7 @@ class Migrate(unittest.TestCase):
         known = {t: {"on": "a", "pid": n} for t, n in (("t1", 1), ("t2", 2), ("t5", 5), ("t9", 9))}
         now = [at("t1", 11), at("t2", 2), at("t4", 4), at("t5", 15)]
         on = lambda got: {a: o["on"] for a, o in got.items()}
-        got = R.origins("codex", known, "b", now)
+        got = R.origins("codex", known, "b", False, now)
         self.assertEqual(on(got), {"t1": "b", "t2": "a", "t4": "b", "t5": "b"})
         # b -> c: only the turn on a, which is at its limit, is stopped.
         self.terms = dict(now)
@@ -384,8 +385,8 @@ class Migrate(unittest.TestCase):
         R.migrate("codex", ps, vs, {}, NOW, False)
         self.assertEqual([c[1] for c in self.calls if c[0] == "relaunch"], ["t2"])
         # Claude agents follow the login, and an older version kept no accounts: all run on the one being left.
-        self.assertEqual(set(on(R.origins("claude", known, "b", now)).values()), {"b"})
-        self.assertEqual(set(on(R.origins("codex", None, "b", now)).values()), {"b"})
+        self.assertEqual(set(on(R.origins("claude", known, "b", False, now)).values()), {"b"})
+        self.assertEqual(set(on(R.origins("codex", None, "b", False, now)).values()), {"b"})
 
     def test_an_unread_old_account_keeps_the_urgency_it_had(self):
         for state, stopped in (("free", []), ("limit", ["t2"])):
@@ -394,6 +395,46 @@ class Migrate(unittest.TestCase):
             ps["pending"]["terminals"] = ["t2"]
             with patch.object(R.S, "relaunch", lambda a, **kw: (False, "a draft is in its input box", False)):
                 R.migrate("codex", ps, self.old(state), {}, NOW, False)
+            R.migrate("codex", ps, self.old(None), {}, NOW, False)
+            self.assertEqual([c[1] for c in self.calls if c[0] == "relaunch"], stopped)
+
+    def test_an_open_move_skips_agents_whose_account_is_live_again(self):
+        ps = self.pending()
+        ps["pending"]["terminals"] = ["t1", "t2", "t3"]  # idle, working, blocked
+        ps["origins"] = {t: {"on": "a", "pid": 4, "urgent": True} for t in ("t1", "t2", "t3")}
+        R.migrate("codex", ps, [{**self.old("free")[0], "live": True}], {}, NOW, False)
+        self.assertEqual([c for c in self.calls if c[0] == "relaunch"], [])
+        self.assertNotIn("pending", ps)
+
+    def test_a_limited_agent_whose_account_is_live_again_continues_in_place(self):
+        # t4 stopped on a's limit and never left a; it waits while a is not free, a draft is there or the send fails.
+        def move(state, draft="", code=0, dry=False):
+            self.calls.clear()
+            ps = self.pending()
+            ps["pending"]["terminals"] = ["t4"]
+            ps["origins"] = {"t4": {"on": "a", "pid": 4, "urgent": True}}
+            with patch.object(R.S, "typed_draft", lambda a, h: draft), \
+                    patch.object(R.S, "send_submitted", lambda a, m: self.calls.append(("send", a, m)) or (code, "")):
+                rows = R.migrate("codex", ps, [{**self.old(state)[0], "live": True}], {}, NOW, dry)
+            return self.calls[:], rows[0]["action"], "pending" in ps
+        self.assertEqual(move("free"), ([("send", "t4", R.FREE_MESSAGE)], "continued", False))
+        self.assertEqual(move("free", dry=True), ([], "would continue", True))
+        self.assertEqual(move("free", code=1), ([("send", "t4", R.FREE_MESSAGE)], "wait", True))
+        for state, draft in (("limit", ""), (None, ""), ("free", "half a message")):
+            self.assertEqual(move(state, draft), ([], "wait", True))
+        with patch.object(R, "resume_enabled", lambda p: True):  # left to auto resume: the move ends, nothing is sent
+            ps = {**self.pending(), "origins": {"t4": {"on": "a", "pid": 4, "urgent": True}}}
+            ps["pending"]["terminals"] = ["t4"]
+            self.calls.clear()
+            self.assertEqual(R.migrate("codex", ps, [{**self.old(None)[0], "live": True}], {}, NOW, False), [])
+            self.assertEqual((self.calls, "pending" in ps), ([], False))
+
+    def test_leaving_an_unread_account_never_stops_a_turn(self):
+        for urgent, stopped in ((False, []), (True, ["t2"])):
+            self.calls.clear()
+            ps = self.pending()
+            ps["pending"]["terminals"] = ["t2"]
+            ps["origins"] = R.origins("codex", None, "a", urgent, [("t2", self.terms["t2"])])
             R.migrate("codex", ps, self.old(None), {}, NOW, False)
             self.assertEqual([c[1] for c in self.calls if c[0] == "relaunch"], stopped)
 
@@ -619,18 +660,114 @@ class Tick(unittest.TestCase):
             res = R.tick()
             self.assertEqual((self.switched, res["providers"][0]["decision"]["reason"]), ([], "off"))
 
-    def test_manual_switch_sets_a_hold(self):
-        R.STATE.write_text(json.dumps({"providers": {"claude": {"lastLive": "b"}}}))
-        self.reads["a"] = windows(10, 20, week_reset=5 * D)
-        self.reads["b"] = windows(0, 40, week_reset=10 * H)
-        res = R.tick()
-        self.assertEqual(res["providers"][0]["decision"]["reason"], "manual choice held")
-        self.assertEqual(self.switched, [])
-        state = json.loads(R.STATE.read_text())
-        state["providers"]["claude"]["readings"]["a"].update(checkedAt=0, nextAt=9e15)  # unread for a moment: still held
-        R.STATE.write_text(json.dumps(state))
-        self.assertEqual(R.tick()["providers"][0]["decision"]["action"], "wait")
-        self.assertEqual(json.loads(R.STATE.read_text())["providers"]["claude"]["hold"], "a")
+    def soon(self, a_week, b_week):
+        """a (live) and b with weekly resets that many days ahead of the real clock."""
+        ahead = R.now_ms() - NOW
+        self.reads = {"a": windows(10, 3, ahead + 3 * H, ahead + a_week * D),
+                      "b": windows(28, 11, ahead + 2 * H, ahead + b_week * D)}
+
+    def test_a_use_click_lasts_until_the_next_round(self):
+        self.soon(6, 2)  # the user made a live by hand; an older version held it
+        R.STATE.write_text(json.dumps({"providers": {"claude": {"lastLive": "b", "hold": "a"}}}))
+        d = R.tick()["providers"][0]["decision"]
+        self.assertEqual((self.switched, d["kind"], d["reason"]), (["b"], "preferred", "B's weekly window ends first"))
+        self.assertNotIn("hold", json.loads(R.STATE.read_text())["providers"]["claude"])
+        self.assertNotIn("hold", R.status()["providers"]["claude"])
+
+    def test_readings_are_kept_while_off_so_the_first_round_on_can_switch(self):
+        self.soon(6, 2)
+        R.CONFIG.write_text("{}")
+        self.accounts = [acct("a"), acct("b", live=True)]
+        R.STATE.write_text(json.dumps({"providers": {"claude": {"readings": {"a": {"windows": [], "checkedAt": 1}}}}}))
+        R.SNAPSHOT.write_text(json.dumps({"readings": {
+            k: {"account": aid, "windows": self.reads[aid], "checkedAt": R.now_ms()} for k, aid in (("claude", "b"), ("claude@a", "a"))}}))
+        self.assertEqual(R.tick()["providers"][0]["decision"]["action"], "idle")
+        # Use on a, then on: the live login has no limits to read, and the snapshot has no reading of it yet.
+        self.accounts = [acct("a", live=True), acct("b")]
+        R.SNAPSHOT.write_text(json.dumps({"readings": {}}))
+        R.CONFIG.write_text(json.dumps({"claude": {"enabled": True}}))
+        def probe(folder=None):
+            raise R.NoLimits("Claude answered without its limits")
+        with patch.dict(R.PROBES, {"claude": probe}):
+            R.tick()
+        self.assertEqual(self.switched, ["b"])
+
+    def test_after_a_use_click_agents_that_never_left_are_not_restarted(self):
+        self.soon(6, 2)
+        relaunched = []
+        for on in (True, False):  # the click came with Auto rotate on, or off just before it was turned on
+            self.switched.clear()
+            self.accounts = [acct("a", live=True), acct("b")]
+            R.STATE.write_text(json.dumps({"providers": {"claude": {"lastLive": "b", "lastLiveAt": 2000}}}))
+            with patch.object(R, "CLAUDE_MOVES", "relaunch"), patch.object(R.S, "proc_info", lambda pid: (1, {})), \
+                    patch.object(R.S, "relaunch", lambda a, **kw: relaunched.append(a) or (True, "ok", True)):
+                if not on:
+                    R.CONFIG.write_text("{}")
+                    R.tick()
+                    R.CONFIG.write_text(json.dumps({"claude": {"enabled": True}}))
+                R.tick()
+            ps = json.loads(R.STATE.read_text())["providers"]["claude"]
+            self.assertEqual((self.switched, relaunched, ps["lastLive"]), (["b"], [], "b"))
+            self.assertEqual(ps["origins"], {"t1": {"on": "b", "pid": 4, "urgent": False}})
+
+    def test_an_agent_started_after_a_use_click_moves_with_the_switch_back(self):
+        self.soon(6, 2)
+        at = lambda addr, pid: (addr, {**term(addr, "idle"), "foreground": {"argv": ["codex"], "pid": pid}})
+        relaunched = []
+        for answers in (True, False):  # hc answers at once, or not before the switch back
+            self.switched.clear()
+            relaunched.clear()
+            replies = [] if answers else [None]
+            R.STATE.write_text(json.dumps({"providers": {"claude": {"lastLive": "b", "lastLiveAt": 2000}}}))
+            with patch.object(R, "CLAUDE_MOVES", "relaunch"), patch.object(R, "in_transfer", lambda a: False), \
+                    patch.object(R, "refused", lambda a: False), \
+                    patch.object(R, "harness_terminals", lambda p: replies.pop() if replies else [at("t1", 1), at("t9", 9), at("t0", 0.5)]), \
+                    patch.object(R.S, "proc_info", lambda pid: (pid if pid >= 1 else 0, {})), \
+                    patch.object(R.S, "relaunch", lambda a, **kw: relaunched.append(a) or (True, "ok", True)):
+                R.tick()
+            origins = json.loads(R.STATE.read_text())["providers"]["claude"]["origins"]
+            self.assertEqual({a: o["on"] for a, o in origins.items()}, {"t1": "b", "t9": "a", "t0": "a"})
+            self.assertEqual((self.switched, relaunched), (["b"], ["t9", "t0"]))
+
+    def test_a_limited_agent_continues_when_the_switch_back_frees_its_account(self):
+        self.soon(6, 2)  # t1 stopped on b's limit, the user moved to a, b is free again
+        sent = []
+        R.STATE.write_text(json.dumps({"providers": {"claude": {"lastLive": "b", "lastLiveAt": 2000}}}))
+        with patch.object(R, "CLAUDE_MOVES", "relaunch"), patch.object(R.S, "proc_info", lambda pid: (1, {})), \
+                patch.object(R, "harness_terminals", lambda p: [("t1", term("t1", "idle"))]), \
+                patch.object(R, "limited", lambda g: True), patch.object(R, "refused", lambda a: False), \
+                patch.object(R, "in_transfer", lambda a: False), patch.object(R.S, "typed_draft", lambda a, h: ""), \
+                patch.object(R.S, "relaunch", lambda a, **kw: self.fail("relaunched")), \
+                patch.object(R.S, "send_submitted", lambda a, m: sent.append((a, m)) or (0, "")):
+            R.tick()
+            self.accounts = [acct("a"), acct("b", live=True)]
+            with patch.dict(R.PROBES, {"claude": lambda folder=None: self.reads["b" if folder is None else "a"]}):
+                R.tick()
+        self.assertEqual((self.switched, sent), (["b"], [("t1", R.FREE_MESSAGE)]))
+
+    def test_readings_are_saved_before_the_switch(self):
+        saved = []
+        def run(args, timeout=30, env=None, stdin=None):
+            saved.append(sorted(json.loads(R.STATE.read_text())["providers"]["claude"]["readings"]))
+            return 1, "", "cut off"
+        with patch.object(R, "run", run):
+            R.tick()
+        self.assertEqual(saved, [["a", "b"]])
+
+    def test_a_failed_read_after_a_use_click_is_tried_again(self):
+        self.soon(2, 6)  # a, made live by hand, is the soonest: no switch
+        last = lambda: json.loads(R.STATE.read_text())["providers"]["claude"]["lastLive"]
+        R.STATE.write_text(json.dumps({"providers": {"claude": {"lastLive": "b", "lastLiveAt": 2000}}}))
+        with patch.object(R, "CLAUDE_MOVES", "relaunch"), patch.object(R.S, "proc_info", lambda pid: (1, {})):
+            with patch.object(R, "accounts_of", lambda p: ([], "no answer")):
+                R.tick()
+            self.assertEqual(last(), "b")
+            with patch.object(R, "harness_terminals", lambda p: None):
+                R.tick()
+            self.assertEqual(last(), "b")
+            R.tick()
+        self.assertEqual(last(), "a")
+        self.assertEqual(json.loads(R.STATE.read_text())["providers"]["claude"]["origins"]["t1"]["on"], "b")
 
     def test_goes_back_to_the_soonest_reset_once_its_5h_window_clears(self):
         now = R.now_ms()
@@ -645,7 +782,6 @@ class Tick(unittest.TestCase):
             R.STATE.write_text(json.dumps(state))
             self.assertEqual(R.tick()["providers"][0]["decision"]["kind"], "preferred")
         self.assertEqual(self.switched, ["b", "a"])
-        self.assertIsNone(json.loads(R.STATE.read_text())["providers"]["claude"].get("hold"))
 
     def test_a_failing_provider_still_saves_and_the_switch_is_kept(self):
         with patch.object(R, "migrate", lambda *a: 1 / 0):
@@ -661,15 +797,6 @@ class Tick(unittest.TestCase):
         self.assertEqual(sorted(ps), ["readings"])
         R.tick()
         self.assertEqual(self.notes, ["Claude: no account to rotate to"])
-
-    def test_manual_switch_back_to_the_last_engine_target_is_held(self):
-        R.STATE.write_text(json.dumps({"providers": {"claude": {"lastLive": "b",
-                                                                "lastSwitch": {"to": "a", "at": NOW - 99 * H}}}}))
-        self.reads["a"] = windows(10, 20, week_reset=5 * D)
-        self.reads["b"] = windows(0, 40, week_reset=10 * H)
-        with patch.object(R, "harness_terminals", lambda p: []):
-            res = R.tick()
-        self.assertEqual(res["providers"][0]["decision"]["reason"], "manual choice held")
 
     def test_a_switch_back_never_moves_an_agent_already_there(self):
         now = R.now_ms()
@@ -799,6 +926,21 @@ class Resume(unittest.TestCase):
         self.rows = {"claude": [limit_row(at=NOW / 1000 - 60)]}  # it hit a limit again right away
         rows = R.resume_round(state, self.snap(at=NOW - 10000), False)
         self.assertEqual((self.sent, rows[0]["why"]), (["t1"], "sent a moment ago"))
+
+    def test_a_rotation_switch_after_the_message_frees_a_session_limited_again(self):
+        # Sent while another account was live, limited again at once on its own; its reset is unknown or far ahead.
+        s = NOW / 1000
+        # On another account than the live one (a: it could not be relaunched), or before the message: no send.
+        for mode, on, switched, sent in (("relaunch", "a", s - 60, ["t1"]), ("relaunch", "b", s - 60, []),
+                                         ("relaunch", "a", s - 500, []), ("refresh", "a", s - 60, [])):
+            for reset in (None, s + 9 * 3600):
+                self.sent.clear()
+                self.rows = {"claude": [limit_row(at=s - 395, reset=reset)]}
+                state = {"providers": {"claude": {"lastSwitch": {"at": switched * 1000}, "origins": {"t1": {"on": on}}}},
+                         "resume": {"sent": {"t1": {"at": s - 400, "sentAt": s - 400, "limitAt": s - 900, "session": "s1"}}}}
+                with patch.object(R, "CLAUDE_MOVES", mode), patch.object(R.time, "time", lambda: s):
+                    R.resume_round(state, self.snap(), False)
+                self.assertEqual(self.sent, sent, (mode, on, switched, reset))
 
     def test_limited_again_after_the_message_waits_for_its_own_reset(self):
         clock = [NOW / 1000]

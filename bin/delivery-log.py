@@ -13,9 +13,11 @@ Usage: delivery-log.py [--hours H] [--marks] [--window S]
              of the last H hours, with the nearest delivery into the marked terminal's session and the
              nearest UI stall (a "late=" line) within S seconds (default 10), and the nearest "load" line
              (many short holds: ticks 20 ms or more late that add up to 0.5 s or more in a 10 s span,
-             written at the end of the span) within 10 s. A delivery near a mark = the delivery key hold; a stall or a load line near
-             it = Herdr's UI thread (the `panel=` field says which panel was shown; bin/ui-load.py shows
-             where its time goes); none = another cause. Under each mark: the lines of
+             written at the end of the span) or "slow" line (ten late ticks or more in a row, written at
+             their end) within 10 s. A delivery near a mark = the delivery key hold; a stall or load line near it =
+             Herdr's UI thread (the `panel=` field says which panel was shown; bin/ui-load.py shows
+             where its time goes); a slow line = timers slowed by macOS, or, with the window in use, a UI
+             thread held again and again; none = another cause. Under each mark: the lines of
              bin/freeze-recorder.py (recorder.log) and of Claude debug logs (claude-debug-*.log, from
              `--debug-file`) in the lag folder from 5 s before the mark to 1 s after.
 """
@@ -38,7 +40,7 @@ SESSIONS = os.path.expanduser("~/.claude/sessions")
 SENDER = re.compile(r'^\s*(?:<pasted_content\b[^>]*>\s*)?<hc from="([^"]*)"')
 SESSION_CACHE = {}  # terminal -> Claude session id, for one run
 CONTEXT_BEFORE_S, CONTEXT_AFTER_S = 5, 1  # recorder / debug lines shown around a mark
-LOAD_SPAN_S = 10  # a "load" line covers the 10 s before it (tab-namer LOAD_SPAN_MS)
+LOAD_SPAN_S = 10  # a "load" line covers the 10 s before it (tab-namer LOAD_SPAN_MS); "slow" lines: as near
 LINE_CHARS = 240
 
 
@@ -108,7 +110,7 @@ def deliveries(since):
 
 
 def lag_lines(since):
-    """[(time, kind, fields)] of lag.log(.1): kind "mark", "late" or "load"."""
+    """[(time, kind, fields)] of lag.log(.1): kind "mark", "late", "load" or "slow"."""
     found = []
     for name in ("lag.log.1", "lag.log"):
         try:
@@ -122,7 +124,7 @@ def lag_lines(since):
             if not at or at < since or len(parts) < 2:
                 continue
             fields = dict(p.split("=", 1) for p in parts[1:] if "=" in p)
-            kind = parts[1] if parts[1] in ("mark", "load") else "late" if "late" in fields else None
+            kind = parts[1] if parts[1] in ("mark", "load", "slow") else "late" if "late" in fields else None
             if kind:
                 found.append((at, kind, fields))
     return found
@@ -195,7 +197,7 @@ def main():
     lags = lag_lines(since)
     marks = [(at, fields) for at, kind, fields in lags if kind == "mark"]
     stalls = [(at, fields) for at, kind, fields in lags if kind == "late"]
-    loads = [(at, fields) for at, kind, fields in lags if kind == "load"]
+    loads = [(at, fields, kind) for at, kind, fields in lags if kind in ("load", "slow")]
     if not marks:
         print(f"no freeze marks in {args.hours:g} h (press Cmd+Shift+M right after a freeze)")
         return 0
@@ -211,14 +213,14 @@ def main():
         cells.append(f"delivery {hit[0]:+.0f}s from {hit[1][2]} ({hit[1][3]} chars)" if hit else "no delivery")
         cells.append(f"stall {stall[1][1].get('late')}ms {stall[0]:+.0f}s panel={stall[1][1].get('panel', '?')}" if stall else "no stall")
         load = nearest(loads, at, LOAD_SPAN_S)
-        cells.append(f"load held={load[1][1].get('held')}ms max={load[1][1].get('max')}ms {load[0]:+.0f}s" if load else "no load")
+        cells.append(f"{load[1][2]} held={load[1][1].get('held')}ms max={load[1][1].get('max')}ms {load[0]:+.0f}s" if load else "no load")
         counts["delivery" if hit else "stall" if stall else "load" if load else "none"] += 1
         print("  |  ".join(cells))
         for line_at, source, text in context:
             if -CONTEXT_BEFORE_S <= (line_at - at).total_seconds() <= CONTEXT_AFTER_S:
                 print(f"    {source:<8} {text}")
     print(f"{len(marks)} marks: {counts['delivery']} near a delivery, {counts['stall']} near a stall only, "
-          f"{counts['load']} near a load line only, {counts['none']} near none",
+          f"{counts['load']} near a load or slow line only, {counts['none']} near none",
           file=sys.stderr)
     return 0
 

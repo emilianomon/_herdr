@@ -5,7 +5,7 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 
 const source = fs.readFileSync(path.join(__dirname, "notices.js"), "utf8").replace(/^export /gm, "");
-const n = vm.runInNewContext(`${source}\n({ noticeList, parseNotice, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, planOffRequests, addNotice, dropNotices, dropNotice, seenNotice, shownNotices, noticePlace, sortMode, openNotice })`);
+const n = vm.runInNewContext(`${source.replace(/^import .*;$/gm, "")}\nconst overseerTerminal = () => "t99";\n({ noticeList, parseNotice, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, planOffRequests, addNotice, dropNotices, dropNotice, seenNotice, shownNotices, noticePlace, sortMode, openNotice })`);
 const item = (terminal, tab = `tab-${terminal}`, title = "Finished") => ({ terminal, tab, title, where: `s / ${terminal}`, at: 1 });
 const ids = (list) => Array.from(list, (x) => x.terminal);
 
@@ -122,4 +122,10 @@ test("the block shows 6 rows at most, 2 in a short window", () => {
   assert.equal(view.fold.open().px, 32 + 2 * 26 + 4);
   store[LIST] = [item("t1")];
   assert.equal(view.fold.open().px, 32 + 26 + 4);
+});
+
+test("an item of the permanent Orchestrator opens the Notes view, never a tab", () => {
+  const runs = [];
+  n.openNotice((...args) => runs.push(args), [], item("t99"));
+  assert.deepEqual(runs, [["herdr-tabs.show-overseer"]]);
 });

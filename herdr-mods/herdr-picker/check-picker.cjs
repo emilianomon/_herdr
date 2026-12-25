@@ -43,7 +43,7 @@ const ctx = vm.createContext({
   props: () => ({ overlay: "ov1" }), closeOverlay: (id) => m.closed.push(id),
   shared: () => null, setShared() {}, layout: () => ({ id: "root", children: [] }),
   window: Object.assign(() => ({ platform: "macos" }), { viewport_size: () => m.size }),
-  spaceIcon: () => null, displayProgram: (a) => ({ name: a.name }), closeTab() {},
+  spaceIcon: () => null, displayProgram: (a) => ({ name: a.name }), notesIcon: () => "crown", workFocus: () => ctx.focused(), closeTab() {},
   AGENTS: { claude: { label: "Claude", launcher: "herdr-claude" } }, defaultAgent: () => "claude", otherAgent: () => "claude", setDefaultAgent() {},
 });
 vm.runInContext(strip("../responsive.js"), ctx);
@@ -170,6 +170,9 @@ test("New Orchestrator runs the Cmd+Shift+O command and keeps the default agent 
     assert.deepEqual(m.closed, ["ov1"]);
     assert.deepEqual(JSON.parse(JSON.stringify(ran)), [["tab-namer.orc-tab"]]);
     assert.deepEqual(set, []);
+    m.value = "orc";
+    m.input.change({}, { notify() {} });
+    assert.equal(picks(p)[p.at].a.label, "New Orchestrator");
     // No Orchestrator folder in the Settings: no New Orchestrator action.
     const has = ctx.hasOrchestrator;
     ctx.hasOrchestrator = () => false;
@@ -177,6 +180,9 @@ test("New Orchestrator runs the Cmd+Shift+O command and keeps the default agent 
       const q = picker("actions");
       m.input.change({}, { notify() {} });
       assert.ok(!picks(q).some((r) => r.a?.label === "New Orchestrator"));
+      m.value = "open feedbacks";
+      m.input.change({}, { notify() {} });
+      assert.ok(!picks(q).some((r) => r.a?.label === "Open feedbacks"));
     } finally { ctx.hasOrchestrator = has; }
   } finally {
     ctx.run = () => {};
@@ -185,9 +191,9 @@ test("New Orchestrator runs the Cmd+Shift+O command and keeps the default agent 
   }
 });
 
-// REVIEW DIALOG / PANEL VIEWS: "Review changes", "Answer questions" and "Open notes" run
+// REVIEW DIALOG / PANEL VIEWS: "Review changes", "Answer questions", "Open feedbacks" and "Open notes" run
 // herdr-tabs show-<item> (the item in its view, never closed by the action; check-tabs.cjs).
-test("the Review changes, Answer questions and Open notes actions show the item in its view", () => {
+test("the Review changes, Answer questions, Open feedbacks and Open notes actions show the item in its view", () => {
   const action = pick("ACTIONS").find((a) => a.id === "review");
   assert.equal(action.label, "Review changes");
   assert.equal(action.need, "space");
@@ -195,8 +201,10 @@ test("the Review changes, Answer questions and Open notes actions show the item 
   const acts = picker("actions");
   const ran = [];
   ctx.run = (...args) => ran.push(args);
-  try { for (const id of ["review", "questions", "notes"]) acts.act({ id }); } finally { ctx.run = () => {}; }
-  assert.deepEqual(ran.map(([c]) => c), ["herdr-tabs.show-review", "herdr-tabs.show-questions", "herdr-tabs.show-notes"]);
+  try { for (const id of ["review", "questions", "feedbacks", "notes"]) acts.act({ id }); } finally { ctx.run = () => {}; }
+  assert.deepEqual(ran.map(([c]) => c), ["herdr-tabs.show-review", "herdr-tabs.show-questions", "herdr-tabs.show-feedbacks", "herdr-tabs.show-notes"]);
+  const notes = pick("actionList")().find((a) => a.id === "notes"); // "notes" still finds it
+  assert.deepEqual([notes.label, notes.keys, notes.icon.svg], ["Open Overseer", "notes", "crown"]);
   assert.equal(pick("ACTIONS").find((a) => a.id === "browser"), undefined); // the Browser panel was removed
 });
 

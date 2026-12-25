@@ -1,7 +1,7 @@
 // herdr-questions (_herdr, QUESTIONS FEED; spec: herdr-dev skill, references/panels.md): one
 // dialog with every agent terminal that waits on the user, grouped by task space (prioritized spaces first, then the
 // Orchestrators' questions first), each as a widget the keyboard answers. Each group header mirrors its Spaces list row:
-// the project favicon (else the space's color square with its first letter), then the live space name. Opened and closed by Cmd+E (tab-namer.questions) and the Cmd+P action
+// the project favicon (else the space's color square with its first letter), then the live space name. Opened and closed by Cmd+Shift+E (herdr-tabs.toggle-questions) and the Cmd+P action
 // "Answer questions"; Esc or a press outside closes it.
 // Data: bin/questions.py scan (every SCAN_MS while open; read-only): the meta models it reads (Claude AskUserQuestion,
 // Codex request_user_input, plan approvals, tool permissions, other option dialogs, an unread screen as the fallback,
@@ -149,7 +149,7 @@ export default class Questions extends View {
   scan(cx) {
     if (this.closed) return;
     if (this.scanning) { this.again = true; return; }
-    // Another copy owns the flag (Cmd+E opened a new one, this one was left behind): this one goes.
+    // Another copy owns the flag (Cmd+Shift+E opened a new one, this one was left behind): this one goes.
     const flag = questionsOpen(shared(OPEN));
     if (!this.inPanel && flag && flag.overlay !== this.overlay) { this.closeSelf(); return; }
     this.scanning = true;

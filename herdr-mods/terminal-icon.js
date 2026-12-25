@@ -1,5 +1,5 @@
 import { div, svg, image } from "gpui-kit";
-import { terminals, panes, spaces } from "herdr";
+import { terminals, panes, spaces, focused, shared, setShared } from "herdr";
 import { inOrchestratorHome, hasOrchestrator, ORC_SPACES } from "./settings.js";
 
 // INTEGRATION CONTRACT (settings.js): an Orchestrator is an agent whose folder is the Settings Orchestrator folder or
@@ -48,6 +48,34 @@ export function isReviewChat(terminal) {
   return Boolean(terminal?.labels?.["review.chat"]);
 }
 
+// PERMANENT ORCHESTRATOR (bin/overseer.py): Herdr keeps its terminal alive and only the Notes view shows it, so the
+// lists, closers and menus of terminals leave it out.
+export function isOverseer(terminal) {
+  return terminal?.state === "live" && terminal.labels?.["herdr.overseer"] === "1";
+}
+export function overseerTerminal(all = terminals()) {
+  return (all ?? []).find((t) => isOverseer(t) && !t.address.includes("/"))?.address ?? null;
+}
+// focused(), but while the permanent Orchestrator has the keyboard: the shown tab's terminal, for what acts on the space
+// (its Review, git check, PR, a new terminal's folder). Herdr names no focused pane while a layout terminal has the
+// keyboard, so herdr-tabs keeps the pane last used of a split tab (keepWorkPane).
+const WORK_PANE = "herdr-tabs.work-pane"; // {tab, pane}
+export function keepWorkPane(f = focused()) {
+  const last = shared(WORK_PANE);
+  if (!f?.pane || !f.terminal || (last?.pane === f.pane && last.tab === f.tab)) return;
+  if (panes().filter((p) => p.tab === f.tab && p.terminal).length > 1) setShared(WORK_PANE, { tab: f.tab, pane: f.pane });
+}
+export function workFocus(f = focused()) {
+  if (!f?.terminal || f.terminal !== overseerTerminal()) return f;
+  const own = panes().filter((p) => p.tab === f.tab && p.terminal);
+  const last = shared(WORK_PANE)?.pane, pane = own.find((p) => p.pane === last) ?? own[0];
+  return { ...f, pane: pane?.pane ?? null, terminal: pane?.terminal ?? null, cwd: pane?.cwd ?? null, shown: null, agent: null };
+}
+// The Notes icon: an outline crown while the Notes hold the permanent Orchestrator, else a notebook.
+export const notesIcon = () => `mods/space-notes/${hasOrchestrator() ? "crown-outline" : "notebook-pen"}.svg`;
+// Its name in the app: the permanent Orchestrator is the "Overseer".
+export const notesName = () => (hasOrchestrator() ? "Overseer" : "Notes");
+
 // A copy of the pane's program record (name, icon, agent) for the header, the Spaces terminal row and the crown.
 export function displayProgram(pane) {
   return { ...(pane?.program ?? {}) };
@@ -80,7 +108,8 @@ export function isOrchestratorTerminal(pane, _tab, parents = liveParents()) {
 }
 
 // QUESTION OWNERS: bin/owners.py's rule for the mods. ownerOf(address): the agent that relays that agent's questions to
-// the user (its live agent parent, else the live Orchestrator of its space), or null: an Orchestrator, or nobody owns it.
+// the user (its live agent parent, else the live Orchestrator of its space, else the permanent Orchestrator), or null: an
+// Orchestrator, or nobody owns it. leads(address): it is an Orchestrator there.
 export function questionOwners(ts = terminals(), ps = panes(), all = spaces()) {
   const live = new Map(), children = new Map(), paneOf = new Map(), found = new Map();
   for (const t of ts ?? []) {
@@ -126,10 +155,11 @@ export function questionOwners(ts = terminals(), ps = panes(), all = spaces()) {
     const t = live.get(address);
     if (!agent(t) || home(t)) return null;
     if (agent(live.get(t.parent))) return t.parent;
-    if (leads(address) || !hasOrchestrator()) return null;
-    return ofSpace(spaceOf(t));
+    if (leads(address) || !hasOrchestrator() || isReviewChat(t)) return null;
+    const last = overseerTerminal([...live.values()]);
+    return ofSpace(spaceOf(t)) ?? (home(live.get(last)) ? last : null);
   };
-  return { ownerOf };
+  return { ownerOf, leads };
 }
 
 export function terminalIcon(program, size, color, orchestrator = false, { detached = false, background, badgeColor = color } = {}) {

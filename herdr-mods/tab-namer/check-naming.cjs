@@ -402,12 +402,13 @@ test("agentNotify: auto-approve turned off while a call is queued: the call runs
   }
 });
 
-// REVIEW DIALOG / QUESTIONS FEED / PANEL VIEWS (references/panels.md): Cmd+R and Cmd+E run herdr-tabs toggle-review /
-// toggle-questions, which open the item in its view (contained or the dialog) and close it again (check-tabs.cjs).
-test("review / questions: Cmd+R and Cmd+E go to herdr-tabs, which opens them in their view", () => {
+// REVIEW DIALOG / QUESTIONS FEED / PANEL VIEWS (references/panels.md): the older commands of Cmd+Shift+R / E / F (PANEL KEYS) run herdr-tabs toggle-review /
+// toggle-questions / toggle-feedbacks, which open the item in its view (contained or the dialog) and close it again (check-tabs.cjs).
+test("PANEL KEYS: the older review / questions / feedbacks commands still go to herdr-tabs", () => {
   const main = fs.readFileSync(`${__dirname}/main.js`, "utf8");
   assert.match(main, /if \(c === "questions"\) run\("herdr-tabs\.toggle-questions"\);/);
   assert.match(main, /if \(c === "review"\) run\("herdr-tabs\.toggle-review"\);/);
+  assert.match(main, /if \(c === "feedbacks"\) run\("herdr-tabs\.toggle-feedbacks"\);/);
   assert.doesNotMatch(main, /openReview|toggleQuestions/);
 });
 
@@ -422,7 +423,7 @@ function adoptedFixture() {
     f.context.spaces = () => [{ id: "s1", name: "[acme1] one", tabs: [{ id: "tab" }] }];
     f.context.terminals = () => records.map((r) => ({ state: "live", program: agent, ...r }));
     calls.length = 0;
-    f.mod.adoptedStops();
+    f.mod.adoptedStops(f.context.terminals());
     await new Promise(setImmediate);
     return [...calls];
   };
@@ -464,4 +465,117 @@ test("adoptedStops: a waiting agent is told to each new owner, also at the first
   h.answer = { code: 0, stdout: "sent" };
   assert.deepEqual(await h.tick(orc, worker("done")), ["w"]); // a finished one too
   assert.deepEqual(await h.tick(orc, worker("done")), []);
+});
+
+// PERMANENT ORCHESTRATOR: agents() has no row for it (no pane); it tells the user only that it waits.
+test("alerts: the permanent Orchestrator's dialog is told, its finished turns are not", () => {
+  const f = blockFixture();
+  const record = (status, since) => { f.context.terminals = () => [{ address: "t9", state: "live", status, status_ms: since, labels: { "herdr.overseer": "1" }, program: { name: "Claude Code", agent: true } }]; };
+  record("working", 1); f.tick("working", 1);
+  record("done", 2); f.tick("working", 1);
+  assert.equal(f.calls.length, 0);
+  record("blocked", 3); f.tick("working", 1);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual([f.calls[0][1], f.calls[0].includes("--orc"), f.calls[0].includes("--overseer")], ["t9", true, true]);
+  assert.equal(f.calls[0][f.calls[0].indexOf("--where") + 1], "overseer");
+});
+
+test("Cmd+W: the permanent Orchestrator is in front with the keyboard, or while the Notes with it cover the tabs", () => {
+  const store = {}, f = orderFixture(store, [["s1", "one"]]);
+  let focus = "t1";
+  f.context.focused = () => ({ space: "s1", terminal: focus });
+  f.context.terminals = () => [];
+  f.context.layout = () => null;
+  assert.equal(f.mod.overseerInFront(), false); // none runs
+  f.context.terminals = () => [{ address: "t9", state: "live", labels: { "herdr.overseer": "1" }, program: { name: "Claude Code", agent: true } }];
+  assert.equal(f.mod.overseerInFront(), false);
+  store["space-notes.dialog"] = { overlay: "o1", terminal: "t9" };
+  assert.equal(f.mod.overseerInFront(), true);
+  store["space-notes.dialog"] = null;
+  store["herdr.responsive.panel"] = { id: "o2", child: "notes", terminal: "t9" };
+  assert.equal(f.mod.overseerInFront(), true);
+  store["herdr.responsive.panel"] = { id: "o3", child: "pr" };
+  assert.equal(f.mod.overseerInFront(), false);
+  focus = "t9";
+  assert.equal(f.mod.overseerInFront(), false); // the Notes closed: Herdr may still name it as the focus
+  f.context.layout = () => ({ id: "panel", children: [{ id: "panel-body", active: "notes", children: [] }] });
+  assert.equal(f.mod.overseerInFront(), true);
+});
+
+// STALL PROBE (references/system.md): ticks of the 100 ms timer; each number is how late a tick comes. A write is one
+// process; its lines are given without their time and the fields after the numbers.
+function probeFixture() {
+  const { mod, context } = fixture(), writes = [];
+  let now = Date.parse("2026-11-13T12:00:00Z"), visible = true;
+  Object.assign(context, {
+    Date: class extends Date { constructor(at = now) { super(at); } static now() { return now; } },
+    window: () => ({ visible }), focused: () => ({ terminal: "t1" }), agents: () => [{ status: "working" }], layout: () => null, home: () => "/h",
+    exec: async (_command, args) => { writes.push(args[3].split("\n")); return { code: 0 }; },
+  });
+  Object.assign(mod, { quietOpen: [], tickAt: now, lagHidden: false, load: null, lateRun: null });
+  return {
+    mod, show: (value) => { visible = value; },
+    tick: (...lates) => { for (const late of lates) { now += 100 + late; mod.probe(); } },
+    raw: () => writes.splice(0),
+    writes: () => writes.splice(0).map((lines) => lines.map((line) => /^\S+Z (.*) focus=t1 working=1 panel=/.exec(line)[1])),
+  };
+}
+const times = (n, ...lates) => Array.from({ length: n }, () => lates).flat();
+
+test("stall probe: a stall is one line, written after the second on-time tick; a short run goes to the file together", () => {
+  const f = probeFixture();
+  f.tick(0, 250, 0);
+  assert.deepEqual(f.writes(), []);
+  f.tick(0);
+  assert.deepEqual(f.writes(), [["late=250"]]);
+  f.tick(...times(20, 5));
+  assert.deepEqual(f.writes(), []);
+  f.tick(...times(9, 120), 0, 0);
+  const [lines, ...more] = f.raw();
+  assert.deepEqual(more, []);
+  assert.equal(lines.length, 9);
+  assert.equal(Date.parse(lines[8].split(" ")[0]) - Date.parse(lines[0].split(" ")[0]), 8 * 220, "each line keeps its own time");
+});
+
+test("stall probe: ten late ticks or more are slowed timers: one slow line at the end, no stall and no load lines", () => {
+  const f = probeFixture();
+  f.tick(...times(40, 300, 0, 400));
+  assert.deepEqual(f.writes(), []);
+  f.tick(0, 0);
+  assert.deepEqual(f.writes(), [["slow held=28000 ticks=80 max=400"]]);
+  f.tick(150, 0, 0);
+  assert.deepEqual(f.writes(), [["late=150"]], "the next stall counts again");
+});
+
+test("stall probe: a freeze mark is written at once, after the lines that wait", () => {
+  const f = probeFixture();
+  f.mod.freezeMark();
+  assert.deepEqual(f.writes(), [["mark"]]);
+  f.tick(600, 200);
+  f.mod.freezeMark();
+  assert.deepEqual(f.writes(), [["late=600", "late=200", "mark"]]);
+  f.tick(...times(12, 200));
+  f.mod.freezeMark();
+  assert.deepEqual(f.writes(), [["mark", "slow held=2400 ticks=12 max=200"]]);
+  f.tick(0, 0, 0);
+  assert.deepEqual(f.writes(), []);
+});
+
+test("stall probe: late ticks of a window that is not shown and the first one after it are dropped", () => {
+  const f = probeFixture();
+  f.tick(300);
+  f.show(false);
+  f.tick(...times(20, 900));
+  assert.deepEqual(f.writes(), [["late=300"]], "a stall before it stays");
+  f.show(true);
+  f.tick(900, 0, 0);
+  assert.deepEqual(f.writes(), []);
+});
+
+test("stall probe: short holds of a 10 s span that add up to 0.5 s are one load line", () => {
+  const f = probeFixture();
+  f.tick(...times(80, 30));
+  assert.deepEqual(f.writes(), [["load held=2340 ticks=78 max=30"]]);
+  f.tick(...times(100, 5));
+  assert.deepEqual(f.writes(), []);
 });

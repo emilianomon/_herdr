@@ -127,25 +127,26 @@ def build(source, workspace=None, previous=None):
     else:
         print("warning: no panel-body stack in layout main; pr-flow not set")
     # git-graph: no Git panel (removed): an old "graph" block is dropped; the mod's Review shows
-    # in the "review" child below (PANEL VIEWS) and as the Review dialog (Cmd+R, a space row's right-click Review).
+    # in the "review" child below (PANEL VIEWS) and as the Review dialog (Cmd+Shift+R, a space row's right-click Review).
     if body is not None:
         body["children"] = [c for c in body["children"] if c.get("id") != "graph"]
-    # space-notes: the Notes panel (a Markdown note per space; button "Notes" left of Questions in herdr-tabs), and its
-    # 1 px cleanup copy in the sidebar (removes a closed space's note, finds notes again by name after a restore).
+    # space-notes: the Notes panel (one Markdown note; button "Notes" left of Questions in herdr-tabs). Its controller copy
+    # puts the permanent Orchestrator's terminal beside the panel's stack (NOTES VIEW, herdr-mods/notes-view.js).
     if body is not None:
         body["children"] = [c for c in body["children"] if c.get("id") != "notes"]
         body["children"].append({"id": "notes", "type": "block", "content": {"mod": "space-notes"}})
     # PANEL VIEWS: the contained views of the Review (git-graph role "review") and the
-    # Questions feed (herdr-questions), beside Notes; the Review also opens expanded as its dialog. The Board's "board"
+    # Questions feed (herdr-questions), beside Notes, and the Orchestrators' warnings (herdr-feedbacks: ORCHESTRATOR
+    # FEEDBACKS; the tab bar offers it only with an Orchestrator folder); the Review also opens expanded as its dialog. The Board's "board"
     # child (removed) is dropped.
     if body is not None:
-        body["children"] = [c for c in body["children"] if c.get("id") not in ("board", "review", "questions")]
+        body["children"] = [c for c in body["children"] if c.get("id") not in ("board", "review", "questions", "feedbacks")]
         if body.get("active") == "board":
             body["active"] = "pr"
         body["children"].append({"id": "review", "type": "block", "content": {"mod": "git-graph", "props": {"role": "review", "view": "panel"}}})
         body["children"].append({"id": "questions", "type": "block", "content": {"mod": "herdr-questions", "props": {"view": "panel"}}})
+        body["children"].append({"id": "feedbacks", "type": "block", "content": {"mod": "herdr-feedbacks", "props": {"view": "panel"}}})
     side["children"] = [c for c in side["children"] if c.get("id") != "notes-controller"]
-    side["children"].append({"id": "notes-controller", "type": "block", "size": {"px": 1}, "content": {"mod": "space-notes", "props": {"mode": "controller"}}})
     if body is not None:
         body["children"] = [c for c in body.get("children", []) if c.get("id") not in ("jobs", "schedules")]
         if body.get("active") == "schedules": body["active"] = "jobs"
@@ -178,6 +179,10 @@ def build(source, workspace=None, previous=None):
         work["children"] = [c for c in work["children"] if c.get("id") != "push-runner"]
         work["children"].insert(len(work["children"]) - 2, {"id": "push-runner", "type": "block", "size": {"px": 1},
                                  "content": {"mod": "git-graph", "props": {"role": "push-runner"}}})
+        # space-notes controller: keeps the permanent Orchestrator running and in the Notes view. Right before push-runner.
+        work["children"] = [c for c in work["children"] if c.get("id") != "notes-controller"]
+        work["children"].insert(len(work["children"]) - 3, {"id": "notes-controller", "type": "block", "size": {"px": 1},
+                                 "content": {"mod": "space-notes", "props": {"mode": "controller"}}})
     if isinstance(side.get("max"), (int, float)):
         side["max"] = SIDEBAR_MAX
     # SIDEBAR OPEN OR HIDDEN: a fixed `min`, so Herdr never squeezes it under 336 px (the toggle hides it instead).

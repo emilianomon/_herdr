@@ -119,7 +119,7 @@ export class Controller {
     const prev = state();
     if (this.host === "work") {
       // SIDEBAR BLOCKS START: an app start with the sidebar hidden outside phone never starts the 1 px blocks of the
-      // sidebar column (tab-namer, the jobs and notes controllers, the sidebar copy of this mod), because a copy starts
+      // sidebar column (tab-namer, the jobs controller, the sidebar copy of this mod), because a copy starts
       // only when its block first shows. This copy's first tick shows the sidebar for one tick, the next hides it again.
       if (this.reHide) {
         this.reHide = false;

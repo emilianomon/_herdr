@@ -49,10 +49,12 @@
 // the top item in the order the list's sort menu shows (space order, newest or oldest first).
 // Freeze mark: key command "tab-namer.freeze-mark" (cmd-shift-m) writes a "mark" line to data/lag/lag.log right after a
 // typing freeze (bin/delivery-log.py --marks).
-// Review: key command "tab-namer.review" (cmd-r) runs herdr-tabs.toggle-review: the shown local space's Review in its
+// Review: command "tab-namer.review" runs herdr-tabs.toggle-review: the shown local space's Review in its
 // view (PANEL VIEWS: contained in the side panel or the dialog), only when the focused terminal is in a git repo;
-// pressed while it shows it closes it. Questions: "tab-namer.questions" (cmd-e) runs
-// herdr-tabs.toggle-questions. The dialog's open flag "git-graph.review" is cleared once at start.
+// pressed while it shows it closes it. Questions: "tab-namer.questions" runs
+// herdr-tabs.toggle-questions. Feedbacks: "tab-namer.feedbacks" runs herdr-tabs.toggle-feedbacks.
+// All three only for a keys.json from before PANEL KEYS (keys-picker.md): the keys run herdr-tabs themselves.
+// The Review dialog's open flag "git-graph.review" is cleared once at start.
 // Frame times: command "tab-namer.fps" (no key; `herdr-app do tab-namer.fps`) shows or hides Herdr's own frame-time
 // display over the window.
 // Source: _herdr/herdr-mods/tab-namer (linked into ~/.config/herdr-app/mods by bin/install.sh).
@@ -62,10 +64,10 @@ import { spaces, panes, agents, terminals, focused, theme, run, nextCommand, set
 import { KEY as PINS, SPACE_KEY as SPACE_PINS, closeTab, closeTabNow, closePane, closePaneNow, closeSpaceNow, focusTab, order, pruned, pins, spacePins, respacePins, ORDER_KEY as SPACE_ORDER, spaceRanks, respaceOrder, adoptSpaceOrder, PRIORITY_KEY as SPACE_PRIORITY, respacePriorities, spacePriorities, setSpacePriority, spaceGroup, ACTIVITY_KEY as SPACE_ACTIVITY, spaceActivity, markSpaceStops, respaceActivity, loadingSpaces } from "./tab-pins.js";
 import { HERDR_DIR } from "./config.js"; // written by bin/tab-namer-install.sh
 import { ORCHESTRATOR_DIR, ORC_SPACES, refreshSettings, watchSettings } from "./settings.js"; // INTEGRATION CONTRACT
-import { panelOverlay } from "./responsive.js"; // RESPONSIVE MODES: the panel overlay
+import { panelOverlay, panelShows } from "./responsive.js"; // RESPONSIVE MODES: the panel overlay
 import { orchestratorAgent } from "./default-agent.js";
 import { models } from "./models.js"; // _herdr/models.json
-import { isOrchestratorTerminal, questionOwners, runsAgent, AGENT_APPS } from "./terminal-icon.js";
+import { isOrchestratorTerminal, questionOwners, runsAgent, isAgentPane, overseerTerminal, harnessOf, AGENT_APPS } from "./terminal-icon.js";
 import { NOTICES, SORT, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, planOffRequests, shownNotices, noticePlace, noticeList, parseNotice, addNotice, dropNotices, dropNotice, seenNotice, openNotice } from "./notices.js";
 const ADOPTED_RETRY_MS = 30000; // QUESTION OWNERS: the next try after a failed held-notes --adopted run
 const REVIEW = "git-graph.review"; // REVIEW DIALOG: git-graph review.js's open flag (same name)
@@ -123,11 +125,17 @@ export function nameFor(pane, record) {
 }
 
 const LAG_TICK_MS = 100, LAG_MIN_MS = 100;
+const SLOW_TICKS = 10, ON_TIME_TICKS = 2;
 const LOAD_SPAN_MS = 10000, LOAD_MIN_MS = 500, LOAD_TICK_MS = 20;
 const LAG_WRITE = 'mkdir -p "$2" && f="$2/lag.log" && { [ -f "$f" ] && [ $(wc -c < "$f") -ge 1048576 ] && mv -f "$f" "$f.1"; printf "%s\\n" "$1" >> "$f"; }';
 const ALERT_APPS = new Set(AGENT_APPS);
 const autoPlans = () => shared(AUTO_PLANS) !== false; // AUTO-APPROVE PLANS switch (missing = on)
 const plansOff = () => planOffSet(shared(AUTO_PLANS_OFF)); // terminals turned off by their pane header button
+
+// Every terminal Herdr lists; null while it cannot answer (the mod reloads).
+function listedTerminals() {
+  try { return terminals() ?? []; } catch { return null; }
+}
 
 // The right panel the window shows ("pr", "notes", "jobs"), or "hidden": for stall probe and freeze mark lines.
 function shownPanel() {
@@ -200,13 +208,19 @@ export default class TabNamer extends View {
     this.autoRestoreDone = false; // bin/restore.sh --auto runs once per app start, after the first autosave that saw the window
     // Agent watchdog (bin/agent-watchdog.py): lost connections resumed in place, one toast per action (dropped by quiet-toast).
     cx.timer.every(30000, () => this.watchdog());
-    cx.timer.every(1000, () => { this.alerts(); this.adoptedStops(); });
-    // Stall probe: a 100 ms tick that comes 100 ms or more late = the UI thread was held; one log line per stall.
+    cx.timer.every(1000, () => {
+      const all = listedTerminals(); // read once for both
+      this.alerts(all);
+      this.adoptedStops(all);
+    });
+    // Stall probe: a 100 ms tick that comes 100 ms or more late = the UI thread was held; one log line per stall;
+    // SLOW_TICKS or more of them in a row = slowed timers, one "slow" line (lateTick).
     // Many short holds (redraws of 20-40 ms) never reach that: the lateness of the ticks 20 ms or more late is summed
     // into one "load" line per 10 s.
     this.tickAt = Date.now();
     this.lagHidden = false; // the last tick came late with the window not shown
     this.load = null; // the 10 s span being summed: { at, held, ticks, max }
+    this.lateRun = null; // the late ticks since the last on-time ones: { held, ticks, max, onTime, lines }
     cx.timer.every(LAG_TICK_MS, () => this.probe());
     this.scan(cx);
     cx.spawn(async () => {
@@ -233,6 +247,7 @@ export default class TabNamer extends View {
           try { this.orchestratorTab(await models().catch((e) => { console.log(`tab-namer: models.json: ${e}`); return null; })); }
           catch (e) { console.log(`tab-namer: orc-tab failed: ${e}`); }
         }
+        if ((c === "close-tab" || c === "close-pane") && this.overseerInFront()) continue;
         if (c === "close-tab") {
           // Cmd+W: close only the focused pane; a pinned group's last pane asks first.
           const alias = shared("herdr-tabs.alias");
@@ -283,11 +298,11 @@ export default class TabNamer extends View {
           catch (e) { console.log(`tab-namer: next-notice failed: ${e}`); }
           this.notices((list) => dropNotice(list, first.terminal));
         }
-        if (c === "freeze-mark") this.lagLine("mark");
-        // QUESTIONS FEED (Cmd+E) and Cmd+R (the Review): herdr-tabs opens them in their view (PANEL VIEWS: contained or
-        // expanded, the one used last) and closes them again.
+        if (c === "freeze-mark") this.freezeMark();
+        // PANEL KEYS: for an older keys.json; Cmd+Shift+E / R / F run these herdr-tabs commands themselves.
         if (c === "questions") run("herdr-tabs.toggle-questions");
         if (c === "review") run("herdr-tabs.toggle-review");
+        if (c === "feedbacks") run("herdr-tabs.toggle-feedbacks");
         if (c === "fps") {
           try { fps_monitor_visible() ? hide_fps_monitor() : show_fps_monitor(); }
           catch (e) { console.log(`tab-namer: fps failed: ${e}`); }
@@ -310,7 +325,7 @@ export default class TabNamer extends View {
     run("tab.new", { space: space.id, folder: ORCHESTRATOR_DIR, argv });
   }
 
-  alerts() {
+  alerts(all) {
     if (!HERDR_DIR) return;
     let view, alias;
     const live = new Map();
@@ -323,7 +338,7 @@ export default class TabNamer extends View {
     const stops = new Map(); // SPACE ACTIVITY ORDER: space id -> stop time
     const seeds = new Map(); // a space with no entry yet: the time its agents last changed state
     const seeded = (this.activitySeeded ??= new Set());
-    for (const a of agents()) {
+    for (const a of [...agents(), ...this.overseerAgent(all)]) {
       live.set(a.address, a.status);
       const before = this.agentStatus.get(a.address);
       this.agentStatus.set(a.address, a.status);
@@ -343,12 +358,13 @@ export default class TabNamer extends View {
       else blockSince.delete(a.address);
       if (before === undefined || (before === a.status && !newBlock) || !ALERT_APPS.has(a.app)) continue;
       if (before === "working" && a.space) stops.set(a.space, Math.max(stops.get(a.space) ?? 0, Number(a.since) || Date.now())); // a loading stop
-      const alert = a.status === "blocked" || a.status === "done" || (a.status === "idle" && before === "working");
+      // The permanent Orchestrator tells only that it waits: its turns on Herdr's watch lines are no news to the user.
+      const alert = a.status === "blocked" || (!a.overseer && (a.status === "done" || (a.status === "idle" && before === "working")));
       if (!alert) this.notices((list) => dropNotices(list, (n) => n.terminal === a.address && (n.title !== APPROVED || a.status !== "working")));
       if (!alert && !this.posted.has(a.address)) continue;
       if (alert) this.posted.add(a.address);
       else this.posted.delete(a.address);
-      const orc = alert && isOrchestratorTerminal(panes().find((p) => p.pane === a.pane), { name: a.tab_name });
+      const orc = alert && (a.overseer || isOrchestratorTerminal(panes().find((p) => p.pane === a.pane), { name: a.tab_name }));
       if (alert && view === undefined) {
         view = focused() ?? null;
         // The alias view covers the tab: its agents are not on screen.
@@ -356,7 +372,7 @@ export default class TabNamer extends View {
       }
       const hidden = alert && panes().some((p) => p.tab === a.tab && p.zoomed && p.pane !== a.pane);
       const shown = alert && view && (view.terminal === a.address || (a.tab && view.tab === a.tab && !alias && !hidden));
-      this.agentNotify(a.address, ["--terminal", a.address, ...(orc ? ["--orc"] : []), ...(shown ? ["--shown"] : []), ...(alert && auto && !off.has(a.address) ? ["--auto-approve"] : []), "--status", a.status, "--from", before, "--where", `${a.space_name} / ${a.tab_name}`],
+      this.agentNotify(a.address, ["--terminal", a.address, ...(orc ? ["--orc"] : []), ...(a.overseer ? ["--overseer"] : []), ...(shown ? ["--shown"] : []), ...(alert && auto && !off.has(a.address) ? ["--auto-approve"] : []), "--status", a.status, "--from", before, "--where", this.placeOf(a)],
         alert ? { terminal: a.address, tab: a.tab ?? null, orc } : null, newBlock ? since : 0);
     }
     if (seeds.size) {
@@ -374,12 +390,30 @@ export default class TabNamer extends View {
       if (this.posted.delete(id) || noted) this.agentNotify(id, ["--terminal", id, "--status", "gone"]);
     }
     this.pruneNotices(live);
-    this.prunePlansOff(live, off);
+    this.prunePlansOff(live, off, all);
     if (!auto) this.approveRetry.clear();
     for (const id of this.approveRetry) if (off.has(id) || !live.has(id)) this.approveRetry.delete(id);
     if (turnedOn) this.approveWaiting((id) => !off.has(id));
     else if (backOn.length || this.approveRetry.size) this.approveWaiting((id) => backOn.includes(id) || this.approveRetry.has(id));
   }
+
+  // PERMANENT ORCHESTRATOR: never closed. Cmd+W and Cmd+Shift+W with the keyboard in it, or in the note while both cover
+  // the tabs (expanded Notes, panel overlay), would close the tab behind it.
+  overseerInFront() {
+    const own = overseerTerminal();
+    return Boolean(own) && [panelShows("notes") ? focused()?.terminal : null, shared("space-notes.dialog")?.terminal, panelOverlay()?.terminal].includes(own);
+  }
+
+  // The permanent Orchestrator as an agents() row: Herdr lists there only agents with a pane.
+  overseerAgent(all = listedTerminals()) {
+    const own = all && overseerTerminal(all), t = all?.find((x) => x.address === own);
+    if (!t || !isAgentPane(t)) return [];
+    return [{ address: t.address, app: harnessOf(t) === "codex" ? "codex" : "claude-code", status: t.status,
+      since: t.status_ms, space: null, tab: null, pane: null, overseer: true }];
+  }
+
+  // The place a notification names.
+  placeOf(a) { return a.overseer ? "overseer" : `${a.space_name} / ${a.tab_name}`; }
 
   // HELD CHILD NOTES: while an Orchestrator shows a dialog, hc refuses every worker report to
   // it, so a child that stopped then went unseen. When an Orchestrator leaves `blocked`,
@@ -388,7 +422,7 @@ export default class TabNamer extends View {
     const since = this.blockedAt.get(a.address);
     this.blockedAt.delete(a.address);
     if (!ALERT_APPS.has(a.app) || checking()) return;
-    if (!isOrchestratorTerminal(panes().find((p) => p.pane === a.pane), { name: a.tab_name })) return;
+    if (!a.overseer && !isOrchestratorTerminal(panes().find((p) => p.pane === a.pane), { name: a.tab_name })) return;
     exec(`${HERDR_DIR}/bin/held-notes.py`, ["--terminal", a.address, "--since", String(since), "--until", String(Number(a.since) || Date.now())], { cwd: HERDR_DIR })
       .then((r) => { if (r.code !== 0) console.log(`tab-namer: held-notes failed (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`); })
       .catch((e) => console.log(`tab-namer: held-notes failed: ${e}`));
@@ -397,10 +431,9 @@ export default class TabNamer extends View {
   // QUESTION OWNERS: hc tells only an agent's parent that it stopped. When no agent is its live parent,
   // bin/held-notes.py --adopted tells its owner: on a stop, and while it waits also when its owner changes (the script
   // tells each stop once per owner). Every live terminal counts, also one without a pane.
-  adoptedStops() {
+  adoptedStops(all) {
+    if (!all) return;
     const live = new Map(), before = this.adoptedSeen, now = new Map(), again = (this.adoptedAgain ??= new Map());
-    let all;
-    try { all = terminals() ?? []; } catch { return; } // not available while the mod reloads
     for (const t of all) if (t?.address && !t.address.includes("/") && (!t.state || t.state === "live")) live.set(t.address, t);
     let owners, since;
     for (const [address, t] of live) {
@@ -438,11 +471,8 @@ export default class TabNamer extends View {
   // agents, so an in-place Handoff (the terminal is a shell for a moment) keeps its setting. Skipped while no agent is
   // listed yet or the terminal list is not available (a start before herdr-core answers keeps the list); written only
   // on a change.
-  prunePlansOff(live, off) {
-    if (!live.size || !off.size) return;
-    let all;
-    try { all = terminals(); } catch { return; }
-    if (!Array.isArray(all) || !all.length) return;
+  prunePlansOff(live, off, all) {
+    if (!live.size || !off.size || !all?.length) return;
     const alive = new Set(all.filter((x) => !x?.state || x.state === "live").map((x) => x?.address).filter(Boolean));
     const kept = [...off].filter((id) => alive.has(id));
     if (kept.length === off.size) return;
@@ -475,13 +505,13 @@ export default class TabNamer extends View {
   // that already wait (agents blocked or done now) of the terminals `pick` accepts. Runs after this tick's status changes
   // and leaves a terminal that has a call queued for the next tick (approveRetry: that call may lack --auto-approve).
   approveWaiting(pick) {
-    for (const a of agents()) {
+    for (const a of [...agents(), ...this.overseerAgent()]) {
       if (!pick(a.address)) continue;
       this.approveRetry.delete(a.address);
       if (!ALERT_APPS.has(a.app) || (a.status !== "blocked" && a.status !== "done")) continue;
       if (this.alerting.has(a.address)) { this.approveRetry.add(a.address); continue; }
-      const orc = isOrchestratorTerminal(panes().find((p) => p.pane === a.pane), { name: a.tab_name });
-      this.agentNotify(a.address, ["--terminal", a.address, ...(orc ? ["--orc"] : []), "--approve-only", "--status", a.status, "--where", `${a.space_name} / ${a.tab_name}`],
+      const orc = a.overseer || isOrchestratorTerminal(panes().find((p) => p.pane === a.pane), { name: a.tab_name });
+      this.agentNotify(a.address, ["--terminal", a.address, ...(orc ? ["--orc"] : []), ...(a.overseer ? ["--overseer"] : []), "--approve-only", "--status", a.status, "--where", this.placeOf(a)],
         { terminal: a.address, tab: a.tab ?? null, orc });
     }
   }
@@ -506,7 +536,7 @@ export default class TabNamer extends View {
     const lookedAt = this.seenFocus;
     const step = (this.alerting.get(address) ?? Promise.resolve())
       .then(() => {
-        if (block && !agents().some((a) => a.address === address && a.status === "blocked" && Number(a.since) === block)) return null;
+        if (block && ![...agents(), ...this.overseerAgent()].some((a) => a.address === address && a.status === "blocked" && Number(a.since) === block)) return null;
         // The switches again: the user may have turned auto-approve off while this call was queued.
         const on = autoPlans() && !plansOff().has(address);
         return exec(`${HERDR_DIR}/bin/agent-notify.py`, on ? args : args.filter((x) => x !== "--auto-approve"), { cwd: HERDR_DIR });
@@ -717,9 +747,32 @@ export default class TabNamer extends View {
     // The first tick after it shows again is still measured from a slow one, so it is dropped too.
     const hidden = late >= LOAD_TICK_MS && window()?.visible === false, skip = hidden || this.lagHidden;
     this.lagHidden = hidden;
-    if (skip) { this.load = null; return; }
-    this.loadTick(now, late);
-    if (late >= LAG_MIN_MS) this.lagLine(`late=${late}`);
+    if (skip) { this.load = null; this.endLateRun(); return; }
+    if (late >= LAG_MIN_MS) this.lateTick(late);
+    else if (this.lateRun && ++this.lateRun.onTime === ON_TIME_TICKS) this.endLateRun();
+    if (!(this.lateRun?.ticks >= SLOW_TICKS)) this.loadTick(now, late);
+  }
+
+  // A run of late ticks: one on-time tick does not end it, two do. macOS can also slow the timers of a window that still
+  // counts as shown (a sleeping display): then almost every tick comes late, which no stall does. So a run of SLOW_TICKS
+  // or more is one "slow held=<ms> ticks=<n> max=<ms>" line at its end, in place of its stall and load lines. The lines
+  // of a shorter run keep their own times and go to the file together, by one process.
+  lateTick(late) {
+    const run = this.lateRun ??= { held: 0, ticks: 0, max: 0, onTime: 0, lines: [] };
+    run.held += late;
+    run.ticks++;
+    run.max = Math.max(run.max, late);
+    run.onTime = 0;
+    if (run.ticks < SLOW_TICKS) this.lagLine(`late=${late}`);
+    else if (run.ticks === SLOW_TICKS) { run.lines = []; this.load = null; }
+  }
+
+  endLateRun() {
+    const run = this.lateRun;
+    if (!run) return;
+    if (run.ticks >= SLOW_TICKS) this.lagLine(`slow held=${run.held} ticks=${run.ticks} max=${run.max}`);
+    this.lateRun = null;
+    this.writeLag(run.lines);
   }
 
   // Sustained load: the lateness of the ticks that came 20 ms or more late in one 10 s span, summed (ticks less than
@@ -735,13 +788,24 @@ export default class TabNamer extends View {
   }
 
   // One lag.log line: "<ISO time> <what> focus=<terminal> working=<n> panel=<shown panel>". Cmd+Shift+M (freeze-mark)
-  // writes "mark" right after a typing freeze; bin/delivery-log.py --marks lines marks up with stalls, load lines and
-  // hc deliveries.
+  // writes "mark" right after a typing freeze; bin/delivery-log.py --marks lines marks up with stalls, load and slow
+  // lines and hc deliveries. During a run of late ticks the line waits for its end (endLateRun).
   lagLine(what) {
     let line = `${new Date().toISOString()} ${what}`;
     try { line += ` focus=${focused()?.terminal ?? "-"} working=${agents().filter((a) => a.status === "working").length}`; } catch { /* keep the time */ }
     line += ` panel=${shownPanel()}`;
-    exec("sh", ["-c", LAG_WRITE, "sh", line, `${home()}/.config/herdr-app/data/lag`]).catch(() => {});
+    if (this.lateRun) this.lateRun.lines.push(line);
+    else this.writeLag([line]);
+  }
+
+  // Written at once, with the lines that wait.
+  freezeMark() {
+    this.lagLine("mark");
+    this.endLateRun();
+  }
+
+  writeLag(lines) {
+    exec("sh", ["-c", LAG_WRITE, "sh", lines.join("\n"), `${home()}/.config/herdr-app/data/lag`]).catch(() => {});
   }
 
   // Every 30 s: save the session (spaces, tabs, agents and their sessions, app terminals) for bin/restore.sh.

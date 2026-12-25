@@ -45,8 +45,9 @@ def notifier(orc):
     return path if os.access(path, os.X_OK) else None
 
 
-def send(addr, orc, title, where):
-    click = f"{shlex.quote(S.HERDR_APP)} do pane.focus --terminal {shlex.quote(addr)}; open -b {HERDR_BUNDLE}"
+def send(addr, orc, title, where, overseer=False):
+    show = "herdr-tabs.show-overseer" if overseer else f"pane.focus --terminal {shlex.quote(addr)}"
+    click = f"{shlex.quote(S.HERDR_APP)} do {show}; open -b {HERDR_BUNDLE}"
     tool = notifier(orc)
     if tool:
         approved = title == "Plan approved"
@@ -282,6 +283,7 @@ def main():
     ap.add_argument("--from", dest="before", default="")
     ap.add_argument("--where", default="")
     ap.add_argument("--orc", action="store_true")
+    ap.add_argument("--overseer", action="store_true", help="the permanent Orchestrator: a click shows the Notes view")
     ap.add_argument("--shown", action="store_true")
     ap.add_argument("--auto-approve", action="store_true")
     ap.add_argument("--approve-only", action="store_true")
@@ -322,7 +324,7 @@ def main():
     title = "Plan approved" if approved else S.reply_kind((read(a.terminal) if screen is None else screen) or "", a.status)
     where = a.where or a.terminal
     if not a.dry_run:
-        send(a.terminal, a.orc, title, where)
+        send(a.terminal, a.orc, title, where, a.overseer)
     print(f"{title}: {where}")
 
 

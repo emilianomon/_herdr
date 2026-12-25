@@ -175,3 +175,37 @@ test("the space menu popup fits the window; no window keeps 260 x 560 (row actio
   assert.deepEqual([m.overlays.at(-1).width, m.overlays.at(-1).height], [260, 208]);
   delete global.window.viewport_size;
 });
+
+test("checkNew: every look finds ended commands, new places, a machine that is back and FALLBACK; new favicons every fourth", () => {
+  const m = fresh(), list = m.spacesList, asked = [], favicons = [];
+  const global = list.render.constructor("return globalThis")();
+  const shell = { shell: true }, pane = { pane: "p1", tab: "t1", terminal: "t1", cwd: "/w/one", program: shell };
+  const space = { id: "s1", name: "one", tabs: [{ id: "t1" }] };
+  let layout = "ready", active = false;
+  Object.assign(global, {
+    spaces: () => [space], panes: () => [pane], machines: () => [{ name: "m1", layout }], window: () => ({ active }),
+  });
+  Object.assign(list, { git: {}, busy: {}, ready: {}, at: {}, checked: {}, looks: 0 });
+  list.queueFavicons = () => favicons.push(list.looks);
+  list.refreshGit = (due) => { for (const key of due) { asked.push(JSON.parse(key)[1]); list.git[key] = {}; list.checked[key] = Date.now(); } };
+  const look = () => { asked.length = 0; list.checkNew(cx); return [...asked]; };
+
+  assert.deepEqual(look(), ["/w/one"], "look 1: a new place");
+  pane.program = { name: "git" };
+  look();
+  pane.program = shell;
+  assert.deepEqual(look(), ["/w/one"], "look 3: a command that ran for one look");
+  pane.cwd = "/w/two";
+  assert.deepEqual(look(), ["/w/two"], "look 4: a cd");
+  assert.deepEqual(look(), [], "look 5: nothing changed");
+  active = true;
+  for (const key in list.checked) list.checked[key] = 0;
+  assert.deepEqual(look(), ["/w/two"], "look 6: the fallback");
+  active = false;
+  space.machine = "m1";
+  layout = "connecting";
+  look(); // look 7: the machine is away
+  layout = "ready";
+  assert.deepEqual(look(), ["/w/two"], "look 8: the machine is back");
+  assert.deepEqual(favicons, [1, 5]);
+});

@@ -20,7 +20,9 @@ Codex: rollout-*.jsonl under ${CODEX_HOME:-~/.codex}/sessions. Model from the la
 Long context: Claude Haiku 5.5 prompts over 100K tokens and OpenAI prompts over 272K input tokens use the higher rates.
 
 Cache: ~/.config/herdr-app/data/agent-costs/cache.json keeps per file the bytes read and what they held, so a run
-reads only what was appended since the last one. Files not changed within the window are dropped.
+reads only what was appended since the cache was saved. Files not changed within the window are dropped. The file can
+reach tens of MB and reading a few minutes of transcripts again is quick, so it is saved at most every SAVE_EVERY s
+(SAVE_BYTES).
 """
 import json
 import os
@@ -29,10 +31,13 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from functools import lru_cache
 
 HOME = os.path.expanduser("~")
 CACHE = f"{HOME}/.config/herdr-app/data/agent-costs/cache.json"
 VERSION = 2
+SAVE_EVERY = 300  # s between two saves of the cache
+SAVE_BYTES = 20_000_000  # this much read since the last save: saved at once, so no run reads it again
 M = 1_000_000
 
 # USD per 1M tokens. Claude: (input, output, cache read); writes are 1.25x (5m) and 2x (1h) of input.
@@ -83,6 +88,17 @@ def price_of(table, model):
     m = re.sub(r"\[.*?\]$", "", model or "").lower()
     best = max((k for k in table if m == k or m.startswith(k + "-") or m.startswith(k + "@")), key=len, default=None)
     return table[best] if best else None
+
+
+@lru_cache(maxsize=None)
+def claude_rates(model):
+    """(price, long-context price) of a Claude model; kept, since every entry of a run asks for the same few models."""
+    return price_of(CLAUDE_PRICES, model), price_of(CLAUDE_LONG, model)
+
+
+@lru_cache(maxsize=None)
+def openai_rates(model):
+    return price_of(OPENAI_PRICES, model)
 
 
 def time_of(ts):
@@ -143,10 +159,9 @@ def claude_read(path, state):
 def claude_cost(e):
     """USD of one entry, or None when its model has no price."""
     _, model, inp, out, w5, w1, read = e
-    p = price_of(CLAUDE_PRICES, model)
+    p, long = claude_rates(model)
     if not p:
         return None
-    long = price_of(CLAUDE_LONG, model)
     if long and inp + w5 + w1 + read > long[0]:
         p = long[1]
     i, o, r = p
@@ -196,7 +211,7 @@ def codex_read(path, state):
 
 
 def codex_cost(model, long, inp, cached, written, out):
-    p = price_of(OPENAI_PRICES, model)
+    p = openai_rates(model)
     if not p:
         return None
     i, c, w, o = (p[1] if long and p[1] else p[0])
@@ -229,13 +244,24 @@ def save_cache(c):
     os.makedirs(os.path.dirname(CACHE), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(CACHE), prefix=".cache-")
     with os.fdopen(fd, "w") as f:
-        json.dump(c, f, separators=(",", ":"))
+        f.write(json.dumps(c, separators=(",", ":")))  # json.dump to a file is 4 times slower
     os.replace(tmp, CACHE)
 
 
+def save_due(read):
+    """Whether a run that read `read` new bytes saves the cache."""
+    try:
+        age = time.time() - os.stat(CACHE).st_mtime
+    except OSError:
+        return True
+    return read >= SAVE_BYTES or (read > 0 and not 0 <= age < SAVE_EVERY)
+
+
 def scan(files, cache, cutoff, reader):
-    """Brings cache['files'] up to date for `files` (path -> kind); drops files gone or older than the window."""
+    """Brings cache['files'] up to date for `files` (path -> kind); drops files gone or older than the window. Gives the
+    bytes read."""
     known = cache["files"]
+    read = 0
     for path in list(known):
         if path not in files:
             del known[path]
@@ -249,67 +275,68 @@ def scan(files, cache, cutoff, reader):
         if not state or state.get("ino") != st.st_ino or st.st_size < state.get("offset", 0):
             state = {"kind": kind, "ino": st.st_ino}
         if st.st_size > state.get("offset", 0):
+            read += st.st_size - state.get("offset", 0)
             reader[kind](path, state)
         known[path] = state
+    return read
 
 
-def report(cache, cutoff, now):
-    out = {}
+def add_use(models, model, cost, used):
+    """Adds one entry to `models` (model -> its totals). cost: USD, None without a price."""
+    m = models.setdefault(model, {"model": model, "cost": 0.0, "input": 0, "output": 0, "cache_write": 0, "cache_read": 0, "priced": True})
+    if cost is None:
+        m["priced"] = False
+    else:
+        m["cost"] += cost
+    for key, tokens in zip(("input", "output", "cache_write", "cache_read"), used):
+        m[key] += tokens
+
+
+def provider_report(models):
+    """The answer's part of one provider, None without tokens."""
+    rows = [m for m in models.values() if m["input"] + m["output"] + m["cache_write"] + m["cache_read"] > 0]
+    if not rows:
+        return None
+    rows.sort(key=lambda m: -m["cost"])
+    return {
+        "total": round(sum(m["cost"] for m in rows), 4),
+        "models": [{k: (round(v, 4) if k == "cost" else v) for k, v in m.items() if k != "priced"} for m in rows],
+        "unpriced": [m["model"] for m in rows if not m["priced"]],
+    }
+
+
+def reports(cache, spans, now):
+    """{days: {provider: its part}} of the last `days` days for each of `spans`, in one pass over the entries."""
+    periods = [(now - days * 86400, {"claude": {}, "codex": {}}) for days in spans]
+
+    def count(provider, stamp, model, cost, used):
+        for start, models in periods:
+            if start <= stamp <= now:
+                add_use(models[provider], model, cost, used)
+
     # Claude: one entry per message across all files.
     seen = {}
     for state in cache["files"].values():
         if state["kind"] != "claude":
             continue
-        ents = state.get("entries", {})
-        for k, e in ents.items():
+        for k, e in state.get("entries", {}).items():
             if k not in seen or e[3] > seen[k][3]:
                 seen[k] = e
-    models = {}
     for e in seen.values():
-        if not cutoff <= e[0] <= now:
-            continue
-        m = models.setdefault(e[1], {"model": e[1], "cost": 0.0, "input": 0, "output": 0, "cache_write": 0, "cache_read": 0, "priced": True})
-        c = claude_cost(e)
-        if c is None:
-            m["priced"] = False
-        else:
-            m["cost"] += c
-        m["input"] += e[2]; m["output"] += e[3]; m["cache_write"] += e[4] + e[5]; m["cache_read"] += e[6]
-    out["claude"] = models
-    models = {}
+        count("claude", e[0], e[1], claude_cost(e), (e[2], e[3], e[4] + e[5], e[6]))
     for state in cache["files"].values():
         if state["kind"] != "codex":
             continue
-        sums = state.get("sums", {})
-        for k, (inp, cached, written, outp) in sums.items():
+        for k, (inp, cached, written, out) in state.get("sums", {}).items():
             stamp, model, long = k.split("|")
-            if not cutoff <= float(stamp) <= now:
-                continue
-            m = models.setdefault(model, {"model": model, "cost": 0.0, "input": 0, "output": 0, "cache_write": 0, "cache_read": 0, "priced": True})
-            c = codex_cost(model, long == "1", inp, cached, written, outp)
-            if c is None:
-                m["priced"] = False
-            else:
-                m["cost"] += c
-            m["input"] += max(0, inp - cached - written); m["output"] += outp; m["cache_write"] += written; m["cache_read"] += cached
-    out["codex"] = models
-    result = {}
-    for provider, models in out.items():
-        rows = [m for m in models.values() if m["input"] + m["output"] + m["cache_write"] + m["cache_read"] > 0]
-        if not rows:
-            continue
-        rows.sort(key=lambda m: -m["cost"])
-        result[provider] = {
-            "total": round(sum(m["cost"] for m in rows), 4),
-            "models": [{k: (round(v, 4) if k == "cost" else v) for k, v in m.items() if k != "priced"} for m in rows],
-            "unpriced": [m["model"] for m in rows if not m["priced"]],
-        }
-    return result
+            count("codex", float(stamp), model, codex_cost(model, long == "1", inp, cached, written, out),
+                  (max(0, inp - cached - written), out, written, cached))
+    return {days: {provider: part for provider, rows in models.items() if (part := provider_report(rows))}
+            for days, (_, models) in zip(spans, periods)}
 
 
 def run(days, now=None):
     now = time.time() if now is None else now
-    cutoff = now - days * 86400
     files = {}
     for p in jsonl_files(os.path.realpath(f"{HOME}/.claude/projects"), re.compile(r".+\.jsonl")):
         files[p] = "claude"
@@ -317,29 +344,28 @@ def run(days, now=None):
     for p in jsonl_files(codex, re.compile(r"rollout-.+\.jsonl")):
         files[p] = "codex"
     cache = load_cache()
+    empty = not cache["files"]  # no cache, or one of another version
     retained_since = now - max(days, 30) * 86400
-    scan(files, cache, retained_since, {"claude": claude_read, "codex": codex_read})
+    read = scan(files, cache, retained_since, {"claude": claude_read, "codex": codex_read})
     for state in cache["files"].values():
         if state["kind"] == "claude":
             state["entries"] = {k: e for k, e in state.get("entries", {}).items() if e[0] >= retained_since}
         else:
             state["sums"] = {k: e for k, e in state.get("sums", {}).items() if float(k.split("|")[0]) >= retained_since}
-    result = report(cache, cutoff, now)
-    as_of = datetime.fromtimestamp(now, timezone.utc).isoformat().replace("+00:00", "Z")
-    windows = {}
-    for key, span in (("24h", 1), ("7d", 7), ("30d", 30)):
-        start = now - span * 86400
-        totals = result if span == days else report(cache, start, now)
-        window = {
-            "since": datetime.fromtimestamp(start, timezone.utc).isoformat().replace("+00:00", "Z"),
-            "until": as_of,
-            **{provider: totals.get(provider, {"total": 0, "models": [], "unpriced": []})
-               for provider in ("claude", "codex")},
-        }
-        windows[key] = window
-    save_cache(cache)
-    since = datetime.fromtimestamp(cutoff, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    return {"since": since, "days": days, "asOf": as_of, "windows": windows, **result}
+    windows = {"24h": 1, "7d": 7, "30d": 30}
+    totals = reports(cache, sorted({days, *windows.values()}), now)
+    iso = lambda t, **kw: datetime.fromtimestamp(t, timezone.utc).isoformat(**kw).replace("+00:00", "Z")
+    none = {"total": 0, "models": [], "unpriced": []}
+    answer = {
+        "since": iso(now - days * 86400, timespec="seconds"), "days": days, "asOf": iso(now),
+        "windows": {key: {"since": iso(now - span * 86400), "until": iso(now),
+                          **{provider: totals[span].get(provider, none) for provider in ("claude", "codex")}}
+                    for key, span in windows.items()},
+        **totals[days],
+    }
+    if empty or save_due(read):
+        save_cache(cache)
+    return answer
 
 
 # --- Self-test ---------------------------------------------------------------------------------------------
@@ -348,6 +374,8 @@ def self_test():
     global HOME, CACHE
     from unittest.mock import patch
     now = datetime(2026, 11, 5, 12, tzinfo=timezone.utc).timestamp()
+    def unwanted_save(cache):
+        raise AssertionError("The cache must not be saved here")
     iso = lambda days_ago: datetime.fromtimestamp(now - days_ago * 86400, timezone.utc).isoformat().replace("+00:00", "Z")
     with tempfile.TemporaryDirectory() as tmp:
         HOME, CACHE = tmp, f"{tmp}/cache.json"
@@ -413,10 +441,35 @@ def self_test():
         assert periods["claude"] == periods["windows"]["30d"]["claude"]
         cached = load_cache()
         before = json.dumps(cached, sort_keys=True)
-        report(cached, now - 86400, now)
+        reports(cached, (1, 7), now)
         assert json.dumps(cached, sort_keys=True) == before
         run(1, now=now)
         assert run(30, now=now) == periods
+        # A cache saved a moment ago is not saved again: the next run reads the same lines once more and counts them once.
+        def cache_age(seconds):
+            os.utime(CACHE, (time.time() - seconds,) * 2)
+        def cached_offset():
+            return load_cache()["files"][os.path.realpath(f"{proj}/periods.jsonl")]["offset"]
+        saved = cached_offset()
+        cache_age(SAVE_EVERY - 60)
+        with open(f"{proj}/periods.jsonl", "a") as f:
+            f.write(msg("late", "claude-sonnet-5-5", {"input_tokens": 1_000_000}, 0) + "\n")
+        for _ in range(2):
+            assert run(30, now=now)["claude"]["total"] == 2 * 7
+        assert cached_offset() == saved, "a cache saved less than SAVE_EVERY ago stays"
+        with patch.dict(globals(), {"SAVE_BYTES": 10}):
+            run(30, now=now)
+        assert cached_offset() > saved, "a lot read since the last save: saved at once"
+        cache_age(2 * SAVE_EVERY)
+        with patch.dict(globals(), {"save_cache": unwanted_save}):
+            assert run(30, now=now)["claude"]["total"] == 2 * 7  # nothing new: no save, however old the cache is
+        saved = cached_offset()
+        with open(f"{proj}/periods.jsonl", "a") as f:
+            f.write(msg("later", "claude-sonnet-5-5", {"input_tokens": 1_000_000}, 0) + "\n")
+        periods = run(30, now=now)
+        assert periods["claude"]["total"] == 2 * 8 and cached_offset() > saved, "an old cache is saved"
+        cache_age(-3600)
+        assert save_due(1), "a save time in the future (the clock was set back) does not hold the saves"
         with open(CACHE, "w") as f:
             json.dump({"version": 1, "files": {}}, f)
         assert run(30, now=now) == periods

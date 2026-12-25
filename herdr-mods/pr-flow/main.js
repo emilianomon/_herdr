@@ -12,6 +12,7 @@ import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: step
 import { orchestratorAgent } from "./default-agent.js"; // _herdr: PR fix button (installed by bin/tab-namer-install.sh)
 import { models } from "./models.js";
 import { ORCHESTRATOR_DIR, ORC_SPACES, WORKSPACE, refreshSettings } from "./settings.js"; // _herdr: INTEGRATION CONTRACT
+import { workFocus } from "./terminal-icon.js"; // _herdr: the permanent Orchestrator is not the space's terminal
 import { openInVSCode } from "./open-vscode.js"; // _herdr: copied by bin/tab-namer-install.sh
 import { filesColumn, diffPane, FilesSplit, PAINT_ROWS, PAINT_BUDGET } from "./diff-view.js"; // _herdr: the Git diff dialog's view, copied by bin/tab-namer-install.sh
 import { highlighter } from "./syntax.js"; // _herdr: syntax colors of the shown file, copied by bin/tab-namer-install.sh
@@ -110,7 +111,7 @@ function agentList() {
 }
 
 function detailLocation() {
-  const space = spaces().find((s) => s.active), f = focused();
+  const space = spaces().find((s) => s.active), f = workFocus();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
   return { cwd: pane?.cwd || f?.cwd || space?.folder, on, space: space?.id, tab: f?.tab, pane: f?.pane, branch: pane?.branch };

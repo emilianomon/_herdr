@@ -8,22 +8,139 @@ const ROUND_MS = 200_000;
 const pr = (over = {}) => ({ url: URL1, number: 1, state: "OPEN", title: "one", body: "", headRefOid: "abc", headRefName: "feature/x",
   updatedAt: "2026-11-13T10:00:00Z", statusCheckRollup: [], files: [], ...over });
 
-async function setup({ workspace = "/w" } = {}) {
+async function setup({ workspace = "/w", mine = false } = {}) {
   const { createTracker } = await import(pathToFileURL(path.join(__dirname, "tracker.js")).href);
-  const m = { now: Date.parse("2026-11-13T12:00:00Z"), pr: pr(), fails: null, saves: 0, liveSaves: 0, fetched: 0 };
+  const m = { now: Date.parse("2026-11-13T12:00:00Z"), pr: pr(), fails: null, saves: 0, liveSaves: 0, fetched: 0, scans: 0, asked: [], own: [], agents: [] };
+  m.scan = async () => [m.pr];
+  m.discover = async () => null;
+  m.threads = async () => ({ 1: { threads: [], issues: [] } });
   const gh = {
-    repoPrs: async () => [m.pr], repoThreads: async () => ({ 1: { threads: [], issues: [] } }),
+    repoPrs: async () => { m.scans++; return m.scan(); }, repoThreads: async (repo, count) => { m.asked.push(count); return m.threads(); },
+    mine: async () => m.own, discover: async () => m.discover(),
     fetchPr: async () => { m.fetched++; if (m.fails) throw new Error(m.fails); return m.pr; },
     fetchThreads: async () => ({ threads: [], issues: [] }),
   };
   m.tracker = createTracker({
-    gh, now: () => m.now, workspaceRepos: async () => ["o/r"],
-    settings: { pollMs: 30_000, ciWaitMs: 120_000, aiChecks: [], mine: false, workspace },
+    gh, now: () => m.now, remoteOf: async () => "o/r", workspaceRepos: async () => ["o/r"],
+    settings: { pollMs: 30_000, ciWaitMs: 120_000, aiChecks: [], mine, workspace },
     store: { load: () => ({}), save: () => { m.saves++; }, loadLive: () => ({}), saveLive: () => { m.liveSaves++; } },
   });
   m.round = async () => { m.now += ROUND_MS; await m.tracker.tick([]); };
+  // As in the panel: a tick every 30 s.
+  m.run = async (seconds) => { for (let t = 0; t < seconds; t += 30) { m.now += 30_000; await m.tracker.tick(m.agents); } };
   return m;
 }
+
+test("a scanned PR with no agent gets no refresh of its own; the scan brings its changes every 3 minutes", async () => {
+  const m = await setup();
+  await m.run(30);
+  assert.deepEqual([m.scans, m.fetched], [1, 0]);
+  m.pr = pr({ title: "two" });
+  await m.run(150);
+  assert.equal(m.tracker.cards()[0].pr.title, "one");
+  await m.run(30);
+  assert.equal(m.tracker.cards()[0].pr.title, "two");
+  await m.run(1800);
+  assert.deepEqual([m.scans, m.fetched], [12, 0]);
+});
+
+test("a PR with an agent and your own PR keep their refreshes; one outside the workspace too", async () => {
+  const agent = await setup();
+  agent.agents = [{ address: "t1", cwd: "/w/r", branch: "feature/x", status: "idle" }];
+  await agent.run(330);
+  assert.equal(agent.fetched, 9, "every 30 s, but for the two ticks with a scan");
+  const own = await setup({ mine: true });
+  own.own = [URL1];
+  await own.run(330);
+  assert.deepEqual([own.scans, own.fetched], [2, 2], "2 minutes after each scan");
+  own.own = []; // gh.mine() leaves out an account whose search failed
+  await own.run(360);
+  assert.deepEqual([own.scans, own.fetched], [4, 4], "still yours");
+  const outside = await setup({ workspace: null });
+  outside.tracker.track(URL1);
+  await outside.run(270);
+  assert.equal(outside.fetched, 3, "at once, then every 2 minutes");
+});
+
+test("a merged PR leaves the scan and is read at once", async () => {
+  const m = await setup();
+  await m.run(30);
+  m.scan = async () => [];
+  m.pr = pr({ state: "MERGED", mergedAt: new Date(m.now).toISOString() });
+  await m.run(150);
+  assert.equal(m.fetched, 0);
+  await m.run(30);
+  assert.equal(m.fetched, 1, "in the round of the scan that no longer brings it");
+  assert.equal(m.tracker.cards()[0].pr.state, "MERGED");
+});
+
+test("a scan that fails or brings no threads leaves the PR to single refreshes every 2 minutes", async () => {
+  for (const broken of ["scan", "threads"]) {
+    const m = await setup();
+    await m.run(30);
+    m[broken] = async () => { throw new Error("down"); };
+    await m.run(180);
+    assert.equal(m.fetched, 1, `${broken}: in the round of the scan`);
+    await m.run(120);
+    assert.equal(m.fetched, 2, `${broken}: 2 minutes later`);
+  }
+});
+
+test("a PR with more checks than a list holds keeps its single refreshes, which bring all of them", async () => {
+  const m = await setup();
+  const checks = Array.from({ length: 101 }, (_, i) => ({ __typename: "CheckRun", name: `check ${i}`, status: "COMPLETED", conclusion: i < 100 ? "SUCCESS" : "FAILURE" }));
+  m.scan = async () => [pr({ statusCheckRollup: checks.slice(0, 100) })];
+  m.pr = pr({ statusCheckRollup: checks });
+  await m.run(150);
+  assert.equal(m.fetched, 1);
+  assert.equal(m.tracker.cards()[0].pr.statusCheckRollup.length, 101);
+});
+
+test("a scan asks for the threads of the PRs its list holds, and for none in a repo without open PRs", async () => {
+  const m = await setup();
+  m.scan = async () => [];
+  await m.run(30);
+  assert.deepEqual([m.scans, m.asked], [1, []]);
+  m.scan = async () => [pr(), pr({ url: "https://github.com/o/r/pull/2", number: 2 })];
+  m.threads = async () => ({ 1: { threads: [], issues: [] }, 2: { threads: [], issues: [] } });
+  await m.run(180);
+  assert.deepEqual([m.asked, m.fetched], [[2], 0]);
+});
+
+test("the thread call of a repo gives the count to GitHub as a number", async () => {
+  const { createGh } = await import(pathToFileURL(path.join(__dirname, "gh.js")).href);
+  const calls = [];
+  const gh = createGh(async (command, args) => {
+    calls.push(args);
+    return { code: 0, stderr: "", stdout: JSON.stringify({ data: { repository: { pullRequests: { nodes: [] } } } }) };
+  });
+  assert.deepEqual(await gh.repoThreads("o/r", 7), {});
+  const [call] = calls;
+  assert.ok(call.includes("count=7") && call[call.indexOf("count=7") - 1] === "-F");
+  assert.match(call.find((arg) => arg.startsWith("query=")), /\$count:Int!.*first:\$count/s);
+});
+
+test("a scan that works clears an earlier error", async () => {
+  const m = await setup();
+  m.agents = [{ address: "t1", cwd: "/w/r", branch: "no-pr", status: "idle" }];
+  m.discover = async () => { throw new Error("offline"); };
+  await m.run(30);
+  assert.equal(m.tracker.lastError(), "offline");
+  m.discover = async () => null;
+  await m.run(180);
+  assert.equal(m.tracker.lastError(), "");
+});
+
+test("a failed single refresh of a scanned PR is tried again after 2 minutes", async () => {
+  const m = await setup();
+  await m.run(30);
+  m.fails = "rate limit";
+  await m.tracker.refresh(URL1);
+  await m.run(90);
+  assert.equal(m.fetched, 1);
+  await m.run(30);
+  assert.equal(m.fetched, 2);
+});
 
 test("workspace scans write the stores after a change only", async () => {
   const m = await setup();

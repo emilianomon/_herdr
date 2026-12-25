@@ -281,6 +281,9 @@ def cmd_restore(args):
             finally:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
+    if any(m.name.startswith("data/space-notes/") for m in files):
+        subprocess.run([sys.executable, os.path.join(HERDR_DIR, "bin", "space-note.py"), "migrate"], check=False,
+                       env={**os.environ, "HERDR_APP_HOME": home})  # a backup from before the one note
     print(f"✅ restored {len(files)} files. Next: open Herdr, then bin/setup-check.sh --fix")
     return 0
 

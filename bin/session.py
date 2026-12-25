@@ -727,7 +727,7 @@ def claude_session(fg, include_mode=True):
     info = read_json(p) or {}
     if info.get("sessionId") and mtime(p) >= started - 5:
         found.append((mtime(p), info["sessionId"], info.get("cwd"), None, None, None))
-    # bin/statusline.sh writes this on every status line refresh (it follows /clear, /resume, /model, /effort).
+    # bin/statusline.sh writes or touches this on every status line refresh (it follows /clear, /resume, /model, /effort).
     p = os.path.join(APP_HOME, "data/agent-effort/live", f"{pid}.json")
     live = read_json(p) or {}
     if live.get("session_id") and mtime(p) >= started - 5:
@@ -1666,7 +1666,8 @@ def wait_until(addr, test, seconds):
     return None
 
 
-HOLD_REASONS = ("a draft is in its input box", "turn running", "waiting on the user")
+OVERSEER_BUSY, OVERSEER_HELD = "its tick runs", "a shutdown or restore runs"  # bin/overseer.py relaunch
+HOLD_REASONS = ("a draft is in its input box", "turn running", "waiting on the user", OVERSEER_BUSY, OVERSEER_HELD)
 NO_SHELL = "no shell comes back when the agent quits (the terminal runs it directly): left running"
 
 
@@ -1682,7 +1683,8 @@ def relaunch(addr, message=None, interrupt=False, urgent=False, cwd=None):
     interrupt: a running turn is stopped first (hc interrupt);
     message: sent once it is back; a draft in its input box holds it unless urgent. (ok, note, stopped): stopped is
     True once the agent process was ended (a failure then leaves a shell: the note names the resume command); a note in
-    HOLD_REASONS means try again later."""
+    HOLD_REASONS means try again later. The permanent Orchestrator: a new terminal, never another cwd
+    (bin/overseer.py relaunch)."""
     g = hc_get(addr)
     if not g or g.get("state") != "live":
         return False, "terminal gone", False
@@ -1713,7 +1715,12 @@ def relaunch(addr, message=None, interrupt=False, urgent=False, cwd=None):
     if not isinstance(pid, int) or pid <= 1:
         return False, "no agent process", False
     if not shell_returns(g):
-        return False, NO_SHELL, False
+        import overseer  # noqa: PLC0415  (bin/overseer.py imports this module: loaded only here)
+        if not overseer.is_overseer(g):
+            return False, NO_SHELL, False
+        if cwd != (t.get("session_cwd") or t.get("cwd") or (g.get("foreground") or {}).get("cwd")):
+            return False, "the permanent Orchestrator stays in its folder", False
+        return overseer.relaunch(addr, message, interrupt)  # PERMANENT ORCHESTRATOR: its terminal ends with it, Herdr starts a new one
     sh([HC, "keep", addr], timeout=10)
     if not (hc_get(addr) or {}).get("keep"):
         return False, "hc keep is off: the terminal would close with the agent", False
@@ -1813,8 +1820,11 @@ def preflight():
         elif t["kind"] == "shell" and t.get("running"):
             print(f"  ℹ️ {s['name']} / {tab['name']}: {t.get('address')} runs {shlex.join(t['running'])}: comes back as a shell only")
     me = os.environ.get("HC_TERMINAL_ID")
+    import owners  # noqa: PLC0415  (only this report needs it)
     for t in hc_live() or []:
-        if t["address"] not in covered and t["address"] != me:
+        if t.get("name") == owners.OVERSEER:
+            print(f"  ✅ {t['address']} {t['name']}: Herdr brings it back itself, with its conversation")
+        elif t["address"] not in covered and t["address"] != me:
             print(f"  ℹ️ {t['address']} {t.get('name') or '-'} ({t.get('agent') or '-'}) has no tab: not restored")
     if not bad:
         print("  ✅ every agent session can be resumed")

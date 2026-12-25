@@ -44,7 +44,7 @@ const HOME = "/Users/me";
 // A fake machine: `programs` answer exec by the script they're given; fetch always answers 404 (nothing is sent).
 function machine({ found = [], programs = {}, node = "limits", overlay = null, viewport = null } = {}) {
   const m = { now: NOW, store: new Map(), runs: [], fetches: [], execs: [], jobs: [], shared: {}, timers: [], calls: [],
-    overlays: [], closed: [], waiters: [], seq: 0, writes: [], files: new Map(), viewport };
+    overlays: [], closed: [], waiters: [], seq: 0, focuses: 0, rendering: false, writes: [], files: new Map(), viewport };
   const env = {
     // _herdr responsive.js: the layout and the window (fit); no window = no clamping.
     layout: () => ({ id: "root", children: [{ id: "sidebar", size: { px: 268 } }] }),
@@ -104,7 +104,8 @@ function machine({ found = [], programs = {}, node = "limits", overlay = null, v
   const ctx = vm.createContext(env);
   vm.runInContext(src, ctx, { filename: "t3-limits/main.js" });
   const cx = {
-    notify() { m.notified = true; }, stop_propagation() {}, focus_handle: () => ({ focus() {} }),
+    notify() { m.notified = true; }, stop_propagation() {},
+    focus_handle: () => ({ focus() { if (m.rendering) throw new Error("FocusHandle.focus() cannot run during render or layout"); m.focuses++; } }),
     spawn: (fn) => m.jobs.push(fn(cx)),
     timer: { every: (ms, fn) => { const timer = { ms, fn, next: m.now + ms }; m.timers.push(timer); return timer; },
       after: (ms, fn) => { const timer = { ms, fn, next: m.now + ms, once: true }; m.timers.push(timer); return timer; } },
@@ -139,7 +140,8 @@ function machine({ found = [], programs = {}, node = "limits", overlay = null, v
   };
   m.render = () => {
     m.asSubs = Boolean(m.subs) && m.mod === m.subs;
-    try { return (m.tree = m.mod.render(cx)); } finally { m.asSubs = false; }
+    m.rendering = true;
+    try { return (m.tree = m.mod.render(cx)); } finally { m.asSubs = m.rendering = false; }
   };
   m.section = (p) => find(m.render(), `limits-subs-${p}`);
   // A card is drawn only while open: this opens it (no read) and returns it.
@@ -778,7 +780,7 @@ test("Claude: a snapshot older than the windows shown keeps them", async () => {
 test("rotation: the tab shows the Auto rotate switch with its last decision and flips it", async () => {
   const m = accountMachine();
   const status = (enabled) => ({ stdout: JSON.stringify({ runner: { lastTick: m.now - 60000 }, providers: { claude: {
-    enabled, hold: null, decision: { action: "alert", reason: "Work 5h 99%, no free account" },
+    enabled, decision: { action: "alert", reason: "Work 5h 99%, no free account" },
     lastSwitch: { from: "bbbbbbbbbbbb", to: "aaaaaaaaaaaa", at: m.now - 600000, reason: "Side 5h 99%" } } } }) });
   let on = true;
   featurePrograms(m, { "account-rotate.py status": () => status(on),
@@ -795,6 +797,19 @@ test("rotation: the tab shows the Auto rotate switch with its last decision and 
   m.render();
   assert.equal(texts(find(m.tree, "limits-feature-claude-enabled-btn"))[0], "Off");
   assert.ok(!texts(m.section("claude")).join(" ").includes("Rotated to Work"), "no decision line while off");
+});
+
+test("subscriptions: the tab takes the keyboard as it opens, and its first frame draws the whole header", async () => {
+  const m = accountMachine();
+  await m.start();
+  const before = m.focuses, opening = m.openSubs();
+  assert.equal(m.focuses, before + 1, "init() takes the keyboard, so Esc closes the dialog before a click");
+  const first = m.render();
+  assert.ok(["herdr-settings-esc", "herdr-settings-tab-orchestrator", "herdr-settings-tab-subscriptions"].every((id) => find(first, id)));
+  assert.ok(!find(first, "limits-acct-aaaaaaaaaaaa"), "drawn before the accounts are read");
+  await opening;
+  assert.ok(find(m.render(), "limits-acct-aaaaaaaaaaaa"));
+  assert.equal(m.focuses, before + 1, "a redraw never takes the keyboard");
 });
 
 // ACCOUNT FEATURES: every switch starts off (features.py json answers false or nothing), with the terms note above.
@@ -856,7 +871,7 @@ test("an account request whose command reached another copy still runs once", as
 
 test("rotation: a last round older than 5 min shows in the tab", async () => {
   const m = accountMachine();
-  const status = { stdout: JSON.stringify({ runner: { lastTick: m.now - 12 * 60000 }, providers: { claude: { enabled: true, hold: null, decision: { action: "stay", reason: "manual choice held" } } } }) };
+  const status = { stdout: JSON.stringify({ runner: { lastTick: m.now - 12 * 60000 }, providers: { claude: { enabled: true, decision: { action: "stay", reason: "no free account's weekly window ends sooner" } } } }) };
   featurePrograms(m, { "account-rotate.py status": () => status });
   await m.start();
   await m.openSubs();
@@ -865,7 +880,7 @@ test("rotation: a last round older than 5 min shows in the tab", async () => {
 
 test("rotation: no round at all for 5 min shows in the tab", async () => {
   const m = accountMachine();
-  const status = { stdout: JSON.stringify({ runner: { lastTick: null }, providers: { claude: { enabled: true, hold: null, decision: { action: "stay", reason: "manual choice held" } } } }) };
+  const status = { stdout: JSON.stringify({ runner: { lastTick: null }, providers: { claude: { enabled: true, decision: { action: "stay", reason: "no free account's weekly window ends sooner" } } } }) };
   featurePrograms(m, { "account-rotate.py status": () => status });
   await m.start();
   await m.openSubs();

@@ -40,7 +40,7 @@ function fixture(realBranchHelper = false) {
       { terminal: "portal", pane: "portal-pane", tab: "portal", cwd: "/w/portal-1", program }],
     terminals: [{ address: "orc", state: "live" }, { address: "server", parent: "orc", state: "live" }, { address: "portal", parent: "orc", state: "live" }],
   };
-  const env = { div: element, svg: element, image: element, v_flex: element, h_flex: element,
+  const env = { layout: () => null, div: element, svg: element, image: element, v_flex: element, h_flex: element,
     HoverCard: { new: element }, Popup: { new: (_id, trigger) => element().child(trigger) },
     ...integration("/w/herdr", { provider: m.provider }, "/w/orchestrator"), Date: { now: () => m.now },
     spaces: () => m.spaces, panes: () => m.panes, terminals: () => m.terminals,

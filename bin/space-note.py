@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Write or read the Notes of a Herdr space (SPACE NOTES BY AGENTS, AGENTS.md; panel: herdr-mods/space-notes).
+"""Write or read the Note, one for every space (SPACE NOTES BY AGENTS, AGENTS.md; panel: herdr-mods/space-notes).
 
-  space-note.py append [--space S] [TEXT ...]   add TEXT (stdin when no TEXT) at the end, after a blank line
-  space-note.py set    [--space S] [TEXT ...]   replace the whole note (only when the user asks to rewrite it)
-  space-note.py read   [--space S]              print the note (nothing when there is none)
-  space-note.py path   [--space S]              print the note's file path
+  space-note.py append [TEXT ...]              add TEXT (stdin when no TEXT) at the end, after a blank line
+  space-note.py set [--rev REV] [TEXT ...]     replace the whole note; with --rev: only while it still is the text read
+                                               with that rev, else exit 3 and nothing is written
+  space-note.py read [--json]                  print the note (nothing when there is none); --json: {"text", "rev"}
+  space-note.py path                           print the note's file path
+  space-note.py migrate                        move the notes per space of older versions into the one note, each under
+                                               its space's name (bin/tab-namer-install.sh and a backup restore run it)
 
-S = a space id or its exact name; default: the space whose tabs hold $HC_TERMINAL_ID (this terminal).
 Text that starts with `-` (e.g. `---`): put it after `--`, or pipe it on stdin. An empty `set` is refused.
-The note is <app home>/data/space-notes/<space id>.md, listed in index.json there; the panel picks the change up.
-Local spaces only. Prints `space: <name>` on stderr. Exit 1 with the error on stderr.
+The note is <app home>/data/space-notes/note.md; the panel picks a change up. Exit 1 with the error on stderr.
 """
 import argparse
+import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -24,10 +27,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import session as S  # noqa: E402
 
 MAX_BYTES = 1024 * 1024  # the mod's readTextFile limit
-VALID_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class NoteError(Exception):
+    pass
+
+
+class Changed(NoteError):
     pass
 
 
@@ -35,28 +41,13 @@ def notes_dir():
     return os.path.join(S.APP_HOME, "data", "space-notes")
 
 
-def find_space(ls, space=None, terminal=None):
-    """The space dict for `space` (id or exact name), else the one holding `terminal`."""
-    spaces = (ls or {}).get("spaces") or []
-    if space:
-        hits = [s for s in spaces if s.get("id") == space] or [s for s in spaces if s.get("name") == space]
-        if not hits:
-            raise NoteError(f"no space with id or name {space!r}")
-        if len(hits) > 1:
-            raise NoteError(f"{len(hits)} spaces are named {space!r}: pass the space id")
-        found = hits[0]
-    else:
-        if not terminal:
-            raise NoteError("HC_TERMINAL_ID is not set: pass --space")
-        found = next((s for s in spaces for tab in s.get("tabs") or []
-                      if any(t.get("terminal") == terminal for t in tab.get("terminals") or [])), None)
-        if not found:
-            raise NoteError(f"terminal {terminal} is in no space: pass --space")
-    if found.get("machine"):
-        raise NoteError("notes are for local spaces")
-    if not VALID_ID.match(str(found.get("id") or "")):
-        raise NoteError(f"space {found.get('name')!r} has no usable id")
-    return found
+def note_path():
+    return os.path.join(notes_dir(), "note.md")
+
+
+def rev(text):
+    """The state of the note a reader saw; no file and an empty one are the same."""
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:12]
 
 
 def read_text(path):
@@ -95,92 +86,104 @@ def joined(current, text):
     return current.rstrip("\n") + "\n\n" + text + "\n"
 
 
-def parse_index(text):
-    try:
-        value = json.loads(text or "{}")
-    except ValueError:
-        return {}
-    return value if isinstance(value, dict) else {}
-
-
-def ensure_indexed(space_id, name, now_ms=None):
-    """Adds {name, seen} for the space to index.json when missing. The mod writes the index compare-and-set: re-read
-    right before the replace and redo when it changed meanwhile."""
-    path = os.path.join(notes_dir(), "index.json")
-    for _ in range(5):
-        disk = read_text(path)
-        index = parse_index(disk)
-        if isinstance(index.get(space_id), dict):
-            return
-        index[space_id] = {"name": name or "", "seen": now_ms if now_ms is not None else int(time.time() * 1000)}
-        if read_text(path) != disk:
-            continue
-        write_atomic(path, json.dumps(index))
-        return
-    raise NoteError("index.json kept changing: try again")
-
-
-def note_path(space):
-    return os.path.join(notes_dir(), f"{space['id']}.md")
-
-
-def waiting_adoption(index, space, live_ids):
-    """After a restore the space has a new id; the controller moves the old note to it within a few seconds. A write
-    before that would make an entry for the new id and block the adoption (store.js cleanupPlan)."""
-    if space["id"] in index:
-        return False
-    return any(isinstance(e, dict) and e.get("name") == space.get("name") and sid not in live_ids
-               for sid, e in index.items())
-
-
-def write_note(space, text, mode, live_ids=()):
-    os.makedirs(os.path.join(notes_dir(), "trash"), exist_ok=True)
+@contextlib.contextmanager
+def writer():
+    """One script writer at a time (the panel's own writes are compare-and-set)."""
+    os.makedirs(notes_dir(), exist_ok=True)
     with open(os.path.join(notes_dir(), ".lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # one CLI writer at a time (the panel's own writes are compare-and-set)
-        if space.get("name") and waiting_adoption(parse_index(read_text(os.path.join(notes_dir(), "index.json"))),
-                                                  space, set(live_ids)):
-            raise NoteError("this space's restored note is not moved to it yet (the Notes cleanup adopts it by name): try again in a few seconds")
-        return _write_note(space, text, mode)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
-def _write_note(space, text, mode):
-    path = note_path(space)
+def write_note(change):
+    """Write change(current text); it runs again when the panel saved meanwhile."""
+    path = note_path()
     for _ in range(5):
         current = read_text(path)
-        new = joined(current, text) if mode == "append" else (text if text.endswith("\n") or not text else text + "\n")
+        new = change(current)
         if len(new.encode("utf-8")) > MAX_BYTES:
             raise NoteError("the note would pass 1 MiB")
-        if read_text(path) != current:  # the panel saved meanwhile: build on its text
+        if read_text(path) != current:
             continue
         write_atomic(path, new)
-        ensure_indexed(space["id"], space.get("name"))
         return path
     raise NoteError("the note kept changing: try again")
 
 
+def replaced(text, seen=None):
+    def change(current):
+        if seen is not None and rev(current) != seen:
+            raise Changed("the note changed since that read: read it again, then set")
+        return text if text.endswith("\n") else text + "\n"
+    return change
+
+
+def migrate():
+    """Move the notes per space (`<space id>.md`, names in index.json) into the one note; how many had text."""
+    folder = notes_dir()
+    try:
+        files = sorted(f for f in os.listdir(folder) if f.endswith(".md") and not f.startswith(".") and f != "note.md")
+    except FileNotFoundError:
+        return 0
+    index = os.path.join(folder, "index.json")
+    names = S.read_json(index)
+    names = names if isinstance(names, dict) else {}
+    if not files and not os.path.exists(index):
+        return 0
+    with writer():
+        blocks = []
+        for f in files:
+            text = read_text(os.path.join(folder, f))
+            if text and text.strip():
+                e = names.get(f[:-3])
+                blocks.append(f"## {(e.get('name') if isinstance(e, dict) else None) or f[:-3]}\n\n" + text.strip("\n"))
+
+        def change(current):
+            for block in blocks:
+                if not re.search(rf"(?:\A|\n\n){re.escape(block)}(?=\s*\Z|\n\n## )", current or ""):  # a backup restored twice
+                    current = joined(current, block)
+            return current
+        if blocks:
+            write_note(change)
+        os.makedirs(os.path.join(folder, "trash"), exist_ok=True)
+        for f in files:
+            os.replace(os.path.join(folder, f), os.path.join(folder, "trash", f"{f[:-3]}-{int(time.time() * 1000)}.md"))
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(index)
+    return len(blocks)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Write or read the Notes of a Herdr space.")
-    parser.add_argument("command", choices=["append", "set", "read", "path"])
-    parser.add_argument("--space", help="space id or exact name (default: this terminal's space)")
-    parser.add_argument("text", nargs="*")
+    parser = argparse.ArgumentParser(description="Write or read the Note, one for every space.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("read").add_argument("--json", action="store_true")
+    sub.add_parser("path")
+    sub.add_parser("migrate")
+    sub.add_parser("append").add_argument("text", nargs="*")
+    p = sub.add_parser("set")
+    p.add_argument("--rev")
+    p.add_argument("text", nargs="*")
     args = parser.parse_args(argv)
     try:
-        ls = S.herdr_ls()
-        if ls is None:
-            raise NoteError("herdr-app ls did not answer")
-        space = find_space(ls, args.space, os.environ.get("HC_TERMINAL_ID"))
-        print(f"space: {space.get('name')}", file=sys.stderr)
         if args.command == "path":
-            print(note_path(space))
+            print(note_path())
         elif args.command == "read":
-            sys.stdout.write(read_text(note_path(space)) or "")
+            text = read_text(note_path()) or ""
+            sys.stdout.write(json.dumps({"text": text, "rev": rev(text)}) + "\n" if args.json else text)
+        elif args.command == "migrate":
+            moved = migrate()
+            if moved:
+                print(f"{moved} space note{'' if moved == 1 else 's'} moved into the one note")
         else:
             text = " ".join(args.text) if args.text else sys.stdin.read()
             if not text.strip():
                 raise NoteError(f"nothing to {args.command}")
-            live = [s.get("id") for s in ls.get("spaces") or []]
-            print(write_note(space, text, args.command, live))
-    except (NoteError, OSError) as e:
+            with writer():
+                print(write_note(replaced(text, args.rev) if args.command == "set" else lambda current: joined(current, text)))
+    except Changed as e:
+        print(f"space-note: {e}", file=sys.stderr)
+        return 3
+    except (NoteError, OSError, UnicodeError) as e:
         print(f"space-note: {e}", file=sys.stderr)
         return 1
     return 0

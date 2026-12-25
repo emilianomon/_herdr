@@ -28,6 +28,11 @@ const LABELS = {
   "tab-namer.freeze-mark": "Freeze mark (lag log)",
   "tab-namer.review": "Review the shown space",
   "tab-namer.questions": "Questions (answer pending)",
+  "tab-namer.feedbacks": "Feedbacks (Orchestrator warnings)",
+  "herdr-tabs.toggle-review": "Review the shown space",
+  "herdr-tabs.toggle-questions": "Questions (answer pending)",
+  "herdr-tabs.toggle-feedbacks": "Feedbacks (Orchestrator warnings)",
+  "herdr-tabs.toggle-overseer": "Overseer / Notes",
   "herdr-tabs.palette": "Actions (Review: Push)",
   "herdr-responsive.toggle-sidebar": "Show or hide the sidebar",
   // shipped
@@ -81,12 +86,12 @@ const RANGES = [
 // First match wins; the order is the order shown.
 const GROUPS = [
   ["navigation", /^mod\.open:herdr-picker$|^herdr-(spaces|tabs)\.(prev|next)$|^tab-namer\.(last|prev)-tab$|^app\.palette$|^herdr-tabs\.palette$/],
-  ["tabs", /^tab\.|^tab-namer\.(close-tab|reopen-closed)$|^herdr-tabs\./],
+  ["tabs", /^tab\.|^tab-namer\.(close-tab|reopen-closed)$|^herdr-tabs\.(?!toggle-)/],
   ["spaces", /^space\./],
   ["panes", /^pane\.|^tab-namer\.close-pane$/],
   ["agents", /^agent\.|^tab-namer\.(orc-tab|next-notice)$/],
   ["terminal", /^terminal\.|^send:/],
-  ["panels and tools", /^tab-namer\.|^mod\.open:/],
+  ["panels and tools", /^tab-namer\.|^herdr-tabs\.toggle-|^mod\.open:/],
   ["window", /./],
 ];
 

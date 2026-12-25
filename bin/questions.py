@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """QUESTIONS FEED (herdr-dev skill, references/panels.md): every live agent terminal that waits on the user, as one
-normalized item per terminal, and the keys that answer it (mod herdr-questions, the Questions dialog, Cmd+E).
+normalized item per terminal, and the keys that answer it (mod herdr-questions, the Questions dialog, Cmd+Shift+E).
 
   questions.py scan [--json]                          read-only: the pending items
   questions.py scan --children [--json]               read-only, run by an Orchestrator: the items of the agents it owns
@@ -381,7 +381,7 @@ def build_item(row, g, screen, entries=None, allow_child=False):
     status = g.get("status") if isinstance(g.get("status"), dict) else {"state": row.get("status")}
     state = status.get("state") or row.get("status")
     asker = allow_child or not row.get("owner")
-    base = {"terminal": row.get("address"), "name": row.get("name") or "", "where": row.get("where") or "",
+    base = {"terminal": row.get("address"), "name": row.get("name") or "", "where": place(row),
             "harness": harness, "orc": bool(row.get("orc")), "top": not row.get("parent_live"),
             "at": g.get("status_ms") or 0, "title": status.get("msg") or "", "detail": "", "source": "screen",
             "questions": []}
@@ -605,6 +605,11 @@ def read_set(addr):
         return None
 
 
+def place(row):
+    """"<space> / <tab>" of a terminal; the permanent Orchestrator has neither: the app calls it the Overseer."""
+    return "overseer / overseer" if row.get("name") == owners.OVERSEER else row.get("where") or ""
+
+
 def set_item_of(row):
     """The set item of an Orchestrator row with a published set, else None. Read-only."""
     if not is_orchestrator(row.get("cwd")):
@@ -612,7 +617,7 @@ def set_item_of(row):
     s = read_set(row.get("address"))
     if not s:
         return None
-    item = {"terminal": row.get("address"), "name": row.get("name") or "", "where": row.get("where") or "",
+    item = {"terminal": row.get("address"), "name": row.get("name") or "", "where": place(row),
             "harness": harness_of_agent(row.get("agent")) or "claude", "orc": True, "top": not row.get("parent_live"),
             "at": s["at"], "title": s["title"], "detail": s["intro"], "source": "file", "kind": "set", "set": s["id"],
             "questions": s["questions"]}
@@ -1008,7 +1013,7 @@ def main(argv):
             print(f"bad question set: {e}")
             return 2
         print(f"question set {s['id']} ({len(s['questions'])} questions): {path}")
-        print("The user answers it in the Questions panel (Cmd+E); the answers arrive as one line with a file path.")
+        print("The user answers it in the Questions panel (Cmd+Shift+E); the answers arrive as one line with a file path.")
         return 0
     if args.cmd == "scan":
         try:

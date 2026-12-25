@@ -113,14 +113,14 @@ const SUBS_KEY = "t3-limits.accounts-seq", SUBS_TAKEN = "t3-limits.accounts-take
 // The switches of each provider: [feature, label, what it does]. Off until the user turns one on (ACCOUNT FEATURES).
 const FEATURE_ROWS = {
   claude: [
-    ["enabled", "Auto rotate", "Use the account whose weekly window ends first; move on at 99% of its 5h or weekly window"],
+    ["enabled", "Auto rotate", "Use the account whose weekly window ends first; move on at 99% of its 5h or weekly window; a Use click lasts until the next round"],
     ["resume", "Auto resume", "Continue sessions a usage limit stopped as soon as an account is free"],
     ["resetCredits", "Reset credits", "Read each account's free limit resets; one is used only after your confirm"],
     ["ccSwitch", "Import from CC Switch", "Offer CC Switch's Claude accounts for import"],
     ["approveMoves", "Answer account-move dialogs", "Approve session moves between stored accounts of one organization"],
   ],
   codex: [
-    ["enabled", "Auto rotate", "Use the account whose weekly window ends first; move on at 99% of its 5h or weekly window"],
+    ["enabled", "Auto rotate", "Use the account whose weekly window ends first; move on at 99% of its 5h or weekly window; a Use click lasts until the next round"],
     ["resume", "Auto resume", "Continue sessions a usage limit stopped as soon as an account is free"],
     ["resetCredits", "Reset credits", "Show each account's free rate limit resets; one is used only after your confirm"],
   ],
@@ -580,6 +580,7 @@ export default class Limits extends View {
       this.menuShut = null;
       this.menuFocus = cx.focus_handle();
       this.handle = cx.focus_handle();
+      this.handle.focus();
       this.features = null;
       this.startedAt = Date.now();
       this.lastRequest = shared(REQUEST_KEY)?.seq ?? null;
@@ -1485,7 +1486,6 @@ export default class Limits extends View {
       const d = r.decision, last = r.lastSwitch, parts = [];
       if (last?.at && now - last.at < DAY) parts.push(`Rotated to ${label(last.to)} ${ago(last.at, now)}: ${last.reason}`);
       if (d && ["alert", "wait", "idle"].includes(d.action)) parts.push(d.reason);
-      if (r.hold) parts.push("your choice is held until it reaches 99% of its 5h or weekly window");
       return parts.join(" · ") || null;
     };
     // Local change: AUTO RESUME: what it did in the last hour and what still waits for a free account.
@@ -1562,8 +1562,6 @@ export default class Limits extends View {
       const body = v_flex().gap(18).text_size(12)
         .child(div().text_size(11.5).text_color(t.muted).child(TERMS_NOTE))
         .children(PROVIDERS.map(section));
-      // The frame takes the keyboard once, so Esc closes the dialog before anything was clicked.
-      if (!this.focused) { this.focused = true; this.handle.focus(); }
       return settingsFrame({ t, tab: "subscriptions", body, id: "limits-subscriptions", handle: this.handle });
     }
 

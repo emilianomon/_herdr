@@ -365,14 +365,20 @@ export default class AppLink extends View {
     this.branchCwd = null;
     this.reading = false;
     this.readApps(cx);
-    cx.timer.every(BRANCH_EVERY_MS, (cx) => { this.readApps(cx); this.readBranch(cx); this.readTransfer(cx); this.readAutoPlan(cx); });
+    cx.timer.every(BRANCH_EVERY_MS, (cx) => {
+      const p = this.me(); // read once for all of them: each read converts every pane of the app
+      this.readApps(cx);
+      this.readBranch(cx, p);
+      this.readTransfer(cx, p);
+      this.readAutoPlan(cx, p);
+    });
     cx.spawn(async (cx) => {
       for (;;) {
         onCommand(await nextCommand());
         cx.notify();
       }
     });
-    this.readBranch(cx);
+    this.readBranch(cx, this.me());
     this.linksSeen = -1;
     const reg = (cx) => readLinks().then(() => {
       if (this.linksSeen === linksVersion) return;
@@ -392,9 +398,9 @@ export default class AppLink extends View {
     read.then(() => { if (installed.size) try { cx.notify(); } catch { /* build reloaded */ } });
   }
 
-  // Reads the branch of the pane's current folder; redraws only when it changed.
-  readBranch(cx) {
-    const cwd = this.me()?.cwd;
+  // Reads the branch of the current folder of pane p; redraws only when it changed.
+  readBranch(cx, p) {
+    const cwd = p?.cwd;
     if (this.reading || !cwd) return;
     this.reading = true;
     headerBranch(cwd)
@@ -409,8 +415,7 @@ export default class AppLink extends View {
   }
 
   // Redraws when this pane's auto-approve state changed outside its own button (the Spaces switch, a prune).
-  readAutoPlan(cx) {
-    const p = this.me();
+  readAutoPlan(cx, p) {
     const key = p?.terminal ? `${shared(AUTO_PLANS) !== false}|${plansOffList().includes(p.terminal)}` : "";
     if (key === this.autoPlanKey) return;
     const first = this.autoPlanKey === undefined;
@@ -419,8 +424,7 @@ export default class AppLink extends View {
   }
 
   // Status files of this pane's agent (and of every transfer this module started).
-  readTransfer(cx) {
-    const p = this.me();
+  readTransfer(cx, p) {
     const mine = p?.terminal && harnessOf(p) && (inTaskClone(p.cwd) || inOrchestratorDir(p.cwd)) ? [p.terminal] : [];
     // Redraw once Herdr's agent icons have loaded (the first draw may have none).
     const iconsReady = Boolean(KNOWN?.length) && !this.iconsDrawn;

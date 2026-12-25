@@ -6,7 +6,7 @@
 // Resting the pointer on a tab opens the terminal hover card of its terminal below it (./hover-summary.js).
 // Source: _herdr/herdr-mods/herdr-tabs, installed by bin/tab-namer-install.sh. Re-clone (mod.clone {name: "tabs"}) if the shipped tabs mod changes.
 import { View, div, svg, image } from "gpui-kit";
-import { terminalIcon, isOrchestratorTerminal, questionOwners, displayProgram, isAgentPane } from "./terminal-icon.js";
+import { terminalIcon, isOrchestratorTerminal, questionOwners, displayProgram, isAgentPane, isOverseer, overseerTerminal, notesIcon, notesName, workFocus, keepWorkPane } from "./terminal-icon.js";
 import { h_flex, v_flex } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
 import { spaces, panes, run, exec, openOverlay, closeOverlay, props, keys, theme, window, shared, setShared, layout, settings, focused, nextCommand } from "herdr";
@@ -14,10 +14,13 @@ import { isPinned, setPin, closeTab, clampIndex, isShownTab } from "./tab-pins.j
 import { HoverSummaries, sidebarSnapshot, orchestratorsOf, openOrchestratorShortcut, rowActions, rowActionItems, rowOrc } from "./hover-summary.js";
 import { FollowScroll } from "./follow-scroll.js";
 import { agentNameBadge } from "./agent-rows.js"; // _herdr: AGENT NAME BADGE
-import { panelOnDemand, isCompact, isPhone, region, setRegion, openPanel, closePanel, fit, fitDialog, responsiveCommand, toggleSidebar, panelShows, viewOf, setView, askFocus } from "./responsive.js"; // _herdr: RESPONSIVE MODES, PANEL VIEWS
+import { panelOnDemand, isCompact, isPhone, region, setRegion, openPanel, selectPanel, closePanel, fit, fitDialog, responsiveCommand, toggleSidebar, panelShows, viewOf, setView, askFocus } from "./responsive.js"; // _herdr: RESPONSIVE MODES, PANEL VIEWS
 import { toggleQuestions, questionsOpen } from "./questions.js"; // _herdr: QUESTIONS FEED (the Questions button)
+import { FeedbackReader, toggleFeedbacks, feedbackItems, FEEDBACKS_OPEN, FEEDBACK_CARDS, FEEDBACK_DRAFTS } from "./feedbacks.js"; // _herdr: ORCHESTRATOR FEEDBACKS
+import { hasOrchestrator, refreshSettings } from "./settings.js"; // _herdr: ORCHESTRATOR FEEDBACKS show only with an Orchestrator folder
 import { openReviewWithChat, orphanChats, pruneChats } from "./review-chat.js"; // _herdr: REVIEW CHAT
 import { spaceIcon } from "./space-icon.js"; // _herdr: SPACE LOGO
+import { NOTES_DIALOG, TERMINAL_KEYS, openNotesDialog, closeNotesDialog, syncNotesPanel } from "./notes-view.js"; // _herdr: NOTES VIEW
 const QUESTIONS = "herdr-questions.open"; // questions.js OPEN (no `as` alias: check-tabs.cjs concatenates the sources): { overlay, seen }
 
 // _herdr: REVIEW DIALOG (git-graph review.js, same names): its open flag { overlay, space, seen } (refreshed every 15 s,
@@ -26,7 +29,7 @@ const REVIEW = "git-graph.review", REVIEW_STEP = "git-graph.review-step", REVIEW
 const reviewOpen = (flag, now = Date.now()) => (flag && typeof flag.seen === "number" && now - flag.seen < REVIEW_FRESH_MS ? flag : null);
 const PICKER_MODE = "herdr-picker.mode"; // herdr-picker MODE: Cmd+Shift+P opens it in actions mode
 // _herdr: REVIEW BUTTON: the focused terminal's cwd is checked for a git work tree at most
-// every 30 s (GIT TERMINAL ONLY, as Cmd+R).
+// every 30 s (GIT TERMINAL ONLY, as Cmd+Shift+R).
 const GIT_RECHECK_MS = 30000;
 async function inGitRepo(cwd) {
   if (!cwd) return false;
@@ -35,13 +38,12 @@ async function inGitRepo(cwd) {
     return r?.code === 0 && String(r.stdout ?? "").trim() === "true";
   } catch { return false; }
 }
-// _herdr: PANEL VIEWS (spec: herdr-dev panels.md): Notes, Review and Questions show
+// _herdr: PANEL VIEWS (spec: herdr-dev panels.md): Notes, Review, Questions and Feedbacks show
 // contained (their side panel child) or expanded (their dialog), in the view used last (responsive.js viewOf). This
-// copy runs every switch: commands toggle-<item> (the buttons; Cmd+R / Cmd+E through tab-namer), show-<item> (the
+// copy runs every switch: commands toggle-<item> (the buttons; Cmd+Shift+R / E / F), show-<item> (the
 // Cmd+Shift+P actions: open, never close), expand-<item> / collapse-<item> (the items' own header buttons).
-const VIEW_COMMAND = /^(toggle|show|expand|collapse)-(notes|review|questions)$/;
+const VIEW_COMMAND = /^(toggle|show|expand|collapse)-(notes|review|questions|feedbacks)$/;
 const REVIEW_PANEL = "git-graph.review-panel"; // the contained Review's { space, focus, busy } (review.js, written on a change)
-const NOTES_DIALOG = "space-notes.dialog"; // { overlay, at } of the expanded Notes (space-notes props.view "dialog")
 
 // _herdr: SPACE LOGO: the space colors of the Spaces list (herdr-spaces MARK, shared `space.colors`, default ansi6), for
 // the letter avatar of a space with no favicon.
@@ -53,6 +55,13 @@ const spaceColor = (t, s) => {
 
 // _herdr: the key bound to an action, for the menu hints.
 const shortcut = (action) => keys().find((b) => b.section === "global" && b.action === action)?.keys ?? "";
+// PANEL BUTTONS: a key in a button's tooltip: "cmd-shift-e" as ⇧⌘E on macOS, elsewhere (or a key with a name) as written.
+const GLYPHS = { ctrl: "⌃", alt: "⌥", shift: "⇧", cmd: "⌘" };
+function keyHint(combo) {
+  const held = combo.split("-"), key = held.pop();
+  if (window()?.platform !== "macos" || key.length !== 1 || held.some((m) => !GLYPHS[m])) return combo;
+  return Object.keys(GLYPHS).filter((m) => held.includes(m)).map((m) => GLYPHS[m]).join("") + key.toUpperCase();
+}
 
 
 function find(node, id) {
@@ -110,6 +119,10 @@ export default class Tabs extends View {
       this.pruning = true;
       pruneChats().finally(() => { this.pruning = false; });
     });
+    if (!props()?.panelMenu) { // _herdr: ORCHESTRATOR FEEDBACKS: this always-shown copy reads the cards for every mod
+      this.feedbackReader = new FeedbackReader();
+      this.feedbackReader.start(cx);
+    }
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
@@ -137,6 +150,8 @@ export default class Tabs extends View {
         if (command === "dismiss-alias") this.dismissAlias(true);
         const view = VIEW_COMMAND.exec(command);
         if (view) this.viewCommand(view[1], view[2]);
+        if (command === "show-overseer") this.showOverseer();
+        if (command === "toggle-overseer") this.toggleOverseer();
         if (command === "close-notes" && this.notesDialog()) this.closeDialog("notes"); // the Notes dialog's Esc / outside press: never opens
         // _herdr: Cmd+1..9 (keys herdr-tabs.tab-1..9): the strip item at that place (aliases, then tabs).
         const index = /^tab-(\d+)$/.exec(command)?.[1];
@@ -183,7 +198,8 @@ export default class Tabs extends View {
 
   // _herdr: REVIEW BUTTON: read whether the focused terminal sits in a git repo, when unknown or older than 30 s.
   checkGit(cx) {
-    const cwd = focused()?.cwd;
+    keepWorkPane();
+    const cwd = workFocus()?.cwd;
     // Focus moved to another pane (also within the same tab): redraw, so the button shows that cwd's cached answer.
     if (cwd !== this.gitFocus) { this.gitFocus = cwd; cx?.notify?.(); }
     if (!cwd) return;
@@ -201,7 +217,7 @@ export default class Tabs extends View {
   // _herdr: REVIEW BUTTON: true when the focused terminal of a shown local space is known to sit in a git repo.
   reviewReady() {
     const space = spaces().find((s) => s.active);
-    const cwd = focused()?.cwd;
+    const cwd = workFocus()?.cwd;
     return Boolean(space && !space.machine && cwd && this.gitCwd.get(cwd)?.git);
   }
 
@@ -215,6 +231,7 @@ export default class Tabs extends View {
   itemOpen(item) {
     if (item === "review") return Boolean(reviewOpen(shared(REVIEW)));
     if (item === "questions") return Boolean(questionsOpen(shared(QUESTIONS)));
+    if (item === "feedbacks") return Boolean(questionsOpen(shared(FEEDBACKS_OPEN)));
     return Boolean(this.notesDialog());
   }
 
@@ -224,13 +241,14 @@ export default class Tabs extends View {
   }
 
   viewCommand(kind, item) {
+    if (item === "feedbacks" && !hasOrchestrator()) return;
     if (kind === "toggle") this.toggleItem(item);
     else if (kind === "show") {
       // An action that names the item (Cmd+Shift+P, a space row's Review): no git check, never a close.
       if (panelShows(item)) askFocus(item);
       else if (!this.itemOpen(item)) this.toggleItem(item, false);
     } else if (kind === "expand") {
-      if (item === "questions") return; // PANEL VIEWS: Questions shows only contained (a phone: its full-window view)
+      if (item === "questions" || item === "feedbacks") return; // PANEL VIEWS: they show only contained (a phone: their full-window view)
       // The contained copy handed its state over (VIEW_CARRY) before it ran this. Not while its Push runs (it would stop).
       if (item === "review" && panelShows("review") && shared(REVIEW_PANEL)?.busy) return;
       setView(item, "dialog");
@@ -243,7 +261,7 @@ export default class Tabs extends View {
     }
   }
 
-  // A button, Cmd+R or Cmd+E: an open dialog closes, a shown panel item gives the panel back, else the item opens
+  // A button or its key (Cmd+Shift+R / E / F): an open dialog closes, a shown panel item gives the panel back, else the item opens
   // in its view. The Review opens only for a local space whose shown terminal is in a git repo (GIT TERMINAL ONLY).
   // `git` false: the Review opens without the check (an action that names it).
   toggleItem(item, git = true) {
@@ -263,7 +281,7 @@ export default class Tabs extends View {
 
   // GIT TERMINAL ONLY: `then` runs once the focused terminal of the shown local space is known to sit in a git repo.
   withGit(then) {
-    const space = spaces().find((s) => s.active), cwd = focused()?.cwd;
+    const space = spaces().find((s) => s.active), cwd = workFocus()?.cwd;
     if (!space || space.machine || !cwd) return;
     if (this.gitCwd.get(cwd)?.git) { then(); return; }
     if (this.gitChecking) return;
@@ -281,15 +299,37 @@ export default class Tabs extends View {
   }
 
   // The item in the side panel (the layout panel in wide mode, the panel overlay in medium and tablet); its copy takes
-  // the keyboard (askFocus).
+  // the keyboard (askFocus; the Notes only read the note again: FORMATTED NOTE).
   showInPanel(item) {
     // Another item's modal dialog would cover it: that dialog closes first; one that stays (a Push runs in the Review
     // dialog) keeps this item in its dialog, above it.
-    for (const other of ["review", "questions", "notes"]) {
+    for (const other of ["review", "questions", "feedbacks", "notes"]) {
       if (other !== item && this.itemOpen(other) && !this.closeDialog(other)) { this.openDialog(item); return; }
     }
     openPanel(item);
     askFocus(item);
+  }
+
+  // PERMANENT ORCHESTRATOR: a question card's Open and a notification click: the Notes in their view, the keyboard in its
+  // terminal.
+  showOverseer() {
+    const terminal = overseerTerminal();
+    if (!terminal) return;
+    keepWorkPane();
+    if (!this.itemOpen("notes") && !panelShows("notes")) {
+      if (viewOf("notes") === "dialog" || !this.canPanel("notes")) this.openDialog("notes");
+      else this.showInPanel("notes");
+    } else setShared(TERMINAL_KEYS, Date.now()); // the note may hold the keyboard: it gives it back (space-notes)
+    run("pane.focus", { terminal });
+  }
+
+  // OVERSEER KEY (Cmd+Shift+G): as show-overseer; again, it closes and the shown tab's terminal (or alias) has the keyboard again.
+  toggleOverseer() {
+    const terminal = overseerTerminal();
+    if (terminal && !this.itemOpen("notes") && !panelShows("notes")) { this.showOverseer(); return; }
+    const had = terminal && focused()?.terminal === terminal, alias = this.alias?.terminal, pane = workFocus()?.pane;
+    this.toggleItem("notes");
+    if (had && (alias || pane)) run("pane.focus", alias ? { terminal: alias } : { pane });
   }
 
   // Leave a contained item: in wide mode the space's panel shown before it comes back (PANEL ALWAYS OPEN), else the panel
@@ -304,17 +344,17 @@ export default class Tabs extends View {
     const has = (id) => (body?.children ?? []).some((c) => c.id === id);
     const prev = space ? this.panelPrev[space.id] : null;
     const back = prev && prev !== item && has(prev) ? prev : item !== "pr" && has("pr") ? "pr" : null;
-    if (back) run("layout.select", { stack: "panel-body", child: back });
+    if (back) selectPanel(back);
   }
 
   openDialog(item) {
     if (item === "review") this.openReviewDialog();
     else if (item === "questions") {
       if (!questionsOpen(shared(QUESTIONS))) toggleQuestions(this.questionsApi());
+    } else if (item === "feedbacks") {
+      if (!this.itemOpen(item)) toggleFeedbacks(this.questionsApi());
     } else if (!this.notesDialog()) {
-      // The expanded Notes: space-notes as a full-window dialog with the dialog margin (it draws it; DIALOG MARGIN).
-      const overlay = openOverlay({ mod: "space-notes", kind: "dialog", width: 1, height: 1, frame: "none", props: { view: "dialog" } });
-      setShared(NOTES_DIALOG, { overlay: overlay ?? null, at: Date.now() });
+      openNotesDialog();
     }
   }
 
@@ -339,9 +379,11 @@ export default class Tabs extends View {
       if (flag) { setShared(REVIEW, null); if (flag.overlay) closeOverlay(flag.overlay); }
     } else if (item === "questions") {
       if (questionsOpen(shared(QUESTIONS))) toggleQuestions(this.questionsApi());
+    } else if (item === "feedbacks") {
+      if (this.itemOpen(item)) toggleFeedbacks(this.questionsApi());
     } else {
-      const d = this.notesDialog();
-      if (d) { setShared(NOTES_DIALOG, null); try { closeOverlay(d.overlay); } catch { /* already gone */ } }
+      if (this.notesDialog()) closeNotesDialog();
+      syncNotesPanel();
     }
     return true;
   }
@@ -358,7 +400,14 @@ export default class Tabs extends View {
       const record = snapshot.byAddress.get(p.terminal), owner = owners.ownerOf(p.terminal);
       if (!owner || (record?.report?.kind !== "question" && (owner !== record?.parent || snapshot.children.has(p.terminal)))) seen.add(p.terminal);
     }
+    // The permanent Orchestrator has no pane: each of its dialogs is for the user.
+    for (const t of snapshot.terminals) if (isOverseer(t) && !t.address.includes("/") && t.status === "blocked") seen.add(t.address);
     return seen.size;
+  }
+
+  // _herdr: ORCHESTRATOR FEEDBACKS: how many warnings are open (the button's badge).
+  openFeedbacks() {
+    return feedbackItems(shared(FEEDBACK_CARDS), shared(FEEDBACK_DRAFTS)).length;
   }
 
   // _herdr: The strip: aliases, then the tabs (Cmd+1..9, Cmd+Option+Left/Right).
@@ -452,7 +501,7 @@ export default class Tabs extends View {
     if (!space || !panel) return;
     if (panel.hidden && !panelOnDemand()) run("layout.show", { id: "panel" });
     if (body?.active && !enabled.includes(body.active)) { // a removed panel (Diff "changes", Files "files", Git "graph"): show PR
-      run("layout.select", { stack: "panel-body", child: "pr" });
+      selectPanel("pr");
       return;
     }
     const now = body?.active ?? null;
@@ -461,7 +510,7 @@ export default class Tabs extends View {
       const stored = this.panels[space.id] ?? null, want = enabled.includes(stored) ? stored : null;
       if (want && want !== now) {
         this.pending = { want, until: Date.now() + 1000 };
-        run("layout.select", { stack: "panel-body", child: want });
+        selectPanel(want);
         return;
       }
     }
@@ -509,8 +558,8 @@ export default class Tabs extends View {
           .child(div().text_size(11).text_color(t.dim).child(hint)))));
   }
 
-  // _herdr: RESPONSIVE MODES: the phone "Panels" menu (Notes, Review, Questions, PR, Jobs with their badges), a popup
-  // copy of this mod. Review and Questions open their dialog (PANEL VIEWS: one view on a phone).
+  // _herdr: RESPONSIVE MODES: the phone "Panels" menu (Notes, Questions, Feedbacks, Review, PR, Jobs with their badges), a
+  // popup copy of this mod. Review, Questions and Feedbacks open their dialog (PANEL VIEWS: one view on a phone).
   panelMenu(t) {
     const root = layout();
     const openPrs = Number(shared("pr-flow.open") ?? 0);
@@ -518,17 +567,18 @@ export default class Tabs extends View {
     const active = spaces().find((s) => s.active), local = Boolean(active && !active.machine);
     const off = (id) => id === "review" && !this.reviewReady() && !reviewOpen(shared(REVIEW));
     const items = [
-      ["notes", "Notes", "mods/space-notes/notebook-pen.svg", null],
+      ["notes", notesName(), notesIcon(), null],
       ["questions", "Questions", "mods/herdr-questions/message-circle-question.svg", badge(this.blockedQuestions(sidebarSnapshot()))],
+      ["feedbacks", "Feedbacks", "mods/herdr-feedbacks/message-circle-warning.svg", badge(this.openFeedbacks())], // ORCHESTRATOR FEEDBACKS
       ["review", "Review", "mods/workspace-chrome/git-compare.svg", null], // REVIEW BUTTON: local space; off outside git
       ["pr", "PR", "mods/herdr-tabs/rocket.svg", badge(openPrs)],
       ["jobs", "Jobs", "mods/herdr-jobs/clock.svg", null],
-    ].filter(([id]) => id === "questions" || (id === "review" ? local : Boolean(find(root, id))));
+    ].filter(([id]) => id === "questions" || (id === "feedbacks" ? hasOrchestrator() : id === "review" ? local : Boolean(find(root, id))));
     return v_flex().w_full().p(5).bg(t.popover).text_size(12.8)
       .children(items.map(([id, label, icon, count]) => h_flex().id(`pm-${id}`).h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
         .when(off(id), el => el.opacity(0.5))
         .when(!off(id), el => el.hover(s => s.bg(t.hover))
-          .on_click(() => { closeOverlay(props().overlay); if (["review", "questions"].includes(id)) run(`herdr-tabs.toggle-${id}`); else openPanel(id); }))
+          .on_click(() => { closeOverlay(props().overlay); if (["review", "questions", "feedbacks"].includes(id)) run(`herdr-tabs.toggle-${id}`); else openPanel(id); }))
         .child(svg(icon).size(14).flex_none().text_color(t.muted))
         .child(div().flex_1().child(label))
         .when(count != null, el => el.child(h_flex().h(15).min_w(15).px(4).rounded(99).items_center().justify_center()
@@ -537,6 +587,7 @@ export default class Tabs extends View {
 
   render(cx) {
     beginSpinners(this.spin); // _herdr
+    refreshSettings();
     const t = theme();
     if (props()?.tabMenu) return this.tabMenu(t, props().tabMenu);
     if (props()?.panelMenu) return this.panelMenu(t);
@@ -608,9 +659,9 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    // _herdr: only our panels: "notes" (space-notes), the contained "review" and "questions" (PANEL VIEWS),
+    // _herdr: only our panels: "notes" (space-notes), the contained "review", "questions" and "feedbacks" (PANEL VIEWS),
     // "pr" (pr-flow) and "jobs"; the shipped Files and Diff panels and the Git panel are removed.
-    const enabled = ["notes", "review", "questions", "pr", "jobs"];
+    const enabled = ["notes", "review", "questions", ...(hasOrchestrator() ? ["feedbacks"] : []), "pr", "jobs"];
     this.syncPanel(space, panel, body, enabled);
     // _herdr: ICONS ONLY: every width shows the icon alone, the label as tooltip. Outside wide the shown panel's button
     // hides it again (on demand there; medium and tablet: the panel overlay, PANEL OVERLAY).
@@ -631,8 +682,8 @@ export default class Tabs extends View {
       return badge != null ? [h_flex().absolute().right(-3).bottom(-3).h(13).min_w(13).px(3).rounded(99)
         .items_center().justify_center().bg(t.working).text_color(t.background).text_size(9).font_semibold().child(badge)] : [];
     }
-    // _herdr: PANEL VIEWS: Notes, Review and Questions open in their view (toggleItem); selected while shown in
-    // either; `off`: dimmed, no click (Review outside a git repo). ICONS ONLY: the label is the tooltip (`tip`).
+    // _herdr: PANEL VIEWS: Notes, Review, Questions and Feedbacks open in their view (toggleItem); selected while shown in
+    // either; `color`: the icon's own; `off`: dimmed, no click (Review outside a git repo). ICONS ONLY: the label is the tooltip (`tip`).
     const itemButton = (id, label, icon, { on, off = false, tip = label, badge = null }) => h_flex().id(id).relative().h(26).px(6)
       .flex_none().items_center().rounded(6).text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
       .tooltip(tip).on_mouse_down("left", stop)
@@ -652,8 +703,9 @@ export default class Tabs extends View {
     ];
     const selected = this.alias ? `alias-${this.alias.id}` : `tab-${shown.find((c) => c.active)?.id}`;
     this.summaries.end();
-    const reviewKey = shortcut("tab-namer.review"), questionsKey = shortcut("tab-namer.questions");
-    const withKey = (label, key) => (key ? `${label} (${key})` : label);
+    const panelKey = (item) => shortcut(`herdr-tabs.toggle-${item}`) || shortcut(`tab-namer.${item}`); // PANEL KEYS: an older keys.json
+    const reviewKey = panelKey("review"), questionsKey = panelKey("questions"), feedbacksKey = panelKey("feedbacks"), overseerKey = shortcut("herdr-tabs.toggle-overseer");
+    const withKey = (label, key) => (key ? `${label} (${keyHint(key)})` : label);
     // _herdr: REVIEW BUTTON: right of Questions; off (dimmed, no click) unless the focused terminal is in a git repo; selected
     // while the Review shows; none on a remote space.
     const reviewOn = Boolean(reviewOpen(shared(REVIEW))) || panelShows("review"), reviewReady = this.reviewReady();
@@ -664,7 +716,13 @@ export default class Tabs extends View {
     const questionsButton = itemButton("tab-questions", "Questions", "mods/herdr-questions/message-circle-question.svg", {
       on: Boolean(questionsOpen(shared(QUESTIONS))) || panelShows("questions"), tip: withKey("Questions", questionsKey),
       badge: blocked ? (blocked > 9 ? "9+" : String(blocked)) : null });
-    const notesButton = itemButton("panel-notes", "Notes", "mods/space-notes/notebook-pen.svg", { on: Boolean(this.notesDialog()) || panelShows("notes") });
+    // _herdr: ORCHESTRATOR FEEDBACKS: right of Questions, only with an Orchestrator folder; its badge counts the open warnings.
+    const warnings = hasOrchestrator() ? this.openFeedbacks() : 0;
+    const feedbacksButton = hasOrchestrator() && itemButton("tab-feedbacks", "Feedbacks", "mods/herdr-feedbacks/message-circle-warning.svg", {
+      on: this.itemOpen("feedbacks") || panelShows("feedbacks"), tip: withKey("Feedbacks", feedbacksKey),
+      badge: warnings ? (warnings > 9 ? "9+" : String(warnings)) : null });
+    const notesButton = itemButton("panel-notes", notesName(), notesIcon(), { on: Boolean(this.notesDialog()) || panelShows("notes"),
+      tip: withKey(notesName(), overseerKey) });
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome)
       .on_mouse_up("left", () => { this.pressed = null; })
       // _herdr: no wheel -> tab.prev / tab.next (the shipped bar switched tabs on any wheel event, so a
@@ -680,6 +738,7 @@ export default class Tabs extends View {
       // _herdr: SPACE NOTES: the Notes button, left of Questions.
       .when(Boolean(find(root, "notes")), el => el.child(notesButton))
       .child(questionsButton)
+      .when(Boolean(feedbacksButton), el => el.child(feedbacksButton))
       .when(Boolean(reviewButton), el => el.child(reviewButton))
       .when(Boolean(find(root, "pr")), el => el.child(panelButton("pr", "PR", "mods/herdr-tabs/rocket.svg", openPrs > 9 ? "9+" : String(openPrs))))
       .when(Boolean(find(root, "jobs")), el => el.child(panelButton("jobs", "Jobs", "mods/herdr-jobs/clock.svg")))
@@ -692,7 +751,7 @@ export default class Tabs extends View {
   // tabs show only in the Spaces sidebar. Panel region: ← (back to the terminal) and the
   // panel's name.
   phoneBar(t, { lightsPadding, button, body, w, stop }) {
-    const names = { notes: "Notes", review: "Review", questions: "Questions", pr: "Pull requests", jobs: "Jobs" };
+    const names = { notes: notesName(), review: "Review", questions: "Questions", feedbacks: "Feedbacks", pr: "Pull requests", jobs: "Jobs" };
     const inPanel = region() === "panel";
     const bar = h_flex().size_full().min_w(0).px(8).pl(lightsPadding).gap(3).items_center().bg(t.chrome)
       .on_mouse_up("left", () => { this.pressed = null; });
@@ -715,6 +774,7 @@ export default class Tabs extends View {
   }
 
   close() {
+    this.feedbackReader?.close();
     this.summaries?.close();
     this.follow?.close();
   }

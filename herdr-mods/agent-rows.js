@@ -1,15 +1,14 @@
 // Terminal rows of the Spaces list (_herdr): the rows under each space (references/sidebar.md, SPACE TERMINAL ROWS).
 // Copied into herdr-spaces and herdr-tabs by bin/tab-namer-install.sh. The marks: the status mark (spinner, ring, dot,
 // dash), the agent name badge (also on tab bar tabs), the model / effort / mode badges and the uncommitted file count
-// of an agent, the count badges of a row with sub-rows, a folded row's needs-you badge and spinner, the fold chevron
-// and the tree lines of a nested row.
+// of an agent, a folded row's needs-you badge and spinner, the fold chevron and the tree lines of a nested row.
 // `efforts`: agent-effort.py's answer by address (model, effort, mode, needs_input, parked), read by herdr-spaces
 // every 5 s.
-import { div, svg, image } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spinner } from "./spinner.js";
 
-const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
+const STATES = new Set(["blocked", "done", "working", "idle"]);
 const EFFORT_LABEL = { medium: "med", minimal: "min" };
 const EFFORT_HIGH = new Set(["xhigh", "max"]);
 const MODE_COLOR = { plan: "#a78bfa", blocked: "#f87171" };
@@ -27,13 +26,7 @@ export const kidStatus = (k, listed, efforts) => {
 // The job state of a Claude session parked as a background job (agent-effort.py), else null.
 export function parkedState(efforts, address) {
   const s = address ? efforts?.[address]?.parked : null;
-  return typeof s === "string" && Object.hasOwn(RANK, s) ? s : null;
-}
-
-// The agent's icon from the app's program table: a one-color glyph or a picture.
-function agentIcon(p, size, color) {
-  if (!p?.icon) return null;
-  return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
+  return typeof s === "string" && STATES.has(s) ? s : null;
 }
 
 // The status mark at the right of a row. `mod`: the mod whose spinner frames to use.
@@ -119,25 +112,6 @@ export function spaceDirtyBadge(t, id, tip) {
   return h_flex().id(`space-dirty-${id}`).flex_none().items_center().px(4).h(16).rounded(4).border_1()
     .border_color(t.border).text_color(color).tooltip(tip)
     .child(svg("mods/git-graph/icons/graph.svg").size(10).flex_none().text_color(color));
-}
-
-// One count badge each for the sub-agents and the plain terminals under a row (open or folded): the agent's icon +
-// count (accent border), the terminal glyph + count. Folded, the agent badge takes the most urgent sub-agent's color.
-// A tooltip gives the counts; no click (the chevron folds). `kids`: the sub-row terminals; `isAgent(k)`, `statusOf(k)`.
-export function countBadges(t, id, kids, { folded, isAgent, statusOf }) {
-  const bots = kids.filter(isAgent);
-  const top = bots.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
-  const shells = kids.length - bots.length;
-  const botColor = folded ? (t[top] ?? t.dim) : t.dim;
-  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-  const tip = [bots.length && plural(bots.length, "agent"), shells && plural(shells, "terminal")].filter(Boolean).join(" · ");
-  const badge = (key, pic, n, border, color) => h_flex().id(key).flex_none().gap(3).items_center()
-    .px(4).h(16).rounded(4).border_1().border_color(border).text_size(10).text_color(color)
-    .when(Boolean(pic), (el) => el.child(pic)).child(String(n));
-  return h_flex().id(`counts-${id}`).flex_none().gap(3).items_center().tooltip(tip)
-    .when(bots.length > 0, (el) => el.child(badge(`count-ag-${id}`, agentIcon(bots[0].program, 10, botColor), bots.length, t.accent, botColor)))
-    .when(shells > 0, (el) => el.child(badge(`count-sh-${id}`,
-      svg("mods/workspace-chrome/terminal.svg").size(10).flex_none().text_color(t.dim), shells, t.border, t.dim)));
 }
 
 // FOLDED MARKS: a folded row's `needs you` badge (one or more blocked sub-agents) and working spinner (one or more

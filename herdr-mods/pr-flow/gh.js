@@ -13,8 +13,9 @@ const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!){reposito
   closingIssuesReferences(first:10){nodes{number title state stateReason url repository{nameWithOwner}}}
 }}}`;
 
-// _herdr: the same thread data for every open PR of one repo, in one call.
-const REPO_THREADS_QUERY = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:100){nodes{number
+// _herdr: the same thread data for the open PRs of one repo, in one call. GitHub counts it against the hourly limit by the
+// PRs asked for ($count, about one point each), not by those there are.
+const REPO_THREADS_QUERY = `query($owner:String!,$name:String!,$count:Int!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:$count){nodes{number
   reviewThreads(first:100){nodes{isResolved isOutdated path line comments(first:1){nodes{author{login} body}}}}
   commits(last:1){nodes{commit{committedDate}}}
   closingIssuesReferences(first:10){nodes{number title state stateReason url repository{nameWithOwner}}}
@@ -115,10 +116,10 @@ export function createGh(exec, accounts = memoryAccounts()) {
     },
     // _herdr: every open PR of one repo, whoever opened it, with the same fields as fetchPr.
     repoPrs: (repo) => json(['pr', 'list', '-R', repo, '--state', 'open', '--limit', '100', '--json', PR_FIELDS]),
-    // _herdr: fetchThreads for every open PR of one repo: { number: { threads, issues, headCommittedAt } }.
-    repoThreads: async (repo) => {
+    // _herdr: fetchThreads for the `count` open PRs of one repo: { number: { threads, issues, headCommittedAt } }.
+    repoThreads: async (repo, count) => {
       const [owner, name] = String(repo).split('/');
-      const data = await json(['api', 'graphql', '-f', `query=${REPO_THREADS_QUERY}`, '-F', `owner=${owner}`, '-F', `name=${name}`]);
+      const data = await json(['api', 'graphql', '-f', `query=${REPO_THREADS_QUERY}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `count=${count}`]);
       return Object.fromEntries(data.data.repository.pullRequests.nodes.map((pull) => [pull.number, threadsOf(pull)]));
     },
     fetchPr: (url) => json(['pr', 'view', url, '--json', PR_FIELDS]),

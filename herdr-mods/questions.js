@@ -7,7 +7,7 @@ export const OPEN = "herdr-questions.open"; // { overlay, seen }: the dialog ref
 export const BEAT_MS = 15000, FRESH_MS = 45000;
 export const questionsOpen = (flag, now = Date.now()) => (flag && typeof flag.seen === "number" && now - flag.seen < FRESH_MS ? flag : null);
 
-// The Questions dialog (herdr-tabs, PANEL VIEWS: Cmd+E, the Questions button, Cmd+Shift+P): open it, or close it when it is open. `api`: { shared, setShared, openOverlay,
+// The Questions dialog (herdr-tabs, PANEL VIEWS: Cmd+Shift+E, the Questions button, Cmd+Shift+P): open it, or close it when it is open. `api`: { shared, setShared, openOverlay,
 // closeOverlay, box } (box: the overlay size, fitDialog() or the phone's full window).
 export function toggleQuestions(api) {
   const flag = questionsOpen(api.shared(OPEN));

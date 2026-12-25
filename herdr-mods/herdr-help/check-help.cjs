@@ -40,7 +40,7 @@ const { label, shippedLabel, glyphs, sheet, grouped, listHeight, keyColumn, card
 const plain = (v) => JSON.parse(JSON.stringify(v)); // arrays from the vm realm
 
 // Every _herdr command the install script binds today ("{n}" ranges expanded; replaced bindings left out).
-// Replaced: file-search: unbound (Files panel removed); palette: now herdr-tabs.palette;
+// Replaced: file-search: Cmd+Shift+F opens the Feedbacks (Files panel removed); palette: now herdr-tabs.palette;
 // board: the removed Board's key; toggle-sidebar: Cmd+B's first home, now herdr-responsive.toggle-sidebar.
 const REPLACED = new Set(["tab-namer.agent-tab", "tab-namer.claude-tab", "tab-namer.file-search", "tab-namer.palette", "herdr-tabs.board",
   "tab-namer.toggle-sidebar"]);

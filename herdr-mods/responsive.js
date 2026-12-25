@@ -15,7 +15,7 @@ export const STATE = "herdr.responsive";          // {mode, short, region, width
 export const FORCE = "herdr.responsive.force";    // "auto" (default) | "wide" | "medium" | "tablet" | "phone": Cmd+P Layout actions
 export const DESKTOP = "herdr.responsive.desktop"; // the desktop sizes saved when the window left wide
 // PANEL OVERLAY (medium, tablet): the side panel opened over the dimmed terminals as a full-window dialog.
-export const PANEL_OVERLAY = "herdr.responsive.panel";            // {id, child, w, h, mode, at} of the open panel overlay, else null
+export const PANEL_OVERLAY = "herdr.responsive.panel";            // {id, child, w, h, mode, at, terminal?} of the open panel overlay, else null
 export const PANEL_CHILDREN = "herdr.responsive.panel-children";  // overlay ids the panel's mods opened over it (menus, dialogs)
 export const PANEL_VIEWS = "herdr.responsive.panel-views";        // {<child>: plain view state}: each panel's view, kept across opens
 export const TABLET = 1100; // below: tablet
@@ -168,9 +168,19 @@ export function setRegion(target, child) {
   }
 }
 
+// NOTES VIEW: the terminal in the stack beside the note, null while it is missing.
+export const notesTerminal = (node) => node?.children?.map((c) => c.content?.terminal).find(Boolean) ?? null;
+
+// Show a side panel child; the terminal beside the note (NOTES VIEW) shows with the note only.
+export function selectPanel(child) {
+  const beside = find(layout(), "notes-terminal");
+  runAll([["layout.select", { stack: "panel-body", child }]]);
+  if (beside && Boolean(beside.hidden) === (child === "notes")) runAll([[child === "notes" ? "layout.show" : "layout.hide", { id: "notes-terminal" }]]);
+}
+
 // Open a side panel child ("pr", "notes", "jobs"): the panel callers of every mode.
 export function openPanel(child) {
-  if (child) runAll([["layout.select", { stack: "panel-body", child }]]);
+  if (child) selectPanel(child);
   setRegion("panel", child);
 }
 
@@ -215,8 +225,9 @@ export function panelOverlay() {
 // Open a panel child (the mod and props of its panel-body block) as a full-window dialog with no frame:
 // Herdr dims the window, and panelRoot draws the panel as a card at the right below the tab bar (panelBox).
 export function openPanelOverlay(child) {
-  const content = (find(layout(), "panel-body")?.children ?? []).find((c) => c.id === child)?.content;
+  const root = layout(), block = (find(root, "panel-body")?.children ?? []).find((c) => c.id === child), content = block?.content;
   if (!content?.mod) return false;
+  const beside = child === "notes" ? find(root, "notes-terminal") : null, terminal = notesTerminal(beside); // NOTES VIEW
   const open = panelOverlay();
   if (open?.child === child) return true;
   if (open) closePanelOverlay();
@@ -224,12 +235,18 @@ export function openPanelOverlay(child) {
   const g = panelGeometry();
   let id = null;
   try {
-    id = openOverlay({ mod: content.mod, kind: "dialog", width: 1, height: 1, frame: "none",
+    // The terminal beside the note: Herdr's own framed dialog at the card's size, since a mod cannot draw a terminal; the
+    // note's copy draws no card (panelRoot, props.framed).
+    if (beside) {
+      const { hidden: _hidden, ...shown } = beside, { size, min } = find(root, "panel-body"), panel = find(root, "panel");
+      const note = { ...block, size, min, content: { ...content, props: { ...(content.props ?? {}), panelOverlay: true, panelChild: child, framed: true } } };
+      id = openOverlay({ kind: "dialog", ...fitDialog(g.width), layout: { type: panel.type, divider: panel.divider, children: [shown, note] } });
+    } else id = openOverlay({ mod: content.mod, kind: "dialog", width: 1, height: 1, frame: "none",
       props: { ...(content.props ?? {}), panelOverlay: true, panelChild: child, panelBox: { ...dialogBox(), width: g.width } } });
   } catch { return false; }
   // The window it was placed for: the controller closes it once the size or the mode changes.
   const v = viewport(); // no size known (w 0): only a mode change closes it
-  setShared(PANEL_OVERLAY, { id, child, w: Math.round(v?.width ?? 0), h: Math.round(v?.height ?? 0), mode: mode(), at: Date.now() });
+  setShared(PANEL_OVERLAY, { id, child, w: Math.round(v?.width ?? 0), h: Math.round(v?.height ?? 0), mode: mode(), at: Date.now(), ...(terminal ? { terminal } : {}) });
   return true;
 }
 
@@ -308,7 +325,7 @@ export const reviewPanelBusy = () => Boolean(shared("git-graph.review-panel")?.b
 
 export function panelRoot(el) {
   const p = props();
-  if (!p?.panelOverlay) return el;
+  if (!p?.panelOverlay || p.framed) return el;
   const box = p.panelBox ?? {}, t = theme() ?? {}, own = p.overlay;
   const outside = () => {
     if ((shared(PANEL_CHILDREN) ?? []).length || reviewPanelBusy()) return;
@@ -340,19 +357,19 @@ export function closePanel() {
   setRegion("terminal");
 }
 
-// PANEL VIEWS: Notes, Review and Questions each show either contained (its side panel child: the layout panel in
+// PANEL VIEWS: Notes, Review, Questions and Feedbacks each show either contained (its side panel child: the layout panel in
 // wide mode, the PANEL OVERLAY card in medium and tablet) or expanded (its full dialog). The view used last is
 // remembered for all spaces (default contained); phone has one full-window view per item (Notes its panel region, the
 // others their dialog), so no expand button there.
 // The switches run in herdr-tabs (commands herdr-tabs.expand-<item> / collapse-<item>, always shown copy).
 const VIEWS = "herdr-tabs.views";            // {notes, review, questions}: "panel" (contained) | "dialog" (expanded)
 const VIEW_CARRY = "herdr-tabs.view-carry";  // {item, state, at}: what an expand / collapse hands to the other view
-const VIEW_FOCUS = "herdr-tabs.view-focus";  // {item, at}: the item's panel copy takes the keyboard (a key or button opened it)
+const VIEW_FOCUS = "herdr-tabs.view-focus";  // {item, at}: the item's panel copy takes the keyboard, the Notes read the note again (a key or button opened it)
 const VIEW_CARRY_MS = 5000, VIEW_FOCUS_MS = 3000;
 
 export function viewOf(item) {
   if (isPhone()) return item === "notes" ? "panel" : "dialog";
-  if (item === "questions") return "panel"; // contained only; an old saved "dialog" is ignored
+  if (item === "questions" || item === "feedbacks") return "panel"; // contained only; an old saved "dialog" is ignored
   return shared(VIEWS)?.[item] === "dialog" ? "dialog" : "panel";
 }
 export function setView(item, view) {

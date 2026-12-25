@@ -4,6 +4,8 @@
 // herdr-notices by bin/tab-namer-install.sh.
 // Each helper returns the list it got when nothing changes, so callers write the shared key only on a change.
 
+import { overseerTerminal } from "./terminal-icon.js";
+
 export const NOTICES = "herdr-notices.list";
 // Shared display order (the heading's sort menu): "space" (default: the Spaces list order the user dragged, SPACE
 // ORDER), "newest" or "oldest" first.
@@ -83,6 +85,7 @@ export function noticePlace(spaceList, paneList) {
 // With `spaceList` and `setShared`, the Spaces list then shows that terminal's row (a folded space stays folded, the keys go
 // on from it: herdr-spaces "reveal").
 export function openNotice(run, paneList, item, spaceList = null, setShared = null) {
+  if (item.terminal === overseerTerminal()) { run("herdr-tabs.show-overseer"); return; } // shown only in the Notes view
   const pane = paneList.find((p) => p.terminal === item.terminal);
   if (!pane) { run("agent.focus", { terminal: item.terminal }); return; }
   run("pane.focus", { pane: pane.pane });

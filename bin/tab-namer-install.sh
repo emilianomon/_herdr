@@ -25,7 +25,7 @@
 #     the agents' branches, CI, review, merge, Actions after merge; from github.com/jjangsky/herdr-pr-flow)
 #     is the "pr" child of the side panel stack, opened by the PR button in herdr-tabs. git-graph (from
 #     github.com/rabeeh-ta/herdr-git-graph, icons in its icons/; its graph panel removed) opens only
-#     as an overlay: the Review dialog (a space row's Review, Cmd+R) and its Prompt.
+#     as an overlay: the Review dialog (a space row's Review, Cmd+Shift+R) and its Prompt.
 #     quiet-toast (the layout's "toast": every Herdr toast and notify() closes at once). herdr-notices (the
 #     Notifications list above Usage; tab-namer adds, drops and prunes its shared list): it and tab-namer get herdr-mods/notices.js.
 #     herdr-new-menu (clone of the shipped tab bar "+" menu with an Orchestrator row while an Orchestrator folder is set;
@@ -35,8 +35,13 @@
 #     RESUME LIMITED BUTTON; gets config.js and the spinner).
 #     herdr-responsive (RESPONSIVE MODES: a 1 px sidebar controller that turns the window width into wide / tablet / phone and
 #     runs the layout commands; herdr-mods/responsive.js, the modes, the sidebar toggle and fit(), goes to every mod that adapts).
-#     space-notes (SPACE NOTES: a Markdown note per space, the "notes" child of the side panel stack opened by the Notes
-#     button left of Questions, plus its 1 px cleanup copy in the sidebar; gets config.js, code-editor.js and syntax.js).
+#     space-notes (SPACE NOTES: one Markdown note, the "notes" child of the side panel stack opened by the Notes button left
+#     of Questions, beside the PERMANENT ORCHESTRATOR's terminal; its 1 px controller copy keeps that one running; gets
+#     config.js, settings.js, terminal-icon.js, notes-view.js, code-editor.js and syntax.js). Notes of the older one per
+#     space are moved into it once (bin/space-note.py migrate).
+#     herdr-feedbacks (ORCHESTRATOR FEEDBACKS: the warnings Orchestrators post, bin/feedbacks.py; the "feedbacks" child of the
+#     side panel stack opened by the Feedbacks button right of Questions, only with an Orchestrator folder): it gets
+#     config.js, the shared files it imports, and herdr-mods/feedbacks.js, which herdr-tabs (the reader of the cards) gets too.
 #  2. Write the personal layout "herdr" = the shipped "main" layout + a 1px block that hosts the mod
 #     (a mod runs only while a layout holds it; shipped layouts can't take new blocks), with the
 #     blocks spaces / tabs / brand (Herdr 0.1.19+ "sheet" main: sheet-side spaces / sheet-tabs / sidebar-top) pointed at
@@ -49,9 +54,9 @@
 #     default-agent tab "tab-namer.agent-tab" / "tab-namer.claude-tab"), cmd-shift-o to "tab-namer.orc-tab" (new Orchestrator in the Settings Orchestrator folder; nothing while none is set),
 #     cmd-shift-n to "tab-namer.next-notice" (the top Notifications
 #     item, as a click) and cmd-shift-m to "tab-namer.freeze-mark" (a "mark" line in data/lag/lag.log, right after a
-#     typing freeze), cmd-r to "tab-namer.review" and cmd-e to "tab-namer.questions" (the shown space's Review / the Questions in their view, through herdr-tabs: PANEL VIEWS) in keys.json, each only when
+#     typing freeze), cmd-shift-r to "herdr-tabs.toggle-review", cmd-shift-e to "herdr-tabs.toggle-questions", cmd-shift-f to "herdr-tabs.toggle-feedbacks" and cmd-shift-g to "herdr-tabs.toggle-overseer" (the shown space's Review / the Questions / the Feedbacks / the Overseer in their view: PANEL VIEWS; herdr-tabs, so they work with the sidebar hidden; a key that holds the older tab-namer.review / questions / feedbacks moves to them; the older cmd-r, cmd-e and cmd-j are dropped) in keys.json, each only when
 #     that key is still free; cmd-shift-p to "herdr-tabs.palette" (the open Review dialog's Push, else the Actions
-#     picker: herdr-picker in actions mode) when it still holds app.palette or is free; cmd-shift-f is unbound while it still holds
+#     picker: herdr-picker in actions mode) when it still holds app.palette or is free; cmd-shift-f also when it still holds
 #     the removed Files panel search ("tab-namer.file-search");
 #     point cmd-p at "mod.open:herdr-picker" when it still opens the shipped picker (or is free);
 #     point cmd-/ and cmd-shift-/ at "mod.open:herdr-help" when they still open the shipped sheet "app.help" (or are free);
@@ -71,7 +76,7 @@ set -euo pipefail
 source "$(dirname "$0")/_lib.sh"
 
 APP_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
-for mod in tab-namer app-link herdr-picker herdr-spaces herdr-tabs herdr-menu herdr-new-menu t3-limits pr-flow git-graph tab-switcher herdr-jobs quiet-toast herdr-notices herdr-help herdr-chrome space-notes herdr-responsive herdr-questions herdr-settings; do
+for mod in tab-namer app-link herdr-picker herdr-spaces herdr-tabs herdr-menu herdr-new-menu t3-limits pr-flow git-graph tab-switcher herdr-jobs quiet-toast herdr-notices herdr-help herdr-chrome space-notes herdr-responsive herdr-questions herdr-feedbacks herdr-settings; do
   src="$HERDR_DIR/herdr-mods/$mod"
   dst="$APP_HOME/mods/$mod"
   [ -L "$dst" ] && rm "$dst"
@@ -118,10 +123,10 @@ print(f"export const HERDR_DIR = {json.dumps(herdr)};")
 print(f"export const HERDR_STATE = {json.dumps(v['herdrState'])};")
 PY
 )"
-for mod in app-link herdr-picker herdr-spaces herdr-tabs herdr-menu tab-namer t3-limits tab-switcher git-graph pr-flow herdr-jobs herdr-notices herdr-chrome space-notes herdr-new-menu herdr-questions herdr-settings; do
+for mod in app-link herdr-picker herdr-spaces herdr-tabs herdr-menu tab-namer t3-limits tab-switcher git-graph pr-flow herdr-jobs herdr-notices herdr-chrome space-notes herdr-new-menu herdr-questions herdr-feedbacks herdr-settings; do
   printf '%s\n' "$config" > "$APP_HOME/mods/$mod/config.js"
 done
-for mod in app-link herdr-picker herdr-spaces herdr-tabs herdr-menu tab-namer tab-switcher git-graph pr-flow herdr-jobs herdr-notices herdr-new-menu herdr-questions herdr-settings; do
+for mod in app-link herdr-picker herdr-spaces herdr-tabs herdr-menu tab-namer tab-switcher git-graph pr-flow herdr-jobs herdr-notices herdr-new-menu herdr-questions herdr-settings space-notes; do
   cp "$HERDR_DIR/herdr-mods/settings.js" "$APP_HOME/mods/$mod/"  # INTEGRATION CONTRACT: the Orchestrator folder
 done
 for mod in herdr-settings t3-limits herdr-chrome herdr-picker; do cp "$HERDR_DIR/herdr-mods/settings-frame.js" "$APP_HOME/mods/$mod/"; done  # SETTINGS DIALOG
@@ -132,7 +137,9 @@ cp "$HERDR_DIR/herdr-mods/crown.svg" "$APP_HOME/mods/herdr-tabs/"
 rm -f "$APP_HOME/mods/herdr-tabs/notion.svg"  # the Notion menu icon (removed with the task registry links)
 # The Orchestrator space avatar (space-icon.js): under mods/ so Herdr reloads it live; image() does not tint, so a gold copy.
 cp "$HERDR_DIR/herdr-mods/orchestrator-space.svg" "$APP_HOME/mods/herdr-spaces/"
-for mod in app-link herdr-spaces herdr-tabs herdr-menu tab-switcher tab-namer herdr-notices herdr-picker pr-flow git-graph herdr-jobs herdr-new-menu herdr-questions; do cp "$HERDR_DIR/herdr-mods/terminal-icon.js" "$APP_HOME/mods/$mod/"; done
+for mod in app-link herdr-spaces herdr-tabs herdr-menu tab-switcher tab-namer herdr-notices herdr-picker pr-flow git-graph herdr-jobs herdr-new-menu herdr-questions space-notes; do cp "$HERDR_DIR/herdr-mods/terminal-icon.js" "$APP_HOME/mods/$mod/"; done
+for mod in herdr-tabs space-notes; do cp "$HERDR_DIR/herdr-mods/notes-view.js" "$APP_HOME/mods/$mod/"; done  # NOTES VIEW
+rm -f "$APP_HOME/mods/space-notes/store.js"  # the notes index (one note: removed)
 for mod in herdr-spaces; do cp "$HERDR_DIR/herdr-mods/fade-scrollbar.js" "$APP_HOME/mods/$mod/"; done
 for mod in herdr-spaces herdr-tabs; do cp "$HERDR_DIR/herdr-mods/agent-rows.js" "$APP_HOME/mods/$mod/"; done  # terminal rows, badges (herdr-tabs: agent name badge)
 for mod in herdr-spaces herdr-tabs; do cp "$HERDR_DIR/herdr-mods/follow-scroll.js" "$APP_HOME/mods/$mod/"; done
@@ -144,7 +151,9 @@ for mod in pr-flow; do cp "$HERDR_DIR/herdr-mods/fuzzy.js" "$APP_HOME/mods/$mod/
 for mod in herdr-tabs tab-namer herdr-spaces app-link herdr-menu herdr-picker herdr-questions; do cp "$HERDR_DIR/herdr-mods/tab-pins.js" "$APP_HOME/mods/$mod/"; done
 for mod in tab-namer herdr-notices herdr-questions; do cp "$HERDR_DIR/herdr-mods/notices.js" "$APP_HOME/mods/$mod/"; done  # Notifications list
 for mod in herdr-questions herdr-tabs; do cp "$HERDR_DIR/herdr-mods/questions.js" "$APP_HOME/mods/$mod/"; done  # QUESTIONS FEED
-rm -f "$APP_HOME/mods/tab-namer/questions.js" "$APP_HOME/mods/herdr-picker/questions.js"  # PANEL VIEWS: Cmd+E goes through herdr-tabs
+for mod in herdr-feedbacks herdr-tabs; do cp "$HERDR_DIR/herdr-mods/feedbacks.js" "$APP_HOME/mods/$mod/"; done  # ORCHESTRATOR FEEDBACKS
+for f in settings.js terminal-icon.js space-icon.js responsive.js tab-pins.js notices.js questions.js spinner.js spin-ring.svg; do cp "$HERDR_DIR/herdr-mods/$f" "$APP_HOME/mods/herdr-feedbacks/"; done
+rm -f "$APP_HOME/mods/tab-namer/questions.js" "$APP_HOME/mods/herdr-picker/questions.js"  # PANEL VIEWS: Cmd+Shift+E goes through herdr-tabs
 for mod in tab-namer herdr-picker pr-flow; do cp "$HERDR_DIR/herdr-mods/default-agent.js" "$APP_HOME/mods/$mod/"; done
 rm -f "$APP_HOME/mods/git-graph/default-agent.js"  # the Review's Prompt used it (removed)
 for mod in tab-namer git-graph pr-flow; do cp "$HERDR_DIR/herdr-mods/models.js" "$APP_HOME/mods/$mod/"; done  # models.json reader
@@ -157,7 +166,7 @@ for mod in git-graph pr-flow space-notes; do cp "$HERDR_DIR/herdr-mods/syntax.js
 for mod in git-graph pr-flow; do cp "$HERDR_DIR/herdr-mods/diff-view.js" "$APP_HOME/mods/$mod/"; done  # shared diff view
 for mod in herdr-spaces herdr-tabs app-link herdr-picker tab-switcher pr-flow git-graph herdr-chrome herdr-questions; do cp "$HERDR_DIR/herdr-mods/spinner.js" "$HERDR_DIR/herdr-mods/spin-ring.svg" "$APP_HOME/mods/$mod/"; done
 # spinner frames: the ring with its arc turned 360/8 degrees a frame (spinner.js STEPS); frames of an older, longer set are removed
-python3 - "$APP_HOME/mods" herdr-spaces herdr-tabs app-link herdr-picker tab-switcher pr-flow git-graph herdr-chrome herdr-questions <<'PY'
+python3 - "$APP_HOME/mods" herdr-spaces herdr-tabs app-link herdr-picker tab-switcher pr-flow git-graph herdr-chrome herdr-questions herdr-feedbacks <<'PY'
 import os, sys
 FRAMES = 8
 base, mods = sys.argv[1], sys.argv[2:]
@@ -180,6 +189,8 @@ for mod in mods:
 PY
 python3 "$HERDR_DIR/bin/favicon-collect.py" >/dev/null && echo "favicons copied to $APP_HOME/mods/herdr-spaces/favicons"
 
+python3 "$HERDR_DIR/bin/space-note.py" migrate || echo "warning: the old space notes were not moved into the note; they stay in $APP_HOME/data/space-notes"
+
 python3 "$HERDR_DIR/bin/herdr-layout.py" "$APP_HOME/layouts/main.json" "$APP_HOME/layouts/herdr.json"
 
 python3 - "$APP_HOME/keys.json" <<'PY'
@@ -187,25 +198,33 @@ import json, os, sys
 p = sys.argv[1]
 keys = json.load(open(p)) if os.path.exists(p) else {}
 g = keys.setdefault("global", {})
+# PANEL KEYS: the first commands of the Review, the Questions and the Feedbacks went through tab-namer, which gets none while the sidebar is hidden.
+MOVED = {"tab-namer.review": "herdr-tabs.toggle-review", "tab-namer.questions": "herdr-tabs.toggle-questions",
+         "tab-namer.feedbacks": "herdr-tabs.toggle-feedbacks"}
+for key, action in g.items():
+    if isinstance(action, str) and action in MOVED:
+        g[key] = MOVED[action]
+        print(f"key {key}: {action} -> {g[key]}")
 for key, action, old in (("cmd-shift-o", "tab-namer.orc-tab", None),
                          ("cmd-shift-n", "tab-namer.next-notice", None),
                          ("cmd-shift-w", "tab-namer.close-pane", "pane.close"),
                          ("cmd-shift-m", "tab-namer.freeze-mark", None),
-                         ("cmd-r", "tab-namer.review", None),
-                         ("cmd-e", "tab-namer.questions", None)):
+                         ("cmd-shift-r", "herdr-tabs.toggle-review", None),
+                         ("cmd-shift-e", "herdr-tabs.toggle-questions", None),
+                         ("cmd-shift-f", "herdr-tabs.toggle-feedbacks", "tab-namer.file-search"),  # the removed Files panel's search
+                         ("cmd-shift-g", "herdr-tabs.toggle-overseer", None)):
     if g.get(key) in (None, action, old):
         g[key] = action
         print(f"key {key} -> {action}")
     else:
         print(f"warning: {key} already bound to {g[key]}; not changed")
-# Cmd+J opened the Questions, moved to Cmd+E: drop that binding once cmd-e holds it (another one stays).
-if g.get("cmd-j") == "tab-namer.questions" and g.get("cmd-e") == "tab-namer.questions":
-    del g["cmd-j"]
-    print("key cmd-j unbound (Questions moved to cmd-e)")
-# Cmd+Shift+F searched the removed Files panel: drop that binding (another one stays).
-if g.get("cmd-shift-f") == "tab-namer.file-search":
-    del g["cmd-shift-f"]
-    print("key cmd-shift-f unbound (Files panel removed)")
+# The older keys of the Questions and the Review: dropped once the new key holds the command (another binding stays).
+for old, key, action in (("cmd-j", "cmd-shift-e", "herdr-tabs.toggle-questions"),
+                         ("cmd-e", "cmd-shift-e", "herdr-tabs.toggle-questions"),
+                         ("cmd-r", "cmd-shift-r", "herdr-tabs.toggle-review")):
+    if g.get(old) == action and g.get(key) == action:
+        del g[old]
+        print(f"key {old} unbound (moved to {key})")
 # Cmd+Shift+T: reopen the most recently closed terminals (CLOSED TERMINALS), in place of the old
 # default-agent tab ("tab-namer.agent-tab" / "tab-namer.claude-tab").
 if g.get("cmd-shift-t") in (None, "tab-namer.reopen-closed", "tab-namer.agent-tab", "tab-namer.claude-tab"):
@@ -306,6 +325,7 @@ herdr-app check "$APP_HOME/mods/herdr-chrome"
 herdr-app check "$APP_HOME/mods/space-notes"
 herdr-app check "$APP_HOME/mods/herdr-responsive"
 herdr-app check "$APP_HOME/mods/herdr-questions"
+herdr-app check "$APP_HOME/mods/herdr-feedbacks"
 herdr-app check "$APP_HOME/mods/herdr-settings"
 
 if [ -d "$APP_HOME/mods/herdr-changes" ]; then rm -r "$APP_HOME/mods/herdr-changes"; fi

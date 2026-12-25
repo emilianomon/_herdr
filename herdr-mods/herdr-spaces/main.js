@@ -1,7 +1,7 @@
 // Modified from Herdr's `spaces` mod (Apache-2.0); see NOTICE.
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
-// grouped by machine when more than one is known. _herdr: a row shows the avatar, the name and the
-// count badges of its terminal rows, no repo / branch. Click to switch, right-click for its menu, drag
+// grouped by machine when more than one is known. _herdr: a row shows the avatar, the name and
+// its marks (spaceMarks), no count of its terminals, no repo / branch. Click to switch, right-click for its menu, drag
 // to reorder. _herdr: resting the pointer on a row opens a card with a one-paragraph summary of its
 // work (hover-summary.js, Claude Haiku, made on hover and cached), after 3 s (CARD AFTER 3 S); its actions are in the
 // right-click menus (RIGHT-CLICK ACTIONS: the space menu, herdr-menu; a terminal row opens herdr-tabs' tab menu).
@@ -14,8 +14,8 @@
 // references/sidebar.md, SPACE-LESS TERMINALS): no header, no nesting; a click peeks at it.
 // _herdr: under each local space row, one row per terminal of the space (references/sidebar.md, SPACE TERMINAL ROWS):
 // its single Orchestrator first (alias row or own tab), then each tab's terminals in tab order (agent-rows.js: crown,
-// model / effort / mode badges, an agent's uncommitted file count (uncommitted.js), status). The space row shows
-// the count badges and, on hover, a fold chevron; rows start open and a fold is kept per space (localStorage "spaceFolds").
+// model / effort / mode badges, an agent's uncommitted file count (uncommitted.js), status). The space row shows,
+// on hover, a fold chevron; rows start open and a fold is kept per space (localStorage "spaceFolds").
 // Folded, the space row also shows its agents' `needs you` badge and working spinner (FOLDED MARKS). A space with a
 // terminal row a job run started shows the job clock after its name, open or folded (SPACE JOB BADGE).
 // _herdr: key commands "herdr-spaces.next" / ".prev" (Cmd+Option+Down / Up) step through the rows; "herdr-spaces.reveal"
@@ -26,9 +26,9 @@ import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, agents, terminals, focused, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, nextCommand, settings } from "herdr";
 import { KEY as FAVICONS, COLLECTOR, WORKSPACE, favicons, repoOf, repoIcon, spaceDirs, spaceIcon } from "./space-icon.js";
 import { HoverSummaries, sidebarSnapshot, naturalCompare, orchestratorsOf, orchestratorOf, refreshSpacePrsFor } from "./hover-summary.js";
-import { terminalIcon, displayProgram, isAgentPane, isOrchestratorTerminal, agentLike, isReviewChat } from "./terminal-icon.js";
+import { terminalIcon, displayProgram, isAgentPane, isOrchestratorTerminal, agentLike, isReviewChat, isOverseer } from "./terminal-icon.js";
 // _herdr: the terminal rows (agent-rows.js), their spinners, pins (tab-pins.js) and the _herdr path.
-import { kidStatus, parkedState, statusMark, agentBadges, agentNameBadge, dirtyBadge, spaceDirtyBadge, countBadges, foldedMarks, foldChevron, treeLines } from "./agent-rows.js";
+import { kidStatus, parkedState, statusMark, agentBadges, agentNameBadge, dirtyBadge, spaceDirtyBadge, foldedMarks, foldChevron, treeLines } from "./agent-rows.js";
 import { UncommittedCounts } from "./uncommitted.js";
 import { SpinPool, beginSpinners } from "./spinner.js";
 import { pins, setPin, spacePins, setSpacePin, isTopSpace, setSpaceOrder, spacePriorities, setSpacePriority, spaceGroup, NO_PRIORITY } from "./tab-pins.js";
@@ -70,6 +70,8 @@ const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
+// checkNew runs 4 times a second, so that it sees a short command end; new avatars can wait for every fourth look.
+const FAVICON_LOOKS = 4;
 
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
@@ -93,6 +95,7 @@ export default class Spaces extends View {
     this.busy = {}; // pane -> an agent working or a program in front of its shell
     this.ready = {}; // machine -> its layout was readable at the last look
     this.at = {}; // space -> its where() at the last look
+    this.looks = 0; // how often checkNew ran (FAVICON_LOOKS)
     this.watching = new Set(); // local repos' git folders
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
@@ -413,13 +416,13 @@ export default class Spaces extends View {
     return this.summaries.wrap(id, row, `agent:${kid.address}`, `${w.name} / ${kid.name || kid.address}`, t, "left_center", w.id);
   }
 
-  // _herdr: the count badges of a space's terminal rows (open or folded), the job clock when one of them was started
-  // by a job (SPACE JOB BADGE) and, folded, its needs-you badge and working spinner (FOLDED MARKS); no spinner while
-  // hovered (the chevron takes its place).
+  // _herdr: a space row's marks: the job clock when one of its terminals was started by a job (SPACE JOB BADGE), the Git
+  // badge (SPACE GIT BADGE) and, folded, its needs-you badge and working spinner (FOLDED MARKS); no spinner while hovered
+  // (the chevron takes its place). `foldable`: it has terminal rows, so it gets the chevron.
   spaceMarks(w, t, hovered) {
     const rows = this.kidsOf(w);
     const kids = rows.map((kid) => this.termOf(kid));
-    if (!kids.length) return { counts: null, job: null, badge: null, spin: null, git: null };
+    if (!kids.length) return { foldable: false, job: null, badge: null, spin: null, git: null };
     const jobs = kids.filter((k) => k.labels?.["job.id"]).length;
     const job = jobs ? div().id(`space-job-${w.id}`).flex_none().text_color(t.muted)
       .tooltip(`${jobs} terminal${jobs === 1 ? "" : "s"} started by a job`).child(svg("mods/herdr-jobs/clock.svg").size(12)) : null;
@@ -428,7 +431,6 @@ export default class Spaces extends View {
       isAgent: (k) => agentLike(k) || this.listed.has(k.address),
       statusOf: (k) => kidStatus(k, this.listed, this.efforts),
     };
-    const counts = countBadges(t, `space-${w.id}`, kids, { folded, ...fns });
     // SPACE GIT BADGE: open or folded, while an agent row of the space shows an uncommitted
     // count (the same test and count as termRow's UNCOMMITTED COUNT; no git call of its own).
     const dirty = rows.flatMap((kid, n) => {
@@ -438,7 +440,7 @@ export default class Spaces extends View {
       return files > 0 ? [`${k.name || kid.name || kid.address}: ${files} uncommitted file${files === 1 ? "" : "s"}`] : [];
     });
     const git = dirty.length ? spaceDirtyBadge(t, w.id, dirty.join(" · ")) : null;
-    return { counts, job, git, ...(folded ? foldedMarks("herdr-spaces", t, `space-${w.id}`, kids, { ...fns, spin: !hovered }) : { badge: null, spin: null }) };
+    return { foldable: true, job, git, ...(folded ? foldedMarks("herdr-spaces", t, `space-${w.id}`, kids, { ...fns, spin: !hovered }) : { badge: null, spin: null }) };
   }
 
   // Offers new repos of local spaces to bin/favicon-collect.py, then publishes the map.
@@ -477,7 +479,7 @@ export default class Spaces extends View {
     const sp = spaces();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const ps = panes();
-    this.queueFavicons(sp, ps, cx);
+    if (this.looks++ % FAVICON_LOOKS === 0) this.queueFavicons(sp, ps, cx);
     const due = this.due(now, sp, ps);
     if (due.size) this.refreshGit(due, cx);
     if (sp.some((s) => !this.shown.has(s.id))) cx.notify();
@@ -780,10 +782,11 @@ export default class Spaces extends View {
   }
 
   // _herdr: every live local terminal that no space shows in a pane (sub-agents, chrome-debug, job runs without a tab),
-  // A-Z by name (SPACE-LESS TERMINALS). A Review chat never shows here (REVIEW CHAT: only in its Review dialog).
+  // A-Z by name (SPACE-LESS TERMINALS). A Review chat (only in its Review dialog) and the
+  // permanent Orchestrator (only in the Notes view) never show here.
   loose(snapshot) {
     return snapshot.terminals
-      .filter((k) => k.state === "live" && !k.address.includes("/") && !snapshot.byTerminal.has(k.address) && !isReviewChat(k))
+      .filter((k) => k.state === "live" && !k.address.includes("/") && !snapshot.byTerminal.has(k.address) && !isReviewChat(k) && !isOverseer(k))
       .map((k) => ({ k, name: k.name || k.title || k.program?.name || k.address }))
       .sort((x, y) => naturalCompare(x.name, y.name));
   }
@@ -816,7 +819,7 @@ export default class Spaces extends View {
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
     const icon = spaceIcon(w, this.renderPanes ?? panes());
     const hovered = this.hoveredSpace === w.id; // _herdr
-    const { counts, job, badge, spin, git } = w.machine ? {} : this.spaceMarks(w, t, hovered); // _herdr
+    const { foldable, job, badge, spin, git } = w.machine ? {} : this.spaceMarks(w, t, hovered); // _herdr
     const row = v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -888,11 +891,10 @@ export default class Spaces extends View {
           .when(Boolean(job), (el) => el.child(job)) // SPACE JOB BADGE
           .when(Boolean(badge), (el) => el.child(badge)) // FOLDED MARKS: needs you
           .when(Boolean(git), (el) => el.child(git)) // SPACE GIT BADGE
-          .when(Boolean(counts), (el) => el.child(counts))
           .when(!w.machine && hovered, (el) => el.child(
             this.pinButton(t, `space-pin-${w.id}`, this.pinnedSpaces.has(w.id), () => setSpacePin(w, !this.pinnedSpaces.has(w.id)))))
           .when(Boolean(spin), (el) => el.child(spin)) // FOLDED MARKS: none while hovered (the chevron)
-          .when(Boolean(counts) && hovered, (el) => el.child(
+          .when(Boolean(foldable) && hovered, (el) => el.child(
             // A press on the chevron does not start a drag or select the space.
             div().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_up("left", (_e, cx) => cx.stop_propagation())
               .child(foldChevron(t, `space-${w.id}`, !(w.id in this.spaceFolds), (cx) => this.toggleSpaceFold(w.id, cx))))),

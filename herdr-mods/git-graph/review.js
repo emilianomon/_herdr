@@ -6,7 +6,7 @@
 // a repo with no commit lists every file of its working tree (NO COMMITS YET).
 // Each project is fetched once as the dialog opens. Ctrl+] / Ctrl+[ switch the tab (Cmd+Shift+] / [ are
 // Herdr's global tab.next / tab.prev, which run before a dialog sees the key).
-// Cmd+R (tab-namer "review" runs herdr-tabs "toggle-review") opens it for the shown space and closes it again;
+// Cmd+Shift+R (herdr-tabs "toggle-review") opens it for the shown space and closes it again;
 // Cmd+Opt+Left / Right (global herdr-tabs.prev / .next) switch the tab: herdr-tabs forwards them as shared REVIEW_STEP
 // { dir, at } while the shared REVIEW flag { overlay, space, seen } is fresh (seen within REVIEW_FRESH_MS; this dialog
 // refreshes it; herdr-tabs writes it first when it opens the dialog). PANEL VIEWS: a second copy lives in the side
@@ -18,7 +18,7 @@
 // collapse); the shown project goes along (VIEW_CARRY).
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, writeTextFile, props, closeOverlay, theme, spaces, panes, shared, setShared, run } from "herdr";
+import { exec, readTextFile, writeTextFile, props, closeOverlay, theme, settings, spaces, panes, shared, setShared, run } from "herdr";
 import { READ, STATUS, parseStatus, joinFilesZ, reviewFilesArgs } from "./git.js";
 import { INTEGRATION_BRANCHES, ORC_HOMES, ORC_SPACES, refreshSettings, providerJson } from "./settings.js"; // the Settings Orchestrator folder
 import { pendingOrigin, LONG } from "./push.js";
@@ -186,9 +186,9 @@ export class ReviewDialog {
     this.at = 0;
     this.gen = 0; // each load: an older load's result is dropped
     this.space = this.spec.space ?? null;
-    // REVIEW flag: who is open (Cmd+R toggles, herdr-tabs forwards Cmd+Opt+Left / Right); REVIEW_STEP: forwarded steps,
+    // REVIEW flag: who is open (Cmd+Shift+R toggles, herdr-tabs forwards Cmd+Opt+Left / Right); REVIEW_STEP: forwarded steps,
     // only those sent after this dialog opened.
-    // busy: a Push runs in this copy itself (no PUSH RUNNER: closing it would stop the push), so Cmd+R then leaves the
+    // busy: a Push runs in this copy itself (no PUSH RUNNER: closing it would stop the push), so Cmd+Shift+R then leaves the
     // dialog open, as Esc does. A Push the runner runs never holds the dialog.
     // PANEL VIEWS: the contained copy publishes REVIEW_PANEL instead, on a change only.
     const beat = () => {
@@ -251,7 +251,7 @@ export class ReviewDialog {
         this.pushQueued = { at: this.state === "ready" ? this.at : null, until: Date.now() + PUSH_WAIT_MS };
       }
       // A press waits while its project is fetched (the fetch on open), read again or locked by another Git action, so a
-      // Cmd+Shift+P right after Cmd+R still pushes; it is dropped on a tab change, after PUSH_WAIT_MS, while a Push already
+      // Cmd+Shift+P right after Cmd+Shift+R still pushes; it is dropped on a tab change, after PUSH_WAIT_MS, while a Push already
       // runs. The Push guards still apply.
       const q = this.pushQueued;
       if (q && q.at === null && this.state === "ready") q.at = this.at;
@@ -309,32 +309,37 @@ export class ReviewDialog {
       .finally(() => { this.telling = false; });
   }
 
-  // REVIEW CHAT IN THE DIALOG: the file and Diff / Edit mode the dialog showed before it was re-opened.
+  // REVIEW CHAT IN THE DIALOG: the file, Diff / Edit mode, file filter and diff row the dialog showed before it was re-opened.
   restoreView(carried, cx) {
     const view = this.views.get(this.at);
     if (!view || !carried) return;
     const index = carried.file ? view.files.findIndex((f) => f.path === carried.file) : -1;
     if (index >= 0 && index !== view.index) view.select(index, cx, true);
     if (carried.raw && !view.showingRaw()) view.toggleMode(cx);
+    if (carried.refit) view.restore(index >= 0 ? carried : { ...carried, row: 0 }, cx);
   }
 
-  // What a re-open keeps: the shown project, file and mode.
+  // What a re-open keeps: the shown project, file and mode, the file filter and the diff's first shown row.
   viewState(refit = false) {
     const view = this.views.get(this.at);
-    return { root: this.projects[this.at]?.root ?? null, file: view?.files?.[view.index]?.path ?? null, raw: Boolean(view?.showingRaw?.()), refit };
+    return { root: this.projects[this.at]?.root ?? null, file: view?.files?.[view.index]?.path ?? null, raw: Boolean(view?.showingRaw?.()), refit, ...view?.kept?.() };
   }
 
-  // A window size or mode that stayed REFIT_MS, or a chat that just started: the dialog re-opens fitted to it (beside /
-  // below: review-chat.js). A Push running in this copy (no PUSH RUNNER), a waiting Cmd+Shift+P, a Fetch or a chat start
+  // A window size or mode that stayed REFIT_MS, a chat that just started or a moved CHAT DIVIDER: the dialog
+  // re-opens fitted to it (beside / below: review-chat.js). A Push running in this copy (no PUSH RUNNER), a waiting Cmd+Shift+P, a Fetch or a chat start
   // holds it until it ends; a Push the runner runs goes on, and the re-opened copy follows it.
   watchFit() {
     if (this.chatReady) { if (!this.fitHeld()) this.refit(this.chatReady); return; }
+    if (this.splitWant && this.state === "ready") { if (!this.fitHeld()) this.refit(this.spec.chat ?? null); return; }
     const now = Date.now(), key = fitKey();
     if (!key || key === this.fitAt) { this.fitWant = null; return; }
     if (this.fitWant?.key !== key) { this.fitWant = { key, at: now }; return; }
     if (now - this.fitWant.at < REFIT_MS || this.fitHeld()) return;
     this.refit(this.spec.chat ?? null);
   }
+
+  // CHAT DIVIDER: the user moved it (review-divider.js): watchFit re-opens the dialog at the saved share.
+  resplit() { this.splitWant = true; }
 
   fitHeld() {
     return Boolean(this.refitting || this.chatStarting || this.pushQueued || this.anyPinned()
@@ -726,9 +731,9 @@ export class ReviewDialog {
   // REVIEW CHAT IN THE DIALOG: a press in the head, the foot, the chat or its card is inside the dialog; only a press
   // outside the dialog's box (centered by Herdr: review-chat.js dialogRect) closes it. A phone's dialog fills the window.
   inDialog(e) {
-    const at = e?.position, r = dialogRect(this.spec.box);
+    const at = e?.position, r = dialogRect(this.spec.box), z = Number(settings()?.zoom) || 1; // e.position: window px, zoomed
     if (!at || !r) return true; // not painted yet: never close on a guess
-    return at.x >= r.x && at.x <= r.x + r.width && at.y >= r.y && at.y <= r.y + r.height;
+    return at.x >= r.x * z && at.x <= (r.x + r.width) * z && at.y >= r.y * z && at.y <= (r.y + r.height) * z;
   }
 
   // REVIEW CHAT: the contained copy's Chat: the dialog (with the chat), the shown project carried over.
