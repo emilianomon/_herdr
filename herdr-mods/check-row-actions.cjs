@@ -506,3 +506,161 @@ test("a closed view starts no run and shares nothing", async () => {
   assert.deepEqual(runs(m), ["server"]);
   assert.equal(m.shared[SUMMARIES], undefined);
 });
+
+// CARD NOW TEXT (hover-summary.js makeNow, nowText).
+const nowRuns = (m) => m.calls.filter((c) => c.command === "python3" && c.args[1] === "--now").map((c) => c.args.slice(2).join(" "));
+const goalRuns = (m) => m.calls.filter((c) => c.command === "python3" && c.args[1] !== "--now").length;
+function nowFixture() {
+  const m = fixture();
+  m.reply = "Fixing the login page";
+  m.summaryRun = async (args) => (args[1] !== "--now" ? { code: 0, stdout: "Goal" } : m.reply === null ? { code: 1, stdout: "", stderr: "down" } : { code: 0, stdout: `${m.reply}\n` });
+  m.hover = async (address = "server") => { m.h.want(`agent:${address}`, [address], ["--terminal", address], m.cx, true); await m.flush(); };
+  m.text = (address) => textOf(m.card(address));
+  return m;
+}
+
+test("CARD NOW TEXT: only while an agent works, under the goal; gone as its work ends", async () => {
+  const m = nowFixture();
+  await m.hover();
+  assert.deepEqual(nowRuns(m), []);
+  assert.ok(!m.text().includes("Now:"));
+  m.terminals[1].status = "working";
+  assert.match(m.text(), /Goal Now: Summarizing…/);
+  await m.hover();
+  assert.deepEqual(nowRuns(m), ["--terminal server"]);
+  assert.match(m.text(), /Goal Now: Fixing the login page Updated just now/);
+  m.terminals[1].status = "done";
+  assert.ok(!m.text().includes("Now:"));
+});
+
+test("CARD NOW TEXT: written again every 30 s in one long turn, with no new goal run; an old text is not shown", async () => {
+  const m = nowFixture();
+  m.terminals[1].status = "working";
+  await m.hover();
+  m.reply = "Testing the login page";
+  m.now += 29999;
+  await m.hover();
+  assert.equal(nowRuns(m).length, 1);
+  m.now += 1;
+  await m.hover();
+  assert.equal(nowRuns(m).length, 2);
+  assert.equal(goalRuns(m), 1);
+  assert.match(m.text(), /Now: Testing the login page/);
+  m.now += 120000;
+  assert.match(m.text(), /Now: Summarizing…/);
+});
+
+test("CARD NOW TEXT: an Orchestrator and a space tell what their agents do", async () => {
+  const m = nowFixture();
+  m.terminals[2].status = "working";
+  await m.hover("orc");
+  m.h.want("space:task", ["server", "portal"], ["task"], m.cx, true);
+  m.h.want("space:home", ["orc"], ["home"], m.cx, true);
+  await m.flush();
+  assert.deepEqual(nowRuns(m), ["--terminal orc", "task"]);
+  assert.match(m.text("orc"), /Now: Fixing the login page/);
+  assert.match(textOf(m.h.wrap("row", element(), "space:task", "Task", {}, "left_center", "task")), /Now: Fixing the login page/);
+  assert.ok(!m.text("server").includes("Now:"));
+});
+
+test("CARD NOW TEXT: a failed run says so and waits 30 s; an empty answer shows nothing", async () => {
+  const m = nowFixture();
+  m.terminals[1].status = "working";
+  m.reply = null;
+  await m.hover();
+  await m.hover();
+  assert.equal(nowRuns(m).length, 1);
+  assert.match(m.text(), /Goal Now: not available Updated/);
+  m.now += 30000;
+  m.reply = "";
+  await m.hover();
+  assert.equal(nowRuns(m).length, 2);
+  assert.ok(!m.text().includes("Now:"));
+});
+
+test("CARD NOW TEXT: the text of a finished turn never shows in a later one; one agent's end keeps an overview", async () => {
+  const m = nowFixture(), server = m.terminals[1];
+  Object.assign(server, { status: "working", turn: 4 });
+  await m.hover();
+  Object.assign(server, { status: "done", turn: 5 });
+  m.now += 6000;
+  server.status = "working";
+  assert.match(m.text(), /Now: Summarizing…/);
+  m.reply = ""; // its work ended during the run
+  await m.hover();
+  assert.equal(nowRuns(m).length, 2);
+  server.turn = 6;
+  m.reply = "Testing the login page";
+  await m.hover();
+  assert.match(m.text(), /Now: Testing the login page/);
+  m.terminals[2].status = "working";
+  await m.hover("orc");
+  server.status = "done";
+  assert.match(m.text("orc"), /Now: Testing the login page/);
+});
+
+test("CARD NOW TEXT: turns shorter than a run start no run after run", async () => {
+  const m = nowFixture(), server = m.terminals[1], reply = m.summaryRun;
+  Object.assign(server, { status: "working", turn: 1 });
+  m.summaryRun = (args) => { if (args[1] === "--now") server.turn++; return reply(args); };
+  await m.hover();
+  assert.match(m.text(), /Now: Summarizing…/);
+  m.now += 29999;
+  await m.hover();
+  assert.equal(nowRuns(m).length, 1);
+  m.now += 1;
+  m.summaryRun = reply;
+  await m.hover();
+  assert.equal(nowRuns(m).length, 2);
+  assert.match(m.text(), /Now: Fixing the login page/);
+  // The run ends in the pause between two short turns.
+  m.now += 30000;
+  m.summaryRun = (args) => { if (args[1] === "--now") { server.turn++; server.status = "done"; } return reply(args); };
+  await m.hover();
+  server.status = "working";
+  m.now += 2000;
+  await m.hover();
+  assert.equal(nowRuns(m).length, 3);
+  m.now += 28000;
+  await m.hover();
+  assert.equal(nowRuns(m).length, 4);
+});
+
+test("CARD NOW TEXT: failures in a row wait longer, a reopened card 30 s again; a resting pointer starts no run", async () => {
+  const m = nowFixture();
+  m.terminals[1].status = "working";
+  m.reply = null;
+  const count = async (wait) => { m.now += wait; await m.hover(); return nowRuns(m).length; };
+  assert.equal(await count(0), 1);
+  assert.equal(await count(30000), 2);
+  assert.equal(await count(119999), 2);
+  assert.equal(await count(1), 3);
+  m.now += 30000;
+  m.reply = "Fixing the login page";
+  m.h.want("agent:server", ["server"], ["--terminal", "server"], m.cx);
+  await m.flush();
+  assert.equal(nowRuns(m).length, 4);
+  m.h.hover = { id: "row", movedAt: m.now };
+  assert.equal(await count(179999), 5);
+  assert.equal(await count(30001), 5);
+  assert.match(m.text(), /Now: Fixing the login page/);
+  m.now += 120000;
+  assert.ok(!m.text().includes("Now:"));
+  m.h.hover.movedAt = m.now;
+  assert.equal(await count(0), 6);
+});
+
+test("CARD NOW TEXT: at most two runs at a time, one per card; the Questions cards start none", async () => {
+  const m = nowFixture(), ends = [];
+  for (const x of m.terminals) x.status = "working";
+  m.h.fill(["orc", "server", "portal"], m.cx);
+  await m.flush();
+  assert.deepEqual(nowRuns(m), []);
+  m.summaryRun = () => new Promise((resolve) => ends.push(resolve));
+  for (const address of ["server", "server", "portal", "orc"]) m.h.makeNow(`agent:${address}`, ["--terminal", address], m.cx);
+  assert.deepEqual(nowRuns(m), ["--terminal server", "--terminal portal"]);
+  for (const end of ends) end({ code: 0, stdout: "Late" });
+  await m.flush();
+  assert.equal(m.h.nowBusy.size, 0);
+  assert.equal(m.h.terminalSummary("server").text, "Goal");
+});

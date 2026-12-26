@@ -6,6 +6,8 @@
 // (localStorage) until the fingerprint changes: a terminal finishes a turn, or terminals are added /
 // removed. One run per key at a time. A terminal's summary is also shared by every mod (SHARED TERMINAL SUMMARIES), and
 // the Questions cards show it without a hover (CARD SUMMARIES, fill).
+// CARD NOW TEXT: under it, a hover card also tells what its working agents do now ("Now: ...", space-summary.py --now):
+// an agent's own activity, or an overview for a space and an Orchestrator (makeNow).
 // A terminal's card (agent row, plain terminal row, tab) shows its branch under the title (`⎇ <branch>`, from the
 // HEAD file, git-head.js) and an agent's name, model and effort badges (CARD AGENT BADGES). The card holds no actions
 // (RIGHT-CLICK ACTIONS): "Go to <Orchestrator tab>" (orchestratorOf), the space's links (Orchestrator provider verb
@@ -34,6 +36,10 @@ const RETRY_MS = 30 * 1000; // after a failed run
 // CARD SUMMARIES (fill): a Questions panel stays open for hours, so a text is written again at most this often, and
 // failures in a row wait longer.
 const FILL_KEEP = 10 * 60 * 1000, FILL_RETRY = [RETRY_MS, 2 * 60 * 1000, 8 * 60 * 1000, 30 * 60 * 1000];
+// CARD NOW TEXT: while a card is open and an agent of it works, its Now text is written again this often; an older one than
+// NOW_SHOWN is not shown any more. In memory only: it is soon out of date.
+// A card under a pointer that rests for NOW_REST starts no more runs until the pointer moves.
+const NOW_KEEP = 30 * 1000, NOW_SHOWN = 2 * 60 * 1000, NOW_REST = 3 * 60 * 1000;
 const OPEN_MS = 3000; // CARD AFTER 3 S: a card opens only after the pointer rests this long
 // POINTER GUARD (tab cards stayed stuck after the pointer left them): GPUI sends a hover exit
 // only on a mouse move inside the window, so an open card also checks the pointer itself this often.
@@ -194,6 +200,16 @@ function fingerprint(addresses, byAddress = new Map(terminals().map(t => [t.addr
     const t = byAddress.get(a);
     return [a, t?.turn ?? null];
   }));
+}
+
+// CARD NOW TEXT: the agents of a card that work now (the sidebar's spinner status), as "<address>:<turn>": a space's own
+// terminals, or a terminal and its live hc descendants (an Orchestrator's agents), as bin/space-summary.py --now reads them.
+function workingNow(key) {
+  const live = terminals().filter((x) => (!x.state || x.state === "live") && !x.address.includes("/"));
+  const space = key.startsWith("space:") ? spaces().find((s) => s.id === key.slice(6)) : null;
+  const wanted = new Set(space ? spaceTerminals(space) : key.startsWith("agent:") ? [key.slice(6)] : []);
+  if (!space) for (const address of wanted) for (const x of live) if (x.parent === address) wanted.add(x.address); // a Set's loop visits what it adds
+  return live.filter((x) => x.status === "working" && wanted.has(x.address)).map((x) => `${x.address}:${x.turn ?? 0}`);
 }
 
 // A-Z, case-insensitive, digit runs by value ("acme2" before "acme10"). Herdr's localeCompare
@@ -501,6 +517,9 @@ export class HoverSummaries {
     this.locationReads = new Map();
     this.hover = null;
     this.failed = {}; // key -> { n, at }: failed runs in a row, the last one's time
+    this.now = {}; // CARD NOW TEXT: key -> { text, at, of: the workingNow agents it tells about, late: all their turns had ended before it did }
+    this.nowFailed = {}; // key -> { n, at }: failed Now runs in a row, the last one's time
+    this.nowBusy = new Set();
     this.closed = false;
     this.visible = new Set();
     const now = Date.now();
@@ -579,6 +598,7 @@ export class HoverSummaries {
         if (appWindow()?.active === false) { close(state); this.cancelHoverTimer(state); next.notify(); return; }
         let p = null;
         try { p = window.mouse_position(); } catch {}
+        if (p && (p.x !== state.last?.x || p.y !== state.last?.y)) { state.last = { x: p.x, y: p.y }; state.movedAt = Date.now(); }
         // No reading: the hover flags decide, as before.
         const onTrigger = p && state.bounds ? within(p, state.bounds) : state.trigger;
         const onCard = p && state.cardBounds ? within(p, state.cardBounds) : state.card;
@@ -616,7 +636,7 @@ export class HoverSummaries {
           // An inactive window opens no card (POINTER GUARD would close it at its first tick).
           if (!state.open) this.hoverTimer(state, OPEN_MS, next => {
             if (appWindow()?.active === false) return;
-            state.open = true; refresh(state, next, true); guard(state, next);
+            state.open = true; state.movedAt = Date.now(); refresh(state, next, true); guard(state, next);
           }, cx);
           cx.notify();
         } else {
@@ -653,6 +673,62 @@ export class HoverSummaries {
     // The branch line only: a terminal card's own folder (the actions are read by the right-click menus, rowActions).
     this.locateMany(new Set(key.startsWith("agent:") ? [key.slice(6)] : []), cx, refresh === true, snapshot);
     this.make(key, addresses, args, cx, snapshot.byAddress);
+    // A newly opened card tries again 30 s after a failure, however many came before.
+    if (refresh !== true && this.nowFailed[key]) this.nowFailed[key].n = 1;
+    this.makeNow(key, args, cx);
+  }
+
+  // CARD NOW TEXT: one run of bin/space-summary.py --now for an open hover card, while one of its agents works and the
+  // text is missing or NOW_KEEP old, also inside one long turn; at most two at a time, apart from the summary runs.
+  // Failures in a row wait longer (FILL_RETRY); a resting pointer (NOW_REST) starts none.
+  makeNow(key, args, cx) {
+    const failed = this.nowFailed[key];
+    if (this.nowBusy.has(key) || this.nowBusy.size >= 2 || this.pointerRests()
+      || (failed && Date.now() < failed.at + FILL_RETRY[Math.min(failed.n, FILL_RETRY.length) - 1])) return;
+    const of = workingNow(key), old = this.nowEntry(key, of);
+    if (!of.length || (old && Date.now() - old.at < NOW_KEEP)) return;
+    // Turns shorter than a run: its text came too late to show, so the next run waits too.
+    if (this.now[key]?.late && Date.now() - this.now[key].at < NOW_KEEP) return;
+    this.nowBusy.add(key);
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("python3", [SCRIPT, "--now", ...args]);
+        if (r.code !== 0) throw new Error(`exit ${r.code}`);
+        for (const [k, v] of Object.entries(this.now)) if (Date.now() - v.at >= NOW_SHOWN) delete this.now[k];
+        const working = workingNow(key);
+        this.now[key] = { text: r.stdout.trim(), at: Date.now(), of, // empty: its work ended meanwhile
+          late: !working.some((x) => of.includes(x)) };
+        delete this.nowFailed[key];
+      } catch { this.nowFailed[key] = { n: (this.nowFailed[key]?.n ?? 0) + 1, at: Date.now() }; }
+      finally {
+        this.nowBusy.delete(key);
+        if (!this.closed) cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  // The Now text of a card while at least one agent it tells about is still in the same turn (`working`: workingNow).
+  nowEntry(key, working) {
+    const now = this.now[key];
+    return now?.of.some((x) => working.includes(x)) ? now : null;
+  }
+
+  pointerRests() {
+    return Date.now() - (this.hover?.movedAt ?? Date.now()) >= NOW_REST;
+  }
+
+  // What a card shows after "Now: ": null when none of its agents works, else { text, at, dim }.
+  nowText(key) {
+    const working = workingNow(key);
+    if (!working.length) return null;
+    const now = this.nowEntry(key, working);
+    if (now && Date.now() - now.at < NOW_SHOWN) return now.text ? { text: now.text, at: now.at, dim: false } : null;
+    if (!this.nowBusy.has(key)) {
+      if (this.nowFailed[key]) return { text: "not available", at: 0, dim: true };
+      if (this.pointerRests()) return null; // no run is due until the pointer moves
+    }
+    return { text: "Summarizing…", at: 0, dim: true };
   }
 
   // The newest summary of a key: this mod's own or, for a terminal, the shared one.
@@ -811,7 +887,8 @@ export class HoverSummaries {
     const branch = key.startsWith("agent:") ? this.where[key.slice(6)]?.branch ?? null : null;
     const busy = this.busy.has(key);
     const error = this.errors[key];
-    const foot = busy ? (entry ? "Updating…" : "Summarizing…") : error ? `Summary failed: ${error}` : entry ? `Updated ${ago(Date.now() - entry.at)}` : "Summary queued…";
+    const now = this.nowText(key);
+    const foot = busy ? (entry ? "Updating…" : "Summarizing…") : error ? `Summary failed: ${error}` : entry ? `Updated ${ago(Date.now() - Math.max(entry.at, now?.at ?? 0))}` : "Summary queued…";
     const card = v_flex().id(`${id}-card`).w(isPhone() ? fitWidth(320) : 320).p(10).gap(6).rounded(10).bg(t.popover).border_1().border_color(t.border).text_size(12)
       // A small gap from the trigger: below a tab (top anchor), right of a sidebar row (left anchor).
       // The wrapper keeps the gap hoverable.
@@ -822,6 +899,7 @@ export class HoverSummaries {
       .when(Boolean(branch), (el) => el.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(`\u2387 ${branch}`)))
       .when(badges.length > 0, (el) => el.child(h_flex().id(`${id}-agent`).min_w(0).flex_wrap().gap(5).items_center().children(badges)))
       .when(Boolean(entry), (el) => el.child(div().text_color(t.muted).child(entry.text)))
+      .when(Boolean(now), (el) => el.child(div().text_color(now.dim ? t.dim : t.foreground).child(`Now: ${now.text}`)))
       .when(Boolean(foot), (el) => el.child(div().text_size(11).text_color(error && !busy ? t.blocked : t.dim).child(foot)));
     return card;
   }

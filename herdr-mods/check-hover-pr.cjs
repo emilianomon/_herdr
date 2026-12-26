@@ -840,3 +840,18 @@ test("PANEL OVERLAY: the overlay copy saves its view on close, the next one rest
   m.pr.resumeView(m.cx);
   assert.equal(m.pr.url, null);
 });
+
+test("CARD NOW TEXT: an open card's pointer rests after 3 minutes with no move", () => {
+  const m = fixture();
+  m.pointer = { x: 50, y: 15 };
+  m.open();
+  m.advance(GUARD);
+  const moved = m.summaries.hover.movedAt = Date.now() - 3 * 60 * 1000; // the fixture's timers run on its own clock
+  m.advance(GUARD);
+  assert.equal(m.summaries.hover.movedAt, moved);
+  assert.equal(m.summaries.pointerRests(), true);
+  m.pointer = { x: 51, y: 15 };
+  m.advance(GUARD);
+  assert.equal(m.summaries.pointerRests(), false);
+  assert.equal(m.visible(), true);
+});

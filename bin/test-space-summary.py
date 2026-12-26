@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -104,6 +105,116 @@ class SummaryTests(unittest.TestCase):
         self.assertLessEqual(sum(map(len, picked)), 4500)
         self.assertEqual(picked[0], messages[0])
         self.assertEqual(picked[-1], messages[-1])
+
+    # CARD NOW TEXT (--now)
+    LISTED = [{"address": "orc", "state": "live", "status": "done", "where": "s / orc"},
+              {"address": "a", "parent": "orc", "state": "live", "status": "working", "where": "s / [api] work"},
+              {"address": "b", "parent": "a", "state": "live", "status": "working", "where": "s / helper"},
+              {"address": "idle", "parent": "orc", "state": "live", "status": "done"},
+              {"address": "ended", "parent": "orc", "state": "exited", "status": "working"},
+              {"address": "other", "state": "live", "status": "working"}]
+
+    def test_working_agents_are_the_terminals_and_an_orchestrators_descendants(self):
+        def found(addresses, descendants):
+            return [t["address"] for t in summary.working_agents(addresses, self.LISTED, descendants)]
+        self.assertEqual(found(["orc"], True), ["a", "b"])
+        self.assertEqual(found(["b"], True), ["b"])
+        self.assertEqual(found(["idle"], True), [])
+        self.assertEqual(found(["orc", "a", "ended", "gone"], False), ["a"])
+        loop = [{"address": "x", "parent": "y", "state": "live", "status": "working"},
+                {"address": "y", "parent": "x", "state": "live", "status": "working"}]
+        self.assertEqual(len(summary.working_agents(["x"], loop, True)), 2)
+
+    def turn(self, *entries):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "session.jsonl")
+            path.write_text("\n".join(json.dumps(e) for e in entries))
+            with patch.object(summary, "session_of", return_value=({}, str(path))):
+                return summary.current_turn(1)
+
+    def test_current_turn_keeps_its_last_steps_without_commands_or_results(self):
+        def user(content, **more):
+            return {"type": "user", "message": {"content": content}, **more}
+        def tool(name, **given):
+            return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": given}]}}
+        prompt, steps = self.turn(
+            user("Old request"), tool("Bash", command="old", description="Old step"),
+            user('<hc from="x">Rules\nMode: PLAN (task brief)\nFix the login</hc>'),
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the login code."}]}},
+            tool("Bash", command="curl -H 'secret-value'", description="Call the login route"),
+            user([{"type": "tool_result", "content": "secret-result"}]),
+            tool("Bash", command="secret-command"),
+            user("Base directory for this skill: /x"), user("Meta", isMeta=True), user("<task-notification>x</task-notification>"),
+            tool("Read", file_path="/w/app/login.ts"), tool("Grep", pattern="session"))
+        self.assertEqual(prompt, "Mode: PLAN (task brief)\nFix the login")
+        self.assertEqual(steps, ["SAYS: Reading the login code.", "DOES: Bash: Call the login route", "DOES: Bash",
+                                 "DOES: Read: login.ts", "DOES: Grep: session"])
+        many = self.turn(user("Go"), *[tool("Bash", description=f"Step {i}") for i in range(50)])
+        self.assertEqual((len(many[1]), many[1][-1]), (summary.NOW_STEPS, "DOES: Bash: Step 49"))
+
+    def test_current_turn_starts_at_a_skill_command_and_an_image_prompt(self):
+        def user(content):
+            return {"type": "user", "message": {"content": content}}
+        old = [user("Old request"), {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}}]
+        command = "<command-message>ship</command-message>\n<command-name>/ship</command-name>"
+        self.assertEqual(self.turn(*old, user(command)), ("/ship", []))
+        self.assertEqual(self.turn(*old, user(command + "\n<command-args>the login fix</command-args>")), ("/ship the login fix", []))
+        self.assertEqual(self.turn(*old, user("[Image #1] fix this dialog")), ("[Image #1] fix this dialog", []))
+        for inside in ("[Image: original 10x10]", "<command-name>/plan</command-name>\n<command-message>plan</command-message>"):
+            self.assertEqual(self.turn(*old, user(inside)), ("Old request", ["SAYS: Done."]))
+
+    def test_now_asks_no_model_about_agents_it_could_not_read(self):
+        def hc(*args):
+            return {"terminals": self.LISTED} if args[0] == "ls" else None
+        with patch.object(summary, "hc_json", side_effect=hc), patch.object(summary, "run", return_value=""):
+            with self.assertRaisesRegex(SystemExit, "could not read"):
+                summary.now_context("# Terminal", ["orc"], True)
+
+    def test_now_input_of_one_agent_stays_in_its_budget_and_keeps_the_newest_step(self):
+        got = {"status": {"msg": "Running the tests"}, "foreground": {"argv": ["claude"], "pid": 1}}
+        steps = [f"DOES: Bash: step {i} " + "x" * 90 for i in range(12)]
+        with patch.object(summary, "hc_json", return_value=got), patch.object(summary, "current_turn", return_value=("Go", steps)):
+            text = summary.describe_now(self.LISTED[1], 600)
+        self.assertLessEqual(len(text), 600)
+        self.assertTrue(text.startswith("## Agent in tab [api] work\nstatus message: Running the tests\nPROMPT OF THIS TURN: Go"))
+        self.assertTrue(text.endswith(steps[-1]))
+        with patch.object(summary, "hc_json", return_value={"foreground": {"argv": ["codex"], "pid": 2}}), patch.object(summary, "run", return_value="Working on it\n"):
+            self.assertIn("SCREEN (end):\nWorking on it", summary.describe_now(self.LISTED[1], 600))
+
+    def now(self, target, results=None, listed=LISTED):
+        def hc(*args):
+            return ({"terminals": listed} if listed is not None else None) if args[0] == "ls" else {"address": args[1]}
+        space = {"name": "s", "tabs": [{"terminals": [{"terminal": "orc"}, {"terminal": "a"}]}]}
+        with patch.object(summary.sys, "argv", ["space-summary.py", "--now", *target]), patch.object(summary, "hc_json", side_effect=hc), patch.object(summary, "find_space", return_value=space), patch.object(summary, "describe_now", side_effect=lambda agent, budget: f"does {agent['address']}"), patch.object(summary.signal, "signal"), patch.object(summary.signal, "setitimer"), patch.object(summary.subprocess, "run", side_effect=results) as run, patch("sys.stdout", new_callable=io.StringIO) as output:
+            summary.main()
+            return output.getvalue(), run
+
+    def test_now_of_an_agent_and_overview_of_a_group(self):
+        words = subprocess.CompletedProcess([], 0, " ".join(["word"] * 60), "")
+        for target, agents, shape, most in [(["--terminal", "b"], ["b"], summary.NOW_ONE, 25),
+                                            (["--terminal", "orc"], ["a", "b"], summary.NOW_GROUP, 40),
+                                            (["--space", "s"], ["a"], summary.NOW_GROUP, 40)]:
+            with self.subTest(target=target):
+                output, run = self.now(target, [words])
+                self.assertEqual(len(output.split()), most)
+                sent = run.call_args
+                self.assertEqual([a for a in ("a", "b", "orc", "other") if f"does {a}" in sent.kwargs["input"]], agents)
+                self.assertIn(shape, sent.args[0][sent.args[0].index("--system-prompt") + 1])
+
+    def test_now_prints_nothing_while_no_agent_works(self):
+        output, run = self.now(["--terminal", "idle"])
+        self.assertEqual(output, "")
+        run.assert_not_called()
+
+    def test_now_reports_an_unreadable_terminal_list(self):
+        with self.assertRaisesRegex(SystemExit, "could not list"):
+            self.now(["--terminal", "b"], listed=None)
+
+    def test_now_falls_back_with_its_own_prompt(self):
+        output, run = self.now(["--terminal", "b"], [subprocess.CompletedProcess([], 1, "", "limit"), self.codex_result("Fixing it.")])
+        self.assertEqual(output.strip(), "Fixing it.")
+        instructions = next(a for a in run.call_args.args[0] if a.startswith("developer_instructions="))
+        self.assertIn(json.dumps(summary.NOW_ONE)[1:-1], instructions)
 
 
 if __name__ == "__main__":
