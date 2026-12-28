@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Save and restore the Herdr session (spaces, tabs, agents and their sessions, app terminals, shells).
 
-  session.py snapshot [--reason auto|shutdown|manual] [--print]
+  session.py snapshot [--reason auto|shutdown|manual] [--print] [--starting]
+                                               --starting (with auto): the first save of an app start; waits until
+                                               the window shows its terminals again (first_snapshot)
   session.py check [<file>]                    sessions in <file> (default: latest) that cannot be resumed
   session.py preflight                         now: what a restore would bring back and what not (shutdown dry run)
   session.py diff [<file>]                     what <file> (default: latest) has that is not live now; exit 1 if any
@@ -89,6 +91,9 @@ FROZEN = os.path.join(SESSION_DIR, "frozen")
 LOCK = os.path.join(SESSION_DIR, "lock")
 RESTORE_LOCK = os.path.join(SESSION_DIR, "restore.lock")
 ARRANGE_LOCK = os.path.join(SESSION_DIR, "arrange.lock")
+START_POLL, START_STILL, START_MAX = 1, 10, 25  # s: the first snapshot of an app start (first_snapshot)
+START_FAILS = 3  # failed provider calls that end its round
+SHELL_READY = 15  # s: a restore waits this long in all for recovered shells that still run their start files
 RESTORE_LOCK_STALE = 7200  # s: a full restore can take ~25 min; older = left by a killed run (fallback)
 AUTO_LOG = os.path.join(SESSION_DIR, "restore-auto.log")
 APP_HOME = os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
@@ -286,6 +291,12 @@ def is_shell(g):
     if os.path.basename(argv[0]) not in SHELLS:
         return False
     return not any(a.startswith("-") and not a.startswith("--") and "c" in a for a in argv[1:])
+
+
+def idle_shell(g):
+    """is_shell for a terminal that must have come back: no program at all (hc did not answer, or the recovery is not
+    done) is not a shell yet."""
+    return bool(((g or {}).get("foreground") or {}).get("argv")) and is_shell(g)
 
 
 SHELL_AFTER = re.compile(r"(?:^|[;&|]\s*)exec\s+\S+(?:\s+-[A-Za-z]*i[A-Za-z]*)+\s*$")
@@ -892,11 +903,15 @@ def app_folder(g):
     return (g.get("labels") or {}).get("app.dir") or app_line(g)[0] or g.get("cwd")
 
 
+class ProviderError(RuntimeError):
+    """The Orchestrator provider is there and failed."""
+
+
 def app_records(gs, strict=False):
     """{address: record} for the terminals that may be apps (app.* labels or a name; no agent), from ONE
     call of the Orchestrator provider (`classify-app`). Record: registered (known to the provider), cmd,
     instance, repo, stage, task. No candidate or no provider: {}. A failed call: {}, or
-    with strict a RuntimeError (an autosave then skips its round, a shutdown stops before closing anything, instead
+    with strict a ProviderError (an autosave then skips its round, a shutdown stops before closing anything, instead
     of saving app terminals as shells)."""
     items = [{"address": g["address"], "name": g.get("name"), "dir": app_folder(g)} for g in gs
              if g and g.get("address") and ((g.get("labels") or {}).get("app.cmd") or g.get("name")) and not agent_exe(g)]
@@ -911,7 +926,7 @@ def app_records(gs, strict=False):
         data = None
     if not isinstance(data, dict):
         if strict:
-            raise RuntimeError(f"app classification failed (provider classify-app exit {code}): {(err or out).strip()[:200]}")
+            raise ProviderError(f"app classification failed (provider classify-app exit {code}): {(err or out).strip()[:200]}")
         return {}
     return {a: r for a, r in data.items() if isinstance(r, dict)}
 
@@ -953,7 +968,8 @@ def classify(g, where, apps, orc_space, me):
     labels = g.get("labels") or {}
     e = {"address": g.get("address"), "name": g.get("name"), "cwd": g.get("cwd") or fg.get("cwd"),
          "parent": g.get("parent"), "status": status.get("state"), "status_msg": status.get("msg"),
-         "title": g.get("title"), "tpid": g.get("pid")}  # tpid: hc keep recovery starts a new process
+         "title": g.get("title"), "tpid": g.get("pid"),  # tpid: hc keep recovery starts a new process
+         "created": g.get("created_ms")}  # stays the same through a recovery (same_terminal)
     if not fargv:
         e["nofg"] = True  # between a program's death and its recovery: carry_over keeps the previous entry
     if me and g.get("address") == me:
@@ -1042,7 +1058,7 @@ def take_snapshot(reason="auto", me=None):
     for addr, g in details.items():
         if g and addr not in shown and g.get("name") in HIDDEN:
             snap["hidden"].append({"name": g.get("name"), "address": addr})
-    snap["_live"] = sorted(a for a, g in details.items() if g)  # for carry_over only; dropped before saving
+    snap["_live"] = {a: g.get("created_ms") for a, g in details.items() if g}  # for carry_over only; dropped before saving
     pages = http_json(f"http://127.0.0.1:{DEBUG_PORT}/json/list")
     if isinstance(pages, list):
         urls = []
@@ -1065,17 +1081,34 @@ def count_terminals(snap):
     return sum(1 for _ in iter_terminals(snap)) if snap else 0
 
 
+def reused(saved, created):
+    """True when the address of a saved entry now belongs to another terminal (both creation times known)."""
+    return bool(saved.get("created") and created) and saved["created"] != created
+
+
+def same_terminal(saved, created, cwd):
+    """True when the live terminal at a saved entry's address is the saved one. Its creation time decides: it stays the
+    same through a recovery, while the folder changes when the session in it moved. Without one (an older snapshot, or
+    an hc that does not give it) the folder must be the saved one or the session's."""
+    if saved.get("created") and created:
+        return not reused(saved, created)
+    return cwd == saved.get("cwd") or bool(cwd and cwd == saved.get("session_cwd"))
+
+
 def carry_over(snap, prev):
     """Keep what a terminal ran before when this snapshot sees it only half (crash, kept recovery, lost view).
 
     hc keep recovery replaces a lost program (crash, reboot, killed holder) with a shell in a NEW process at the same
     address; a program that ends on purpose (/exit, Ctrl+C) leaves the same process. So "lost" = new process id.
+    Only for the same terminal (same_terminal): a reused address never takes over the entry of the terminal before it.
     0. A terminal seen between its program's death and its recovery (no foreground) keeps its previous entry.
     1. A terminal that came back as a bare shell keeps its previous agent / app entry, lost=True (until restored).
     2. An app terminal whose command is no longer running in a new process is marked to run again.
     3. A terminal that is still live but no longer shown in any tab (the window lost its view) keeps its place.
+    A running program in the new shell means the user works there (or the app runs again), so the old entry is let go;
+    except in the addresses first_snapshot gives in `_starting`, whose shells still run their start files.
     """
-    live = set(snap.pop("_live", []))
+    live, starting = snap.pop("_live", None) or {}, snap.pop("_starting", None) or ()
     if not prev:
         return snap
     old = {}
@@ -1084,24 +1117,25 @@ def carry_over(snap, prev):
             old[t.get("address")] = (s, tab, t)
     for s, tab, t in iter_terminals(snap):
         o = (old.get(t.get("address")) or (None, None, None))[2]
-        if not o or o.get("name") != t.get("name"):
+        if not o or o.get("name") != t.get("name") or reused(o, t.get("created")):
             continue
         idx = tab["terminals"].index(t)
         if t.get("nofg"):
             tab["terminals"][idx] = dict(o)
             continue
-        if o.get("cwd") != t.get("cwd") and not o.get("lost"):
+        if not o.get("lost") and not same_terminal(o, t.get("created"), t.get("cwd")):
             continue
         new_process = bool(t.get("tpid")) and t.get("tpid") != o.get("tpid")
-        if t["kind"] == "shell" and o.get("kind") not in ("shell", None) and "running" not in t and (new_process or o.get("lost")):
+        if t["kind"] == "shell" and o.get("kind") not in ("shell", None) and ("running" not in t or t["address"] in starting) \
+                and (new_process or o.get("lost")):
             # keeps its last status ("working" gets the continue message) and its old tpid (stays lost until restored)
             tab["terminals"][idx] = dict(o, lost=True)
-        elif t["kind"] == "app" and o.get("kind") == "app" and not t.get("running") and \
+        elif t["kind"] == "app" and o.get("kind") == "app" and (not t.get("running") or t["address"] in starting) and \
                 (o.get("running") or o.get("lost")) and (new_process or o.get("lost")):
             t["running"], t["lost"], t["tpid"] = True, True, o.get("tpid")
     seen = {t.get("address") for _, _, t in iter_terminals(snap)}
     for addr, (s, tab, t) in old.items():
-        if addr in seen or addr not in live or is_app_space(s["name"]):
+        if addr in seen or addr not in live or reused(t, live[addr]) or is_app_space(s["name"]):
             continue  # app spaces: only their app terminals count (restore_apps)
         cs = next((x for x in snap["spaces"] if x["name"] == s["name"]), None)
         if cs is None:
@@ -1363,13 +1397,62 @@ def lost_entries(snap):
     return sum(t.get("kind") in AGENT_KINDS for t in lost), sum(t.get("kind") == "app" for t in lost)
 
 
-def save_snapshot(reason, me=None):
-    """Write the snapshot. Returns a one-line result."""
+def unsettled(snap, prev):
+    """What an app start has not brought back yet of the terminals in prev: ([addresses not shown], [addresses whose
+    program is between its end and its recovery, or whose new shell still runs its start files])."""
+    now = {t.get("address"): t for _, _, t in iter_terminals(snap)}
+    missing, busy = [], []
+    for _, _, o in iter_terminals(prev or {}):
+        addr = o.get("address")
+        t = now.get(addr)
+        if t is None:
+            if not o.get("unshown"):
+                missing.append(addr)
+        elif t.get("nofg") or (o.get("kind") in (*AGENT_KINDS, "app") and t["kind"] in ("shell", "app")
+                               and t.get("running") and t.get("tpid") != o.get("tpid")):
+            busy.append(addr)
+    return missing, busy
+
+
+def first_snapshot():
+    """The first snapshot of an app start, taken as soon as the window is ready: a snapshot every START_POLL s until one
+    shows every terminal of latest.json, none of them busy (unsettled: carry_over would take a busy new shell for one
+    the user works in and forget its agent). Terminals that herdr-core no longer has for START_STILL s are gone. After
+    START_MAX s the snapshot counts as it is; `_starting` then names the busy terminals, which count as lost. A provider
+    that fails START_FAILS times ends the round (each try costs a whole snapshot); the next autosave starts over."""
+    prev = read_json(LATEST)
+    start = time.monotonic()
+    picture, since, failed = None, start, 0
+    while True:
+        last = time.monotonic() - start >= START_MAX
+        try:
+            snap = take_snapshot("auto")
+        except RuntimeError as e:  # window or herdr-core still starting
+            failed += isinstance(e, ProviderError)
+            if last or failed >= START_FAILS:
+                raise
+            picture = None
+        else:
+            missing, busy = unsettled(snap, prev)
+            now = time.monotonic()
+            if (missing, count_terminals(snap)) != picture:
+                picture, since = (missing, count_terminals(snap)), now
+            gone = now - since >= START_STILL and not any(a in snap["_live"] for a in missing)
+            if last or (not busy and (not missing or gone)):
+                snap["_starting"] = busy
+                return snap
+        time.sleep(START_POLL)
+
+
+def save_snapshot(reason, me=None, starting=False):
+    """Write the snapshot. Returns a one-line result. starting: the first autosave of an app start (first_snapshot;
+    it waits before the lock, so another snapshot never waits for it)."""
+    first = first_snapshot() if starting else None
     if not take_lock(0 if reason == "auto" else 20):
         return "busy: another snapshot is running"
     try:
         prev = read_json(LATEST)
-        snap = carry_over(take_snapshot(reason, me), prev)
+        snap = carry_over(first or take_snapshot(reason, me), prev)
         n = count_terminals(snap)
         if reason == "auto":
             if os.path.exists(FROZEN):
@@ -2281,6 +2364,7 @@ class Restore:
         self.space_ids = {}
         self.sid_of = {}
         self.live_addrs = set()
+        self.shells_by = None  # when the wait for busy recovered shells ends (ready_shell)
 
     def kept_parent(self, t):
         """restore --session: a worker goes back to its saved Orchestrator while that one is live."""
@@ -2389,6 +2473,37 @@ class Restore:
     # -- agents, shells
     def command_for(self, t, fresh=False):
         return resume_argv(t, fresh)
+
+    @staticmethod
+    def folder_for(t, fresh):
+        """The folder an entry starts in: a resumed Claude session's own one, else the terminal's."""
+        return t.get("session_cwd") if t["kind"] == "claude" and not fresh and t.get("session_cwd") else t.get("cwd")
+
+    def line_in_place(self, t, g, cmd, fresh):
+        """The line typed into a live shell to start cmd there, from the entry's folder when the shell is elsewhere."""
+        line, folder, here = shlex.join(cmd), self.folder_for(t, fresh), g.get("cwd")
+        if not os.path.isdir(folder or "") or (here and os.path.realpath(here) == os.path.realpath(folder)):
+            return line
+        return f": ; cd -- {shlex.quote(folder)} && {line}"
+
+    def ready_shell(self, addr, g):
+        """hc get of a lost agent's terminal once its new shell is idle: it may still run its start files. All of them
+        share one wait of SHELL_READY s."""
+        if self.dry or idle_shell(g) or agent_exe(g):
+            return g
+        self.shells_by = self.shells_by or time.time() + SHELL_READY
+        left = self.shells_by - time.time()
+        return (wait_until(addr, idle_shell, left) if left > 0 else hc_get(addr)) or g
+
+    @staticmethod
+    def own_terminal(t, g):
+        """True when the live unnamed terminal at an unnamed entry's address is the entry's own and can stand for it. An
+        agent entry whose terminal moved to another folder and now runs something else gets a new terminal."""
+        if g.get("name") or not same_terminal(t, g.get("created_ms"), g.get("cwd")):
+            return False
+        if t["kind"] not in AGENT_KINDS or g.get("cwd") == t.get("cwd") or is_shell(g):
+            return True
+        return bool(t.get("lost")) and not agent_exe(g)  # its new shell may still run its start files (ready_shell)
 
     def ensure_space(self, s):
         name = s["name"]
@@ -2521,7 +2636,7 @@ class Restore:
                 if not addr and not t.get("name") and t.get("address") in details:
                     g = details[t["address"]] or {}
                     w = (g.get("labels") or {}).get("where", "")
-                    if not g.get("name") and g.get("cwd") == t.get("cwd") and (w == where or t.get("unshown") or t.get("lost")):
+                    if self.own_terminal(t, g) and (w == where or t.get("unshown") or t.get("lost")):
                         addr = t["address"]
                 if addr:
                     g = details.get(addr) or {}
@@ -2544,13 +2659,15 @@ class Restore:
                                             pass
                             self.row("👁" if ok else "⚠️", f"{where}: {label}",
                                      f"{addr} shown again" if ok else f"{addr} runs without a pane (herdr-app do terminal.keep --terminal {addr})")
-                    if cmd and is_shell(g):
+                    if cmd and t.get("lost"):
+                        g = self.ready_shell(addr, g)
+                    if cmd and (idle_shell(g) if t.get("lost") else is_shell(g)):
                         ok, why = resumable(t)
-                        cmd = self.command_for(t, fresh=not ok)
+                        line = self.line_in_place(t, g, self.command_for(t, fresh=not ok), fresh=not ok)
                         if self.dry:
-                            self.row("🔁", f"{where}: {label}", ("resume in place: " if ok else f"NEW session in place ({why}): ") + shlex.join(cmd))
+                            self.row("🔁", f"{where}: {label}", ("resume in place: " if ok else f"NEW session in place ({why}): ") + line)
                         else:
-                            shell_send(addr, shlex.join(cmd))
+                            shell_send(addr, line)
                             self.started.append((addr, t, ok))
                             self.row("🔁", f"{where}: {label}", f"resumed in place ({t.get('mode') or 'default mode'})" if ok
                                      else f"🟡 NEW session in place: {why}; brief it again")
@@ -2558,6 +2675,11 @@ class Restore:
                             and self.sid_of[addr] != t["session"]:
                         self.row("⚠️", f"{where}: {label}", f"name {t['name']} is used by another live session "
                                  f"({addr}, {self.sid_of[addr]}); saved session {t['session']} not restored")
+                    elif cmd and t.get("lost") and not agent_exe(g):
+                        ok, _ = resumable(t)
+                        self.row("⚠️", f"{where}: {label}", f"not resumed: no idle shell in {addr} (it runs "
+                                 f"{exe_of(g) or 'nothing yet'}). From {self.folder_for(t, not ok)} run: "
+                                 + shlex.join(self.command_for(t, fresh=not ok)))
                     elif was_shown:
                         self.row("✅", f"{where}: {label}", f"already running ({addr})")
                     if addr in shown and shown[addr][2] == s["name"]:
@@ -2572,7 +2694,7 @@ class Restore:
                         f"🟡 NEW session: {why}; brief it again"
                 else:
                     note = "shell" + (f" (was running: {shlex.join(t['running'])}; not rerun)" if t.get("running") else "")
-                cwd = t.get("session_cwd") if t["kind"] == "claude" and not fresh and t.get("session_cwd") else t.get("cwd")
+                cwd = self.folder_for(t, fresh)
                 if not os.path.isdir(cwd or ""):
                     alt = nearest_dir(cwd)
                     note += f"  ⚠️ folder {cwd} is gone: starts in {alt}"
@@ -2897,6 +3019,7 @@ def restore_auto():
         if not due:
             return 0
         agents, apps = due
+        snap = read_json(LATEST)  # now: an autosave before run_restore freezes it may let a busy terminal go
         if frozen_by_dead_restore():
             os.remove(FROZEN)
         path = login_path()
@@ -2911,7 +3034,7 @@ def restore_auto():
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
         print(f"== auto restore {time.strftime('%Y-%m-%dT%H:%M:%S')}: {agents} agents, {apps} apps lost", flush=True)
-        code, rows = run_restore([], auto=True)
+        code, rows = run_restore([], auto=True, snap=snap)
         sys.stdout.flush()
         log = os.path.relpath(AUTO_LOG, HERDR_STATE)
         if code == 2:
@@ -2935,8 +3058,9 @@ def recent_restore_source(max_age=3 * 3600):
     return files[-1] if files and time.time() - mtime(files[-1]) < max_age else None
 
 
-def run_restore(argv, auto=False):
-    """The restore itself: (exit code, the Restore rows). auto: unattended (no debug Chrome, no tab selection)."""
+def run_restore(argv, auto=False, snap=None):
+    """The restore itself: (exit code, the Restore rows). auto: unattended (no debug Chrome, no tab selection). snap:
+    latest.json as the caller read it."""
     def arg(flag):
         if flag in argv:
             i = argv.index(flag)
@@ -2956,7 +3080,7 @@ def run_restore(argv, auto=False):
         src = arg("--from") or ("--apps-only" in argv and restore_lock_mode() == "no-apps" and recent_restore_source()) \
             or LATEST
         only = arg("--only")
-        snap = read_json(src)
+        snap = snap or read_json(src)
     if not snap or not isinstance(snap.get("spaces"), list):
         print(f"no snapshot at {src}: nothing to restore", file=sys.stderr)
         return 2, []
@@ -3044,7 +3168,7 @@ def main(argv):
                 snap.pop("_live", None)
                 print(json.dumps(snap, indent=1))
                 return 0
-            print(save_snapshot(reason))
+            print(save_snapshot(reason, starting=reason == "auto" and "--starting" in rest))
         except RuntimeError as e:
             print(f"skip: {e}", file=sys.stderr)
             return 0 if reason == "auto" else 1

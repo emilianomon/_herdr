@@ -33,6 +33,7 @@
 // closes the focused pane through closePane (./tab-pins.js), so a space's last pane closes it with no core ask.
 // Session autosave: every 30 s it runs _herdr/bin/snapshot.sh --reason auto (_herdr/.session/latest.json, read
 // by bin/restore.sh), and it re-pins the tabs bin/restore.sh lists in data/tab-namer/repin.json.
+// The first save runs at app start (--starting: as soon as the window shows its terminals again, 25 s at most).
 // Auto restore: after its first autosave since the app started it runs _herdr/bin/restore.sh --auto once (agents and
 // apps the snapshot marks lost after a reboot or a herdr-core loss are restored; the script is a no-op otherwise).
 // Agent watchdog: every 30 s it runs _herdr/bin/agent-watchdog.py --json (agents that lost their connection are
@@ -204,8 +205,10 @@ export default class TabNamer extends View {
     watchSettings(cx); // the Settings Orchestrator folder, kept current for every mod
     cx.timer.every(250, () => this.track());
     // Session autosave (bin/snapshot.sh -> _herdr/.session/latest.json, read by bin/restore.sh).
-    cx.timer.every(30000, () => this.autosave());
+    // Until one save counts, each waits for the window (--starting): a half-recovered one would forget agents.
+    cx.timer.every(30000, () => { this.autosave(!this.autoRestoreDone); this.sweepOnce(); });
     this.autoRestoreDone = false; // bin/restore.sh --auto runs once per app start, after the first autosave that saw the window
+    if (!checking()) this.autosave(true); // at once, so a reboot's agents come back as soon as the window is ready
     // Agent watchdog (bin/agent-watchdog.py): lost connections resumed in place, one toast per action (dropped by quiet-toast).
     cx.timer.every(30000, () => this.watchdog());
     cx.timer.every(1000, () => {
@@ -810,10 +813,11 @@ export default class TabNamer extends View {
 
   // Every 30 s: save the session (spaces, tabs, agents and their sessions, app terminals) for bin/restore.sh.
   // One run at a time; the script itself skips while a shutdown snapshot is frozen.
-  autosave() {
+  // starting: the first one of an app start that counts; the script waits until the window is ready (25 s at most).
+  autosave(starting = false) {
     if (this.saving || !HERDR_DIR) return;
     this.saving = true;
-    exec(`${HERDR_DIR}/bin/snapshot.sh`, ["--reason", "auto"], { cwd: HERDR_DIR })
+    exec(`${HERDR_DIR}/bin/snapshot.sh`, ["--reason", "auto", ...(starting ? ["--starting"] : [])], { cwd: HERDR_DIR, timeout: starting ? 60000 : 30000 })
       .then((r) => {
         if (r.code !== 0) { console.log(`tab-namer: autosave failed (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`); return; }
         // Only a save that saw the window (saved / unchanged / frozen) counts; busy / skip / held wait for the next one.
@@ -833,10 +837,17 @@ export default class TabNamer extends View {
   // ~25 min and exec ends a program after its timeout (10 min at most).
   autoRestore() {
     if (checking()) return;
-    this.closed("sweep");
     exec("/bin/sh", ["-c", 'nohup "$0/bin/restore.sh" --auto >/dev/null 2>&1 &', HERDR_DIR], { cwd: HERDR_DIR })
       .then((r) => { if (r.code !== 0) console.log(`tab-namer: auto restore not started (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`); })
       .catch((e) => console.log(`tab-namer: auto restore not started: ${e}`));
+  }
+
+  // Once per app start, on the first 30 s tick after a save that counts: sweep leaves a record younger than 30 s alone
+  // (closed.py STALE_PENDING) and needs herdr-core to answer.
+  sweepOnce() {
+    if (this.swept || !this.autoRestoreDone) return;
+    this.swept = true;
+    this.closed("sweep");
   }
 
   // _herdr/bin/closed.py, detached: "reopen" (Cmd+Shift+T; result in .session/closed/last.log) or "sweep" (once per app

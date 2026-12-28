@@ -66,7 +66,7 @@ class RestoreAutoTests(unittest.TestCase):
         with patch.object(S, "run_restore", return_value=(0, [])) as run, \
                 patch.object(S, "boot_time", return_value=0), patch.object(S.os, "kill", side_effect=ProcessLookupError):
             self.assertEqual(S.restore(["--auto"]), 0)
-        run.assert_called_once_with([], auto=True)
+        run.assert_called_once_with([], auto=True, snap=S.read_json(self.paths["LATEST"]))
         self.assertFalse(os.path.exists(self.paths["FROZEN"]))
 
     def test_held_lock_skips_auto_and_refuses_manual(self):
@@ -112,7 +112,7 @@ class RestoreAutoTests(unittest.TestCase):
         rows = [("🔁", "a", ""), ("🟡", "b", "waits"), ("❌", "c", "failed"), ("🔁", "d", "🟡 NEW session in place")]
         with patch.object(S, "run_restore", return_value=(1, rows)) as run:
             self.assertEqual(S.restore(["--auto"]), 1)
-        run.assert_called_once_with([], auto=True)
+        run.assert_called_once_with([], auto=True, snap=S.read_json(self.paths["LATEST"]))
         self.assertFalse(os.path.exists(self.paths["RESTORE_LOCK"]))
         self.assertEqual(len(self.notes), 1)
         title, msg = self.notes[0]
@@ -120,6 +120,14 @@ class RestoreAutoTests(unittest.TestCase):
         self.assertIn("1 agents, 1 apps restored", msg)
         self.assertIn("2 need you", msg)
         self.assertIn("1 failed", msg)
+
+    def test_the_restore_uses_the_snapshot_that_was_due(self):
+        due = snap({"kind": "claude", "lost": True})
+        self.write_latest(due)
+        with patch.object(S, "login_path", side_effect=lambda: self.write_latest(snap({"kind": "shell"}))), \
+                patch.object(S, "herdr_ls", return_value=None), patch.object(S, "run_restore", wraps=S.run_restore) as run:
+            S.restore(["--auto"])
+        self.assertEqual(run.call_args.kwargs["snap"], due)
 
     def test_manual_restore_takes_and_releases_lock(self):
         seen = []
@@ -189,15 +197,200 @@ class RetiredGrokTests(unittest.TestCase):
 
     def test_carry_over_never_brings_it_back(self):
         live_shell = {"kind": "shell", "name": None, "address": "t9", "cwd": "/w", "tpid": 2, "running": ["grok"]}
-        now = S.carry_over(dict(snap(live_shell), _live=["t9"]), dict(snap(dict(self.grok, tpid=1))))
+        now = S.carry_over(dict(snap(live_shell), _live={"t9": None}), dict(snap(dict(self.grok, tpid=1))))
         self.assertEqual([t["kind"] for _, _, t in S.iter_terminals(now)], ["shell"])
-        moved = S.carry_over(dict(snap(), _live=["t9"]), dict(snap(dict(self.grok, tpid=1))))
+        moved = S.carry_over(dict(snap(), _live={"t9": None}), dict(snap(dict(self.grok, tpid=1))))
         self.assertEqual(list(S.iter_terminals(moved)), [], "an unshown live Grok is not kept as a saved agent")
 
     def test_diff_does_not_count_it_as_missing(self):
         keys = S.keys_of(self.snap)
         self.assertFalse([k for k in keys if k.startswith("grok")], keys)
         self.assertTrue([k for k in keys if k.startswith("claude ")], keys)
+
+
+def agent(**k):
+    """A saved Claude agent whose terminal was opened in /home/a and whose session moved to /home/b."""
+    return dict({"kind": "claude", "name": None, "address": "t5", "cwd": "/home/a", "session_cwd": "/home/b",
+                 "session": "c5", "tpid": 1, "created": 100, "status": "done"}, **k)
+
+
+def shell(**k):
+    return dict({"kind": "shell", "name": None, "address": "t5", "cwd": "/home/b", "tpid": 2, "created": 100}, **k)
+
+
+def carried(now, before, live=None):
+    data = dict(snap(*now), _live=live if live is not None else {t["address"]: t.get("created") for t in now})
+    return [t for _, _, t in S.iter_terminals(S.carry_over(data, snap(*before)))]
+
+
+class SameTerminalTests(unittest.TestCase):
+    """AUTO RESTORE: the creation time says which terminal an address is, not its folder."""
+
+    def test_moved_agent_is_lost_after_a_reboot(self):
+        self.assertEqual(carried([shell()], [agent()]), [agent(lost=True)])
+
+    def test_without_a_creation_time_the_session_folder_counts(self):
+        old = agent(created=None)
+        self.assertEqual(carried([shell()], [old]), [dict(old, lost=True)])
+        self.assertEqual(carried([shell(created=None)], [agent()]), [agent(lost=True)])
+        self.assertEqual(carried([shell(cwd="/other")], [old])[0]["kind"], "shell")
+
+    def test_reused_address_is_never_carried_over(self):
+        for before in (agent(cwd="/home/b"), agent(cwd="/home/b", lost=True)):
+            self.assertEqual(carried([shell(created=200)], [before]), [shell(created=200)])
+            self.assertEqual(carried([shell(created=200, nofg=True)], [before]), [shell(created=200, nofg=True)])
+            self.assertEqual(carried([], [before], live={"t5": 200}), [])
+        self.assertEqual(carried([], [agent()], live={"t5": 100}), [agent(unshown=True)])
+
+    def test_agent_closed_on_purpose_stays_a_shell(self):
+        for cwd in ("/home/a", "/home/b"):
+            self.assertEqual(carried([shell(cwd=cwd, tpid=1)], [agent()]), [shell(cwd=cwd, tpid=1)])
+
+    def test_a_shell_still_starting_at_the_limit_keeps_its_agent(self):
+        busy = shell(running=["start-hook"])
+        self.assertEqual(carried([busy], [agent()]), [busy], "a program in the new shell is the user's")
+        now = S.carry_over(dict(snap(busy), _live={"t5": 100}, _starting=["t5"]), snap(agent()))
+        self.assertEqual([t for _, _, t in S.iter_terminals(now)], [agent(lost=True)])
+        self.assertFalse({"_live", "_starting"} & set(now))
+        app = {"kind": "app", "name": None, "address": "t5", "tpid": 1, "created": 100, "running": True}
+        now = S.carry_over(dict(snap(dict(app, tpid=2)), _live={"t5": 100}, _starting=["t5"]), snap(app))
+        self.assertEqual([t for _, _, t in S.iter_terminals(now)], [dict(app, lost=True)])
+        self.assertEqual(carried([dict(app, tpid=2)], [app]), [dict(app, tpid=2)], "an app that runs again is not lost")
+
+
+class ResumeInPlaceTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.a, self.b = (os.path.join(self.dir.name, x) for x in ("a", "b 2"))
+        os.mkdir(self.a), os.mkdir(self.b)
+        for k, v in {"SESSION_DIR": self.dir.name, "ARRANGE_LOCK": os.path.join(self.dir.name, "arrange.lock")}.items():
+            p = patch.object(S, k, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def restore(self, entry, live, dry=False, later=()):
+        """later: what hc get gives in the wait for a busy shell, one per 0.5 s, the last one again and again."""
+        sent, left, clock = [], list(later) or [live], [1000.0]
+        with patch.object(S, "shell_send", side_effect=lambda a, line: sent.append((a, line))), \
+                patch.object(S, "resumable", return_value=(True, "")), patch.object(S, "clone_released", return_value=None), \
+                patch.object(S, "hc_get", side_effect=lambda a: left.pop(0) if len(left) > 1 else left[0]) as get, \
+                patch.object(S.time, "time", side_effect=lambda: clock[0]), \
+                patch.object(S.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                patch.object(S.Restore, "ensure_space", return_value="s1"), \
+                patch.object(S.Restore, "find_tab", return_value="b1"), \
+                patch.object(S.Restore, "run_terminal", return_value="t99") as run, patch("builtins.print"):
+            r = S.Restore(snap(entry), dry=dry)
+            r.restore_space(r.snap["spaces"][0], {}, {}, {"t5": live}, {"t5": ("s1", "b1", "s", "t")})
+        self.waited = clock[0] - 1000
+        return r, sent, run, get
+
+    def live(self, cwd, created=100, argv=("-zsh",)):
+        return {"address": "t5", "cwd": cwd, "created_ms": created, "foreground": {"argv": list(argv), "pid": 9}}
+
+    def entry(self, **k):
+        return agent(cwd=self.a, session_cwd=self.b, lost=True, **k)
+
+    def test_moved_agent_resumes_in_its_terminal(self):
+        _, sent, run, _ = self.restore(self.entry(), self.live(self.b))
+        self.assertEqual(sent, [("t5", "herdr-claude --resume c5")])
+        run.assert_not_called()
+
+    def test_it_goes_to_the_session_folder_first(self):
+        _, sent, _, _ = self.restore(self.entry(), self.live(self.a))
+        self.assertEqual(sent, [("t5", f": ; cd -- '{self.b}' && herdr-claude --resume c5")])
+
+    def test_reused_address_is_not_typed_into(self):
+        _, sent, run, _ = self.restore(self.entry(), self.live(self.b, created=200))
+        self.assertEqual(sent, [])
+        run.assert_called_once()
+
+    def test_a_shell_still_starting_is_waited_for(self):
+        busy = self.live(self.b, argv=("start-hook",))
+        # hc not answering and a terminal without a program are not a ready shell
+        _, sent, _, _ = self.restore(self.entry(), busy, later=[None, self.live(self.b, argv=()), busy, self.live(self.b)])
+        self.assertEqual((sent, self.waited), ([("t5", "herdr-claude --resume c5")], 1.5))
+
+    def test_a_shell_that_stays_busy_is_reported(self):
+        r, sent, run, _ = self.restore(self.entry(), self.live(self.b, argv=("start-hook",)))
+        self.assertEqual((sent, r.started, run.called, self.waited), ([], [], False, S.SHELL_READY))
+        self.assertEqual([x[0] for x in r.rows], ["⚠️"])
+        self.assertIn(f"(it runs start-hook). From {self.b} run: herdr-claude --resume c5", r.rows[0][2])
+
+    def test_a_moved_terminal_with_another_program_is_left_alone(self):
+        for argv, lost in ((("vim",), False), (("claude",), False), (("claude",), True)):
+            _, sent, run, _ = self.restore(dict(self.entry(), lost=lost), self.live(self.b, argv=argv))
+            self.assertEqual(sent, [])
+            run.assert_called_once()
+
+    def test_dry_run_neither_waits_nor_types(self):
+        r, sent, run, get = self.restore(self.entry(), self.live(self.b), dry=True)
+        self.assertIn("resume in place", r.rows[0][2])
+        self.assertEqual((sent, run.called, get.called), ([], False, False))
+
+
+class FirstSnapshotTests(unittest.TestCase):
+    """--starting: the first save of an app start waits until the window is ready."""
+
+    def first(self, before, *shots, live=None):
+        """(snapshot returned, seconds waited); shots: what take_snapshot gives, the last one again and again; live:
+        the addresses herdr-core has (default: the shown ones)."""
+        clock, left = [0.0], list(shots)
+
+        def take(*_):
+            shot = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(shot, Exception):
+                raise shot
+            return dict(shot, _live=dict.fromkeys(live or [t["address"] for _, _, t in S.iter_terminals(shot)]))
+        with patch.object(S, "read_json", return_value=before), patch.object(S, "take_snapshot", side_effect=take), \
+                patch.object(S.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(S.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            got = S.first_snapshot()
+        got.pop("_live")
+        self.starting = got.pop("_starting")
+        return got, clock[0]
+
+    def test_a_ready_window_is_saved_at_once(self):
+        for before, now in ((None, snap()), (snap(agent()), snap(agent())), (snap(agent()), snap(shell())),
+                            (snap(agent()), snap(shell(tpid=1, running=["vim"])))):
+            self.assertEqual(self.first(before, now), (now, 0))
+
+    def test_it_waits_for_the_window_and_every_terminal(self):
+        done = snap(shell(), shell(address="t6"))
+        before = snap(agent(), agent(address="t6"))
+        self.assertEqual(self.first(before, RuntimeError("no window"), snap(shell()), done), (done, 2))
+
+    def test_it_waits_for_recovery_and_start_files(self):
+        done = snap(shell())
+        self.assertEqual(self.first(snap(agent()), snap(shell(nofg=True)), snap(shell(running=["start-hook"])), done), (done, 2))
+        app = {"kind": "app", "address": "t5", "tpid": 1, "running": True}
+        self.assertEqual(self.first(snap(app), snap(dict(app, tpid=2)), snap(dict(app, tpid=2, running=False)))[1], 1)
+
+    def test_a_terminal_that_stays_away_is_gone(self):
+        self.assertEqual(self.first(snap(agent(), agent(address="t6")), snap(shell()))[1], S.START_STILL)
+        self.assertEqual(self.first(snap(agent(), agent(address="t6", unshown=True)), snap(shell()))[1], 0)
+
+    def test_a_live_terminal_not_shown_yet_is_not_gone(self):
+        self.assertEqual(self.first(snap(agent(), agent(address="t6")), snap(shell()), live=["t5", "t6"])[1], S.START_MAX)
+
+    def test_it_never_waits_longer_than_the_limit(self):
+        self.assertEqual(self.first(snap(agent()), snap(shell(running=["start-hook"])))[1], S.START_MAX)
+        self.assertEqual(self.starting, ["t5"])
+        with self.assertRaises(RuntimeError):
+            self.first(snap(agent()), RuntimeError("no window"))
+
+    def test_a_failing_provider_ends_the_round(self):
+        done, error = snap(shell()), S.ProviderError("classify-app")
+        self.assertEqual(self.first(snap(agent()), error, error, done), (done, 2))
+        with self.assertRaises(S.ProviderError):
+            self.first(snap(agent()), *[error] * S.START_FAILS, done)
+
+    def test_only_the_starting_autosave_waits(self):
+        with patch.object(S, "save_snapshot", return_value="saved") as save, patch("builtins.print"):
+            S.main(["snapshot", "--reason", "auto", "--starting"])
+            S.main(["snapshot", "--reason", "auto"])
+            S.main(["snapshot", "--reason", "shutdown", "--starting"])
+        self.assertEqual([c.kwargs["starting"] for c in save.call_args_list], [True, False, False])
 
 
 if __name__ == "__main__":
