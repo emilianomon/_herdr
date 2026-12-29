@@ -459,7 +459,7 @@ class AccountMoveTests(Hermetic):
         self.assertEqual([c for c in calls if c != ["read"]], [["t1", "down", "down", "down"]])
 
     def test_other_organization_or_unknown_account_is_left_to_the_user(self):
-        for orgs in ({"team@example.com": "org-1", "me@example.com": "org-2"}, {"me@example.com": "org-1"},
+        for orgs in ({"team@example.com": {"org-1"}, "me@example.com": {"org-2"}}, {"me@example.com": {"org-1"}},
                      {"team@example.com": {"org-1", "org-2"}, "me@example.com": {"org-1"}}):  # one email stored in two orgs
             ok, calls, info = self.run_accept([at(ACCOUNT_DIALOG, 0, 4)], orgs=orgs)
             self.assertFalse(ok)

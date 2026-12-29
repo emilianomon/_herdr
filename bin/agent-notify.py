@@ -175,8 +175,7 @@ def stored_orgs():
 def move_allowed(dialog, orgs):
     """ACCOUNT MOVES PRE-APPROVED: only a move between two stored accounts of one organization is accepted."""
     def org(email):  # the one organization of a stored email; None when unknown or stored in several
-        found = orgs.get(email.lower())
-        found = {found} if isinstance(found, str) else set(found or ())
+        found = orgs.get(email.lower()) or ()
         return next(iter(found)) if len(found) == 1 else None
 
     frm, to = org(dialog["from"]), org(dialog["to"])

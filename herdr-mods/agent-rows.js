@@ -1,7 +1,7 @@
 // Terminal rows of the Spaces list (_herdr): the rows under each space (references/sidebar.md, SPACE TERMINAL ROWS).
-// Copied into herdr-spaces and herdr-tabs by bin/tab-namer-install.sh. The marks: the status mark (spinner, ring, dot,
+// Copied into herdr-spaces and herdr-tabs by bin/tab-namer-install.sh. The marks: the status mark (spinner, ring,
 // dash), the mode badge and the uncommitted file count of an agent, a folded row's needs-you badge and spinner, the fold
-// chevron and the tree lines of a nested row. Also the agent name badge of a tab bar tab and the agent name, model and
+// chevron and the tree line of a nested row. Also the agent name badge of a tab bar tab and the agent name, model and
 // effort badges of a terminal's hover card (cardBadges).
 // `efforts`: agent-effort.py's answer by address (model, effort, mode, needs_input, parked), read by herdr-spaces
 // every 5 s.
@@ -32,14 +32,13 @@ export function parkedState(efforts, address) {
 
 // The status mark at the right of a row. `mod`: the mod whose spinner frames to use.
 export function statusMark(mod, t, a) {
-  const color = t[a.status] ?? t.dim;
   // A plain terminal reports no status: a short dim dash.
   if (a.status == null) return div().w(7).h(1.5).mx(3).flex_none().rounded(1).bg(t.dim);
   if (a.status === "working") return spinner(mod, 12, t.working).mx(1);
   if (a.status === "blocked") return div().absolute().size(0);
-  // Idle: a ring; done: a dot.
+  // Idle: a ring; any other word: its empty place.
   if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
-  return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
+  return div().size(7).mx(3).flex_none();
 }
 
 // The plan / needs-you badge: gray border, 10 px text in the state's color at 60% opacity, no background.
@@ -48,24 +47,21 @@ const stateBadge = (t, key, state, tip) => div().id(key).flex_none().px(4).round
   .tooltip(tip).child(state === "blocked" ? "needs you" : state);
 
 // The mode badge of an agent row. `narrow` (BADGE SQUEEZE, a narrow Spaces list) drops `plan`; `needs you` stays.
-export function modeBadge(t, efforts, address, status, id = address, narrow = false) {
+export function modeBadge(t, efforts, address, status, id, narrow) {
   const plan = !narrow && efforts?.[address]?.mode === "plan";
   const state = status === "blocked" ? "blocked" : plan ? "plan" : null;
   if (!state) return div().absolute().size(0);
   return stateBadge(t, `mode-${id}`, state, state === "blocked" ? "Response required" : "Plan mode");
 }
 
-// AGENT NAME BADGE (references/tabs-panes.md): an agent's hc name shows whole; none without a name.
-const agentCodename = (name) => (typeof name === "string" && name ? name : null);
-
 // A name or model badge: gray border, 10 px dim text, cut at its max width.
 const infoBadge = (t, key, tip, text) => div().id(key).flex_none().px(4).rounded(4).border_1()
   .border_color(t.border).text_size(10).text_color(t.dim).truncate().tooltip(tip).child(text);
 
-// The agent name badge, right after the title of a tab bar tab and first on the hover card.
+// AGENT NAME BADGE (references/tabs-panes.md): an agent's hc name shows whole; none without a name. Right after the
+// title of a tab bar tab and first on the hover card.
 export function agentNameBadge(t, id, name) {
-  const codename = agentCodename(name);
-  return codename ? infoBadge(t, `agent-name-${id}`, `Agent: ${name}`, codename).max_w(100) : null;
+  return typeof name === "string" && name ? infoBadge(t, `agent-name-${id}`, `Agent: ${name}`, name).max_w(100) : null;
 }
 
 function modelBadge(t, id, info) {
@@ -152,9 +148,7 @@ export function foldChevron(t, id, open, toggle) {
     .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none());
 }
 
-// The tree lines in front of a nested row: "│" a parent line, "├" / "└" a branch, "" a gap.
-export function treeLines(t, lines) {
-  return lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
-    .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
-    .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6)));
+// The tree line in front of a nested row.
+export function treeLines(t) {
+  return div().self_start().mt(-4).w(9).h(17).mr(4).flex_none().border_l(1.5).border_color(t.input).border_b(1.5).rounded_bl(6);
 }

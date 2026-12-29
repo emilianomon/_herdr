@@ -72,7 +72,7 @@ test("top group: only the pinned spaces", () => {
 
 // SPACE PRIORITIES (references/sidebar.md): P1 ... P5 below the pinned spaces, then the ones with none.
 test("priorities by id, else by the name of an entry whose id is gone (a restore); invalid entries ignored", () => {
-  const p = load(null, { a: { name: "A", p: 2 }, old: { name: "B", p: 5 }, bad: { name: "C", p: 9 }, worse: "x" });
+  const p = load(null, { a: { name: "A", p: 2 }, old: { name: "B", p: 5 }, old2: { name: "B", p: 1 }, bad: { name: "C", p: 9 }, worse: "x" });
   const prio = p.spacePriorities([sp("a", "A"), sp("b2", "B"), sp("c", "C")]);
   assert.deepEqual(plain([...prio]), [["a", 2], ["b2", 5]]);
 });
@@ -113,8 +113,8 @@ test("setting a priority never clears another open space with the same name", ()
 
 // SPACE ACTIVITY ORDER (references/sidebar.md): the latest loading stop of each space, re-keyed after a restore.
 test("activity by id, else by the newest entry of the same name whose id is gone; invalid entries ignored", () => {
-  const p = load(null, null, { a: { name: "A", at: 5 }, old1: { name: "B", at: 7 }, old2: { name: "B", at: 9 }, bad: { name: "C", at: "x" } });
-  assert.deepEqual(plain([...p.spaceActivity([sp("a", "A"), sp("b", "B"), sp("c", "C")])]), [["a", 5], ["b", 9]]);
+  const p = load(null, null, { a: { name: "A", at: 5 }, old1: { name: "B", at: 7 }, old2: { name: "B", at: 9 }, bad: { name: "C", at: "x" }, zero: { name: "D", at: 0 } });
+  assert.deepEqual(plain([...p.spaceActivity([sp("a", "A"), sp("b", "B"), sp("c", "C"), sp("d", "D")])]), [["a", 5], ["b", 9]]);
 });
 
 test("a stop replaces the space's entry and its closed old-id twin, never an open space of the same name; remote spaces skipped", () => {

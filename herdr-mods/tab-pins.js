@@ -68,24 +68,32 @@ export const PRIORITY_KEY = "herdr-spaces.priority";
 export const PRIORITIES = [1, 2, 3, 4, 5];
 export const NO_PRIORITY = 6; // the group after P5
 const validPriority = (p) => Number.isInteger(p) && p >= 1 && p <= 5;
-const priorityMap = () => {
-  const value = shared(PRIORITY_KEY);
+const entryMap = (key, valid) => {
+  const value = shared(key);
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).filter(([, e]) => e && typeof e.name === "string" && validPriority(e.p)));
+  return Object.fromEntries(Object.entries(value).filter(([, e]) => e && typeof e.name === "string" && valid(e)));
 };
-// The priority (1..5) of each open space that has one: by id, else by the name of an entry whose id is gone.
-export function spacePriorities(all = spaces()) {
-  const map = priorityMap();
+const byIdOrName = (all, map, field, wins) => {
   const ids = new Set(all.map((s) => s.id));
   const byName = new Map();
-  for (const [id, e] of Object.entries(map)) if (!ids.has(id) && e.name && !byName.has(e.name)) byName.set(e.name, e.p);
+  for (const [id, e] of Object.entries(map)) if (!ids.has(id) && e.name && (!byName.has(e.name) || wins(e[field], byName.get(e.name)))) byName.set(e.name, e[field]);
   const out = new Map();
   for (const s of all) {
-    if (s.id in map) out.set(s.id, map[s.id].p);
+    if (s.id in map) out.set(s.id, map[s.id][field]);
     else if (s.name && byName.has(s.name)) out.set(s.id, byName.get(s.name));
   }
   return out;
-}
+};
+const changedMap = (key, map, next, fields) => {
+  const text = (m) => JSON.stringify(Object.entries(m).map(([id, e]) => [id, ...fields.map((f) => e[f] ?? null)]).sort());
+  const raw = shared(key);
+  const rawCount = raw && typeof raw === "object" && !Array.isArray(raw) ? Object.keys(raw).length : raw == null ? 0 : -1;
+  // Same entries, nothing invalid stored: nothing to write (a write redraws every mod).
+  return text(next) === text(map) && rawCount === Object.keys(map).length ? null : next;
+};
+const priorityMap = () => entryMap(PRIORITY_KEY, (e) => validPriority(e.p));
+// The priority (1..5) of each open space that has one: by id, else by the name of an entry whose id is gone.
+export const spacePriorities = (all = spaces()) => byIdOrName(all, priorityMap(), "p", () => false);
 // Set (p 1..5) or clear (p null) the priority of a space; entries of the same name go too (a restore's old id).
 export function setSpacePriority(space, p, all = spaces()) {
   const map = { ...priorityMap() };
@@ -105,11 +113,7 @@ export function respacePriorities(all = spaces()) {
   for (const s of all) if (prio.has(s.id)) next[s.id] = { name: s.name ?? "", p: prio.get(s.id) };
   const open = new Set(Object.values(next).map((e) => e.name));
   for (const [id, e] of Object.entries(map)) if (!(id in next) && !all.some((s) => s.id === id) && !open.has(e.name)) next[id] = e;
-  const key = (m) => JSON.stringify(Object.entries(m).map(([id, e]) => [id, e.name, e.p]).sort());
-  const raw = shared(PRIORITY_KEY);
-  const rawCount = raw && typeof raw === "object" && !Array.isArray(raw) ? Object.keys(raw).length : raw == null ? 0 : -1;
-  // Same entries, nothing invalid stored: nothing to write (a write redraws every mod).
-  return key(next) === key(map) && rawCount === Object.keys(map).length ? null : next;
+  return changedMap(PRIORITY_KEY, map, next, ["name", "p"]);
 }
 // The list group of a space: 0 pinned (above the divider), 1..5 its priority, NO_PRIORITY none.
 export const spaceGroup = (s, pinned, prio) => (pinned.has(s.id) ? 0 : prio.get(s.id) ?? NO_PRIORITY);
@@ -124,25 +128,9 @@ export const spaceGroup = (s, pinned, prio) => (pinned.has(s.id) ? 0 : prio.get(
 // whose space has been gone 30 days is dropped. Local spaces only: a remote space (`machine`) never takes an entry.
 export const ACTIVITY_KEY = "herdr-spaces.activity";
 const ACTIVITY_KEEP_MS = 30 * 86400000;
-const activityMap = () => {
-  const value = shared(ACTIVITY_KEY);
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).filter(([, e]) => e && typeof e.name === "string" && Number.isFinite(e.at) && e.at > 0));
-};
+const activityMap = () => entryMap(ACTIVITY_KEY, (e) => Number.isFinite(e.at) && e.at > 0);
 // The latest stop (ms) of each open local space that has one: by id, else by the name of an entry whose id is gone.
-export function spaceActivity(all = spaces()) {
-  all = all.filter((s) => !s.machine);
-  const map = activityMap();
-  const ids = new Set(all.map((s) => s.id));
-  const byName = new Map();
-  for (const [id, e] of Object.entries(map)) if (!ids.has(id) && e.name && e.at > (byName.get(e.name) ?? 0)) byName.set(e.name, e.at);
-  const out = new Map();
-  for (const s of all) {
-    if (s.id in map) out.set(s.id, map[s.id].at);
-    else if (s.name && byName.has(s.name)) out.set(s.id, byName.get(s.name));
-  }
-  return out;
-}
+export const spaceActivity = (all = spaces()) => byIdOrName(all.filter((s) => !s.machine), activityMap(), "at", (at, best) => at > best);
 // Record stops: `stops` = Map space id -> stop time (ms), one shared write; same-name entries of closed ids go.
 export function markSpaceStops(stops, all = spaces(), now = Date.now()) {
   const byId = new Map(all.map((s) => [s.id, s]));
@@ -178,10 +166,7 @@ export function respaceActivity(all = spaces(), now = Date.now()) {
   const open = new Set(Object.values(next).map((e) => e.name));
   const ids = new Set(all.map((s) => s.id));
   for (const [id, e] of Object.entries(map)) if (!(id in next) && !ids.has(id) && !open.has(e.name) && now - seenOf(e) < ACTIVITY_KEEP_MS) next[id] = e;
-  const key = (m) => JSON.stringify(Object.entries(m).map(([id, e]) => [id, e.name, e.at, e.seen ?? null]).sort());
-  const raw = shared(ACTIVITY_KEY);
-  const rawCount = raw && typeof raw === "object" && !Array.isArray(raw) ? Object.keys(raw).length : raw == null ? 0 : -1;
-  return key(next) === key(map) && rawCount === Object.keys(map).length ? null : next;
+  return changedMap(ACTIVITY_KEY, map, next, ["name", "at", "seen"]);
 }
 
 // SPACE ORDER: the Spaces list follows the order the user drags (herdr-spaces), inside its two

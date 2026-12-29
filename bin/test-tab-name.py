@@ -5,6 +5,7 @@ import importlib.util
 import io
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -79,11 +80,14 @@ class TabNameTests(unittest.TestCase):
         self.assertEqual(run(N, ["--terminal", "w1", "--title", "  "], ls())[0], 1)
         self.assertEqual(run(N, ["--terminal", "w1", "--title", "x"], None)[0], 1)
 
-    def test_from_prompt_takes_the_prompt_title_else_its_first_words(self):
-        with patch.object(N, "prompt_title", return_value="Add retry to uploads"):
+    def test_from_prompt_takes_the_prompt_title(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(N, "__file__", str(Path(folder, "tab-name.py"))):
+            Path(folder, "prompt-title.py").write_text(
+                "def collect(terms):\n    return {t: {'title': 'Add retry to uploads', 'prompt': 'p'} for t in terms if t == 'w1'}\n")
             code, calls, out, _ = run(N, ["--terminal", "w1", "--from-prompt"], ls())
-        self.assertEqual((code, out), (0, "add retry uploads"))
-        self.assertEqual(calls[0][1]["id"], "tbA")
+            self.assertEqual((code, out, calls[0][1]["id"]), (0, "add retry uploads", "tbA"))
+            code, calls, _, err = run(N, ["--terminal", "w2", "--from-prompt"], ls())
+            self.assertEqual((code, calls, err), (1, [], "error: no title (no first prompt yet, or an empty --title)"))
 
 
 class TabOrderTests(unittest.TestCase):

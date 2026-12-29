@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Live agent sessions stopped by a usage limit or a lost connection, and the message that continues them
-(RESUME LIMITED BUTTON: the sidebar header button left of search, mod herdr-chrome, runs `continue --json --notify`).
+(RESUME LIMITED BUTTON: the sidebar header button left of search, mod herdr-chrome, runs `continue --line --notify`).
 
   limit-resume.py scan [--json]                       read-only: every live Claude or Codex terminal
                                                       whose last turn ended on a usage limit, or a
                                                       Claude terminal whose last turn a lost connection cut
-  limit-resume.py continue [--dry-run] [--json] [--notify] [--terminal <t>]
+  limit-resume.py continue [--dry-run] [--json | --line] [--notify] [--terminal <t>]
                                                       send each confirmed one the continue message
-                                                      (--notify: one macOS notification with the result)
+                                                      (--line: the result as one line; --notify: one macOS
+                                                      notification with it)
 
 A limit is read from the session file: Claude's transcript (an `apiError: usage_limit_reached` reply or Claude's own
 `Usage limit reached` notice after the last prompt, with nothing after it but notices) and Codex's rollout (a
@@ -394,6 +395,7 @@ def main(argv):
     p = sub.add_parser("continue")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--line", action="store_true")
     p.add_argument("--notify", action="store_true")
     p.add_argument("--terminal", action="append", default=[])
     a = ap.parse_args(argv)
@@ -413,6 +415,8 @@ def main(argv):
         S.mac_notify("Resume stopped sessions", summary(rows), group="herdr-resume")
     if a.json:
         print(json.dumps(rows, indent=2))
+    elif getattr(a, "line", False):
+        print(summary(rows))
     else:
         print(table(rows, dry=dry))
     return 2 if any(r["action"] == "failed" for r in rows) else 0

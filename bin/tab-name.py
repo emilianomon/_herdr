@@ -70,10 +70,7 @@ def prompt_title(terminal):
     spec = importlib.util.spec_from_file_location("prompt_title", os.path.join(os.path.dirname(__file__), "prompt-title.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    record = mod.collect([terminal]).get(terminal) or {}
-    if not record.get("title") and record.get("prompt"):
-        return mod.first_words(record["prompt"])
-    return record.get("title") or ""
+    return (mod.collect([terminal]).get(terminal) or {}).get("title") or ""
 
 
 def main(argv=None):

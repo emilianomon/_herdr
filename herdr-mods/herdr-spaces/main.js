@@ -26,7 +26,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, agents, terminals, focused, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, nextCommand, settings } from "herdr";
 import { KEY as FAVICONS, COLLECTOR, WORKSPACE, favicons, repoOf, repoIcon, spaceDirs, spaceIcon, isTaskSpace } from "./space-icon.js";
-import { HoverSummaries, AGENT_INFO, sidebarSnapshot, naturalCompare, orchestratorsOf, orchestratorOf, refreshSpacePrsFor } from "./hover-summary.js";
+import { HoverSummaries, AGENT_INFO, sidebarSnapshot, naturalCompare, orchestratorOf, refreshSpacePrsFor } from "./hover-summary.js";
 import { terminalIcon, displayProgram, isAgentPane, isOrchestratorTerminal, agentLike, isReviewChat, isOverseer } from "./terminal-icon.js";
 // _herdr: the terminal rows (agent-rows.js), their spinners, pins (tab-pins.js) and the _herdr path.
 import { kidStatus, parkedState, statusMark, modeBadge, cardBadges, dirtyBadge, spaceDirtyBadge, foldedMarks, foldChevron, treeLines } from "./agent-rows.js";
@@ -62,8 +62,7 @@ const focusKey = (f) => `${f?.space ?? ""}:${f?.pane ?? ""}:${f?.terminal ?? ""}
 // _herdr: a press on a row control (pin, chevron) neither starts a drag nor selects the space.
 const stop = (_e, cx) => cx.stop_propagation();
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
-const base = (path) => path.replace(/\/+$/, "").split("/").pop();
-// Changes made outside Herdr (an editor's save, a commit in another app): looked
+// Changes made outside Herdr (a repo moved or removed): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
 // checkNew runs 4 times a second, so that it sees a short command end; new avatars can wait for every fourth look.
@@ -84,7 +83,7 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
-    this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
+    this.git = {}; // where() -> { repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
     this.pending = new Set(); // where()s to look at next
@@ -100,14 +99,13 @@ export default class Spaces extends View {
     this.pressed = null;
     this.pressedId = null; // _herdr: the pressed space (drags by id)
     this.overId = null;
-    this.over = null;
     this.machines = [];
     this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
     for (const state of Object.values(this.reconnecting)) state.busy = false;
     this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
-    // `git status` walks the whole tree, on another machine a process there:
+    // Git is a process, on another machine one there:
     // only when its answer could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
     // _herdr: favicons for the space avatars (space-icon.js). Every repo a local space
@@ -153,13 +151,12 @@ export default class Spaces extends View {
     });
   }
 
-  // _herdr: a row the focus is on: an alias row while herdr-tabs shows that alias, a terminal row by its pane (no alias
-  // shown), a space row by its space.
+  // _herdr: a terminal row the focus is on: an alias row while herdr-tabs shows that alias, else by its pane (no alias
+  // shown).
   rowMatches(r, f, alias = this.alias) {
     if (!f) return false;
     if (r.alias) return alias?.space === r.space && alias?.terminal === r.terminal;
-    if (r.pane) return !alias && r.pane === f.pane;
-    return r.space === f.space;
+    return !alias && r.pane === f.pane;
   }
 
   // _herdr: open a space from the Spaces list (a click on its row, or a key step onto it): its single Orchestrator (its
@@ -364,23 +361,16 @@ export default class Spaces extends View {
     const hit = this.kids.get(w.id);
     if (hit) return hit;
     const snap = this.snap, out = [], seen = new Set();
-    for (const c of orchestratorsOf(w.id, snap)) {
-      const pane = snap.byTerminal.get(c.terminal);
-      if (!pane || seen.has(c.terminal)) continue;
-      seen.add(c.terminal);
-      out.push({ address: c.terminal, pane, tab: snap.byTab.get(c.id), name: c.name, alias: true });
-    }
-    // The space's own Orchestrator tab first (one Orchestrator per space), then the other tabs in tab order.
+    const add = (pane, tab, name, alias) => {
+      if (!pane?.terminal || seen.has(pane.terminal)) return;
+      seen.add(pane.terminal);
+      out.push({ address: pane.terminal, pane, tab, name, alias });
+    };
     const orc = orchestratorOf(w.id, snap);
-    const own = orc && snap.tabSpace.get(orc.id)?.id === w.id ? orc.id : null;
-    const tabs = own ? [...(w.tabs ?? []).filter((tab) => tab.id === own), ...(w.tabs ?? []).filter((tab) => tab.id !== own)] : (w.tabs ?? []);
-    for (const tab of tabs) {
-      for (const pane of snap.panesByTab.get(tab.id) ?? []) {
-        if (!pane.terminal || seen.has(pane.terminal)) continue;
-        seen.add(pane.terminal);
-        out.push({ address: pane.terminal, pane, tab, name: tab.name, alias: false });
-      }
-    }
+    if (orc && snap.tabSpace.get(orc.id)?.id !== w.id) add(snap.byTerminal.get(orc.terminal), snap.byTab.get(orc.id), orc.name, true);
+    // The space's own Orchestrator tab first (one Orchestrator per space), then the other tabs in tab order.
+    const tabs = [...(w.tabs ?? [])].sort((x, y) => (y.id === orc?.id) - (x.id === orc?.id));
+    for (const tab of tabs) for (const pane of snap.panesByTab.get(tab.id) ?? []) add(pane, tab, tab.name, false);
     this.kids.set(w.id, out);
     return out;
   }
@@ -395,8 +385,7 @@ export default class Spaces extends View {
   // _herdr: the rows under space `w` (none when folded or for a machine space).
   termRows(w, t) {
     if (w.machine || this.isFolded(w)) return [];
-    const kids = this.kidsOf(w);
-    return kids.map((kid, n) => ({ key: `st-${w.id}-${kid.address}`, build: () => this.termRow(w, kid, n === kids.length - 1, t), extent: 26,
+    return this.kidsOf(w).map((kid) => ({ key: `st-${w.id}-${kid.address}`, build: () => this.termRow(w, kid, t), extent: 26,
       nav: !kid.pane ? null : kid.alias ? { space: w.id, alias: true, tab: kid.tab?.id, terminal: kid.address } : { space: w.id, pane: kid.pane.pane } }));
   }
 
@@ -404,7 +393,7 @@ export default class Spaces extends View {
   // alias arrow, the mode badge, a pin for a pinned tab, status. A click shows its tab (an alias: the alias view in
   // this task space, as its alias tab does; never the Orchestrator's own space); a double click on a real tab renames
   // it. Hovered, a real tab's row shows its pin / unpin button (the tab bar's pin).
-  termRow(w, kid, last, t) {
+  termRow(w, kid, t) {
     const k = this.termOf(kid);
     const st = kidStatus(k, this.listed, this.efforts);
     const id = `st-${w.id}-${kid.address}`;
@@ -451,7 +440,7 @@ export default class Spaces extends View {
         openOverlay({ mod: "herdr-tabs", kind: "popup", width: fit(260).width,
           props: { tabMenu: { id: kid.tab?.id ?? null, space: w.id, term: kid.address, actionsOnly: kid.alias || !kid.tab } } });
       })
-      .children(treeLines(t, [last ? "└" : "├"]))
+      .child(treeLines(t))
       .when(Boolean(pic), (el) => el.child(div().mr(8).child(pic)))
       .child(h_flex().flex_1().min_w(0).gap(5).items_center()
         .child(div().min_w(0).truncate().text_color(on ? t.foreground : t.muted).child(kid.name || k.name || kid.address))
@@ -536,14 +525,15 @@ export default class Spaces extends View {
   }
 
   // Places whose git could have changed: new ones (a new space, a cd), where a
-  // command or an agent's turn just ended (a checkout, a commit, edits), those on
+  // command or an agent's turn just ended (a git init, a clone), those on
   // a machine that is back, and repos in view whose fallback is due.
   due(now, sp, ps) {
     // Moved there: what it knew of that place may be old.
     const at = {};
     for (const s of sp) at[s.id] = where(s, ps);
     const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
-    const due = new Set([...keys].filter((k) => !(k in this.git)));
+    const before = new Set(Object.values(this.at));
+    const due = new Set([...keys].filter((k) => !before.has(k)));
     for (const [id, k] of Object.entries(at)) if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
     this.at = at;
     const spaceOf = {};
@@ -569,7 +559,7 @@ export default class Spaces extends View {
     return due;
   }
 
-  // `key` and the other places in its repo (a commit there moves their ahead/behind).
+  // `key` and the other places in its repo.
   sameRepo(key, keys) {
     const repo = this.git[key]?.repo;
     return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
@@ -636,27 +626,28 @@ export default class Spaces extends View {
     if (this.refreshing) return;
     this.refreshing = true;
     cx.spawn(async (cx) => {
+      let changed = false;
       while (this.pending.size) {
         const keys = [...this.pending];
         this.pending.clear();
-        for (const key of keys) await this.check(key, cx);
+        for (const key of keys) {
+          const old = JSON.stringify(this.git[key]);
+          await this.check(key, cx);
+          changed ||= JSON.stringify(this.git[key]) !== old;
+        }
       }
-      const used = new Set(Object.values(this.git).filter(Boolean).map((g) => JSON.parse(g.repo)).filter(([on]) => !on).map(([, repo]) => repo));
-      for (const repo of this.watching) if (!used.has(repo)) this.watching.delete(repo);
       this.refreshing = false;
-      cx.notify();
+      if (changed) cx.notify();
     });
   }
 
-  // One place's git: branch, ahead/behind, its repo.
+  // One place's git: its repo, and whether it is a linked worktree of it.
   async check(key, cx) {
     const [on, cwd] = JSON.parse(key);
     this.checked[key] = Date.now();
     this.unsure.delete(key);
     try {
-      // No optional locks: a status that touched the index would wake the watch again.
-      // Writes nothing under .git (index lock, fsmonitor cookie): watch() would wake on it.
-      const r = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch"], { cwd, on });
+      const r = await exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd, on });
       if (r.code !== 0) {
         // Only git's own "no" is remembered as no repo; anything else is asked again.
         if (!/not a git repository/i.test(r.stderr)) this.unsure.add(key);
@@ -664,20 +655,8 @@ export default class Spaces extends View {
         return;
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
-      const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
-      const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on });
-      const repo = common.stdout.trim();
-      const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
-      const info = { name, branch: null, ahead: 0, behind: 0, repo: JSON.stringify([on, repo]), linked: repo !== `${top.stdout.trim()}/.git` };
-      for (const line of r.stdout.split("\n")) {
-        if (line.startsWith("# branch.head ")) info.branch = line.slice(14);
-        else if (line.startsWith("# branch.ab ")) {
-          const [a, b] = line.slice(12).split(" ");
-          info.ahead = Math.abs(parseInt(a, 10)) || 0;
-          info.behind = Math.abs(parseInt(b, 10)) || 0;
-        }
-      }
-      this.git[key] = info;
+      const [repo, top] = r.stdout.trim().split("\n").reverse();
+      this.git[key] = { repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
       if (!on) this.watch(repo, cx);
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
@@ -689,14 +668,16 @@ export default class Spaces extends View {
   watch(repo, cx) {
     if (this.watching.has(repo)) return;
     this.watching.add(repo);
+    const mine = JSON.stringify([null, repo]);
+    const here = () => Object.values(this.at).filter((k) => this.git[k]?.repo === mine);
     cx.spawn(async (cx) => {
       try {
-        while (this.watching.has(repo)) {
+        while (here().length) {
           await watchFolder(repo);
-          const mine = JSON.stringify([null, repo]);
-          if (this.watching.has(repo)) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.repo === mine), cx);
+          this.refreshGit(here(), cx);
         }
-      } catch { this.watching.delete(repo); }
+      } catch {}
+      this.watching.delete(repo);
     });
   }
 
@@ -888,7 +869,6 @@ export default class Spaces extends View {
       .on_mouse_down("left", () => {
         this.pressed = i;
         this.pressedId = w.id; // _herdr: the drag follows the space, not its row (SPACE ACTIVITY ORDER reorders mid-drag)
-        this.over = i;
         this.overId = w.id;
       })
       .on_mouse_move((_e, cx) => {
@@ -901,10 +881,9 @@ export default class Spaces extends View {
         // _herdr: a drop only on the source's side of the divider (SPACE ORDER); another priority group is fine
         // (SPACE PRIORITIES: the drop gives the space that group's priority).
         const over = source && (source.machine ?? null) === (w.machine ?? null)
-          && isTopSpace(source, this.pinnedSpaces) === isTopSpace(w, this.pinnedSpaces) ? i : null;
-        if (this.pressed !== null && (this.over !== over || this.overId !== (over === null ? null : w.id))) {
-          this.over = over;
-          this.overId = over === null ? null : w.id;
+          && isTopSpace(source, this.pinnedSpaces) === isTopSpace(w, this.pinnedSpaces) ? w.id : null;
+        if (this.pressed !== null && this.overId !== over) {
+          this.overId = over;
           cx.notify();
         }
       })
@@ -913,7 +892,6 @@ export default class Spaces extends View {
         const pressedId = this.pressedId, overId = this.overId;
         this.pressed = null;
         this.pressedId = null;
-        this.over = null;
         this.overId = null;
         const sp = pressedId ? spaces() : [];
         const from = sp.findIndex((s) => s.id === pressedId), to = sp.findIndex((s) => s.id === w.id);

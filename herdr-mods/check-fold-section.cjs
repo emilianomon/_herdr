@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const { test } = require("node:test");
 
-function fixture({ storage = {}, weight = 1.7, folded = false, divider = false, fail = false } = {}) {
+function fixture({ storage = {}, weight = 1.7, folded = false, divider, fail = false } = {}) {
   const state = { runs: [], writes: [], fail, storage: { "fold.v1": String(folded), ...storage } };
   state.node = { id: "section", size: typeof weight === "object" ? weight : { weight } };
   state.sidebar = { id: "sidebar", size: { px: 268 }, children: [state.node] };

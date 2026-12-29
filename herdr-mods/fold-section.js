@@ -10,16 +10,13 @@ const WEIGHT = "fold.weight";
 const validWeight = (weight) => Number.isFinite(weight) && weight > 0;
 
 export class FoldSection {
-  constructor({ node, open, legacy = null, divider = false }) {
+  constructor({ node, open, divider = false }) {
     this.node = node;
     this.divider = divider;
     this.open = open;
     this.hidden = null;
     let saved = null;
     try { saved = localStorage.getItem(KEY); } catch {}
-    if (saved === null && legacy) {
-      try { saved = localStorage.getItem(legacy); } catch {}
-    }
     this.weight = null;
     try {
       const weight = Number(localStorage.getItem(WEIGHT));
@@ -69,8 +66,8 @@ export class FoldSection {
     cx.notify();
   }
 
-  view({ t, id, title, body, actions = [], summary = [], text = 13 }) {
-    const frame = v_flex().id(id).size_full().min_h(0).bg(t.chrome).text_size(text)
+  view({ t, id, title, body, actions = [] }) {
+    const frame = v_flex().id(id).size_full().min_h(0).bg(t.chrome).text_size(13)
       .when(this.divider, (el) => el.border_t(1).border_color(t.border));
     return frame
       .child(h_flex().id(`${id}-head`).h(HEAD).flex_none().pl(16).pr(12).gap(6).items_center()
@@ -78,7 +75,6 @@ export class FoldSection {
         .on_click((_e, cx) => this.toggle(cx))
         .child(div().text_size(11.5).font_medium().text_color(t.dim).child(title))
         .child(div().flex_1())
-        .when(this.folded, (el) => el.children(summary))
         .children(actions)
         .child(svg(`mods/workspace-chrome/chevron-${this.folded ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.dim)))
       .when(!this.folded, (el) => el.child(body));

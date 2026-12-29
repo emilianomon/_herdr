@@ -1,14 +1,15 @@
 const assert = require("node:assert/strict");
 const { integration } = require("./integration-fixture.cjs");
+const { execFile, execFileSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 const { performance } = require("node:perf_hooks");
 
-function workspace(count, baseline = false) {
-  const root = baseline ? "/tmp/herdr-sidebar-baseline/herdr-mods" : __dirname;
-  const file = path.join(root, "herdr-tabs/check-tabs.cjs");
+function workspace(count) {
+  const file = path.join(__dirname, "herdr-tabs/check-tabs.cjs");
   const source = fs.readFileSync(file, "utf8");
   const mod = { exports: {} };
   const localRequire = name => name === "node:test" ? { test() {} } : require(name.startsWith(".") ? path.join(path.dirname(file), name) : name);
@@ -64,22 +65,48 @@ test("virtual scrolling builds the visible range and preserves full height", () 
   assert.deepEqual(built, Array.from({ length: 14 }, (_, i) => i + 48));
 });
 
-test("snapshot reads each source once and reuses connection results", () => {
-  const counts = { spaces: 0, panes: 0, terminals: 0 };
-  const m = workspace(1000);
-  const context = vm.createContext({
-    spaces: () => { counts.spaces++; return m.spaces; },
-    panes: () => { counts.panes++; return m.panes; },
-    terminals: () => { counts.terminals++; return m.terminals; },
-    ...integration("/w/_herdr"),
-  });
+const orchestratorSearch = (app) => {
+  const context = vm.createContext({ ...app, ...integration("/w/_herdr") });
   const source = ["terminal-icon.js", "hover-summary.js"].map((file) => fs.readFileSync(path.join(__dirname, file), "utf8")
     .replace(/^import .*;.*$/gm, "").replace(/export /g, "")).join("\n");
   vm.runInContext(source + "\nglobalThis.snapshot = sidebarSnapshot; globalThis.lookup = orchestratorsOf;", context);
+  return context;
+};
+
+test("snapshot reads each source once and reuses connection results", () => {
+  const counts = { spaces: 0, panes: 0, terminals: 0 };
+  const m = workspace(1000);
+  const context = orchestratorSearch({
+    spaces: () => { counts.spaces++; return m.spaces; },
+    panes: () => { counts.panes++; return m.panes; },
+    terminals: () => { counts.terminals++; return m.terminals; },
+  });
   const snapshot = context.snapshot();
   for (const space of m.spaces) { context.lookup(space.id, snapshot); context.lookup(space.id, snapshot); }
   assert.deepEqual(counts, { spaces: 1, panes: 1, terminals: 1 });
-  assert.ok(snapshot.connections.size > 90);
+  assert.ok(snapshot.orcOf.size > 90);
+});
+
+test("each terminal of a space votes for the first Orchestrator outside it, also past one of its own terminals", () => {
+  const parents = { one: null, two: null, y: "one", x1: "y", x2: "y", z1: "two", z2: "two", lost: "away1" };
+  const space = (id, ...tabs) => ({ id, name: id, tabs: tabs.map((t) => ({ id: `tab-${t}`, name: t })) });
+  const context = orchestratorSearch({
+    spaces: () => [space("others", "two", "one"), space("task", "lost", "y", "x1", "x2", "z1", "z2")],
+    panes: () => Object.keys(parents).map((t) => ({ pane: `pane-${t}`, tab: `tab-${t}`, terminal: t, program: { name: "Codex", agent: true } })),
+    terminals: () => Object.entries({ ...parents, away1: "away2", away2: "away1" }).map(([address, parent]) => ({ address, parent, state: "live" })),
+  });
+  assert.deepEqual(Array.from(context.lookup("task"), (c) => c.terminal), ["one"]);
+});
+
+test("equal votes: the Orchestrator listed first; a terminal of another machine is none", () => {
+  const parents = { "box/far": null, first: null, second: null, a: "box/far", b: "second", c: "first" };
+  const tabs = (...names) => names.map((t) => ({ id: `tab-${t}`, name: t }));
+  const context = orchestratorSearch({
+    spaces: () => [{ id: "others", name: "others", tabs: tabs("box/far", "first", "second") }, { id: "task", name: "task", tabs: tabs("a", "b", "c") }],
+    panes: () => Object.keys(parents).map((t) => ({ pane: `pane-${t}`, tab: `tab-${t}`, terminal: t, program: { name: "Codex", agent: true } })),
+    terminals: () => Object.entries(parents).map(([address, parent]) => ({ address, parent, state: "live" })),
+  });
+  assert.deepEqual(Array.from(context.lookup("task"), (c) => c.terminal), ["first"]);
 });
 
 test("space-less terminals are one linear pass, with no parent walk", () => {
@@ -98,6 +125,68 @@ const cx = { stop_propagation() {}, notify() {} };
 const fresh = () => { const m = workspace(0); m.spacesList.follow.viewport = 10000; return m; };
 const phone = (m, region = "sidebar") => { m.shared["herdr.responsive"] = { mode: "phone", short: false, region, width: 390, height: 844 }; };
 const plainRuns = (m) => JSON.parse(JSON.stringify(m.runs));
+
+test("a space with a home Orchestrator tab of its own, also with a shell in it, has no alias row and lists that tab first", () => {
+  const m = fresh();
+  m.spaces[1].tabs.push({ id: "own", name: "own" });
+  m.panes.push({ pane: "own-shell", tab: "own", terminal: "sh", cwd: "/w/server-10" }, { ...m.panes[0], pane: "own-pane", tab: "own", terminal: "o" });
+  m.terminals.push({ address: "sh", state: "live" }, { address: "o", state: "live" });
+  const rows = () => { m.spacesList.render(); return Array.from(m.spacesList.kidsOf(m.spaces[1]), (k) => [k.address, k.alias]); };
+  assert.deepEqual(rows(), [["sh", false], ["o", false], ["app", false], ["w", false]]);
+  m.panes.pop();
+  assert.deepEqual(rows(), [["a", true], ["app", false], ["w", false], ["sh", false]]);
+});
+
+test("a terminal in two panes has one row, a pane without a terminal none; an unknown status leaves its mark empty", () => {
+  const m = fresh();
+  m.spaces[1].tabs.push({ id: "more", name: "more" });
+  m.panes.push({ pane: "again", tab: "more", terminal: "w" }, { pane: "none", tab: "more", terminal: null }, { pane: "p", tab: "more", terminal: "odd", status: "odd" });
+  m.terminals.push({ address: "odd", state: "live", status: "odd" });
+  const list = m.spacesList.render();
+  assert.deepEqual(Array.from(m.spacesList.kidsOf(m.spaces[1]), (k) => k.address), ["a", "app", "w", "odd"]);
+  const mark = pick(list, "st-task-odd").items.at(-1);
+  assert.deepEqual([mark.style.size, mark.style.mx, mark.items], [[7], [3], []]);
+});
+
+test("an agent's card shows a name badge only for a name", () => {
+  const badges = (name) => Array.from(fresh().spacesList.summaries.badges({}, "card", name, null), (badge) => badge.key);
+  assert.deepEqual([badges("robin"), badges(""), badges(null)], [["agent-name-card"], [], []]);
+});
+
+test("a dragged space: the drop line follows the pointer on the space's own side of the divider and machine; the drop moves it", () => {
+  const m = fresh();
+  m.spaces.push({ id: "free", name: "free", tabs: [] }, { id: "far", name: "far", machine: "m1", tabs: [] });
+  for (const id of ["free", "far"]) m.spacesList.shown.add(id);
+  m.shared["herdr-spaces.pinned"] = { home: "orchestrator" };
+  let redraws = 0;
+  const seen = { ...cx, notify() { redraws++; } };
+  const on = (id, event, e = {}) => { redraws = 0; pick(m.spacesList.render(), `space-${id}`).handlers[event](e, seen); return redraws; };
+  const line = () => m.spaces.map((s) => s.id).filter((id) => pick(m.spacesList.render(), `space-${id}`).items.length > 1);
+  on("free", "on_mouse_down:left");
+  assert.deepEqual([on("free", "on_mouse_move"), line()], [0, []]);
+  assert.deepEqual([on("task", "on_mouse_move"), line()], [1, ["task"]]);
+  assert.deepEqual([on("task", "on_mouse_move"), line()], [0, ["task"]]);
+  assert.deepEqual([on("home", "on_mouse_move"), line()], [1, []]);
+  assert.deepEqual([on("far", "on_mouse_move"), line()], [0, []]);
+  on("far", "on_mouse_up:left");
+  on("free", "on_mouse_down:left");
+  on("task", "on_mouse_move");
+  on("task", "on_mouse_up:left");
+  assert.deepEqual(plainRuns(m).filter((r) => r[0] === "space.move"), [["space.move", { id: "free", index: 2 }]]);
+  assert.deepEqual([on("home", "on_mouse_move"), line()], [0, []]);
+  m.shared["herdr-spaces.pinned"].task = "[acme10] release conflicts";
+  on("home", "on_mouse_down:left");
+  assert.deepEqual([on("task", "on_mouse_move"), line()], [1, ["task"]], "also for the first space");
+});
+
+test("while the alias view shows, a key step goes on from the alias row, also when the focus names the Orchestrator's own pane", () => {
+  const m = fresh();
+  m.shared["herdr-tabs.alias"] = { space: "task", id: "orc-a", terminal: "a", returnTab: "apps" };
+  m.focus = { space: "home", tab: "orc-a", pane: "orc-pane-a", terminal: "a" };
+  m.spacesList.render();
+  m.spacesList.step(1);
+  assert.deepEqual(plainRuns(m).at(-1), ["pane.focus", { pane: "app-pane" }]);
+});
 
 test("phone, sidebar region: a terminal row shows its pane, then the terminal region", () => {
   const m = fresh();
@@ -206,4 +295,146 @@ test("checkNew: every look finds ended commands, new places, a machine that is b
   layout = "ready";
   assert.deepEqual(look(), ["/w/two"], "look 8: the machine is back");
   assert.deepEqual(favicons, [1, 5]);
+});
+
+const NO_REPO = "fatal: not a git repository (or any of the parent directories): .git";
+const realGit = (cmd, args, { cwd }) => new Promise((done) =>
+  execFile(cmd, args, { cwd }, (e, stdout, stderr) => done({ code: e ? 128 : 0, stdout, stderr })));
+const fakeGit = (places) => async (_cmd, args, { cwd }) => {
+  const place = places[cwd];
+  if (!place) throw new Error("no answer");
+  if (typeof place === "string") return { code: 128, stdout: "", stderr: place };
+  const answers = { "--show-toplevel": place.top, "--git-common-dir": `${place.main}/.git` };
+  return { code: 0, stdout: `${args.map((a) => answers[a]).filter(Boolean).join("\n")}\n`, stderr: "" };
+};
+
+function gitList(folders, git) {
+  const m = fresh(), list = m.spacesList;
+  const g = { m, list, active: false, runs: [], redraws: 0, watches: [] };
+  const cx = { notify() { g.redraws++; }, spawn(fn) { fn(cx); } };
+  const add = (id, folder) => m.spaces.push({ id, name: id, folder, tabs: [{ id: `tab-${id}` }] });
+  Object.assign(m, { spaces: [], panes: [], terminals: [] });
+  for (const [id, folder] of Object.entries(folders)) add(id, folder);
+  Object.assign(list.render.constructor("return globalThis")(), {
+    exec: (cmd, args, options) => { g.runs.push(options.cwd); return git(cmd, args, options); },
+    window: () => ({ active: g.active }),
+    watchFolder: (folder) => new Promise((resolve, reject) => { g.watches.push({ folder, resolve, reject }); }),
+  });
+  Object.assign(list, { git: {}, busy: {}, ready: {}, at: {}, checked: {}, looks: 0, queueFavicons() {} });
+  const settled = async () => { do await new Promise(setImmediate); while (list.refreshing); return [...new Set(g.runs)]; };
+  const begin = () => { g.runs = []; g.redraws = 0; };
+  g.add = add;
+  g.leave = (id) => m.spaces.splice(m.spaces.findIndex((s) => s.id === id), 1);
+  g.look = () => { begin(); list.checkNew(cx); return settled(); };
+  g.fallback = async () => { for (const key in list.checked) list.checked[key] = 0; g.active = true; const asked = await g.look(); g.active = false; return asked; };
+  g.touch = () => { begin(); g.watches.pop().resolve(); return settled(); };
+  g.order = () => Array.from(list.ordered(), (r) => (r.tree ? `${r.w.id} ${r.tree}` : r.w.id));
+  return g;
+}
+
+test("worktree rows: a linked worktree sits under the first row of its main checkout; other folders stay in place", async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "herdr-worktrees-")));
+  const at = (name) => path.join(root, name);
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: at("main"), stdio: "ignore" });
+  try {
+    for (const name of ["plain", "main/sub"]) fs.mkdirSync(at(name), { recursive: true });
+    git("init");
+    git("commit", "--allow-empty", "-m", "init");
+    for (const name of ["tree", "second"]) git("worktree", "add", at(name));
+    const g = gitList({ tree: at("tree"), plain: at("plain"), sub: at("main/sub"), main: at("main"), second: at("second") }, realGit);
+    await g.look();
+    assert.deepEqual(g.order(), ["plain", "sub", "tree ├─", "second └─", "main"]);
+    const drawn = tree(g.list.render()).filter((n) => /^space-(tree|plain|sub|main|second)$/.test(n.key));
+    assert.deepEqual(drawn.map((n) => n.key), ["space-plain", "space-sub", "space-tree", "space-second", "space-main"]);
+    assert.deepEqual(drawn.map((n) => tree(n).some((x) => x.asset === "mods/workspace-chrome/branch.svg")), [false, false, true, true, false]);
+    g.leave("sub");
+    assert.deepEqual(g.order(), ["plain", "main", "tree ├─", "second └─"]);
+    g.leave("main");
+    assert.deepEqual(g.order(), ["tree", "plain", "second"], "no main checkout listed: rows of their own");
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("git's own no is remembered; any other failure is asked again by the fallback and keeps the last answer", async () => {
+  const places = { "/w/plain": NO_REPO, "/w/odd": "fatal: detected dubious ownership in repository at '/w/odd'",
+    "/w/tree": { top: "/w/tree", main: "/w/main" }, "/w/main": { top: "/w/main", main: "/w/main" } };
+  const g = gitList({ plain: "/w/plain", odd: "/w/odd", tree: "/w/tree", main: "/w/main", away: "/w/away" }, fakeGit(places));
+  assert.deepEqual(g.order(), [], "a new space waits for its git");
+  assert.deepEqual(await g.look(), ["/w/plain", "/w/odd", "/w/tree", "/w/main", "/w/away"]);
+  assert.deepEqual(g.order(), ["plain", "odd", "main", "tree └─", "away"]);
+  assert.deepEqual(await g.look(), []);
+  const answer = places["/w/tree"];
+  delete places["/w/tree"];
+  assert.deepEqual(await g.fallback(), ["/w/odd", "/w/tree", "/w/main", "/w/away"], "plain is no repo");
+  assert.deepEqual(g.order(), ["plain", "odd", "main", "tree └─", "away"], "no answer: the last one stays");
+  Object.assign(places, { "/w/tree": answer, "/w/odd": { top: "/w/odd", main: "/w/main" }, "/w/away": NO_REPO });
+  assert.deepEqual(await g.fallback(), ["/w/odd", "/w/tree", "/w/main", "/w/away"]);
+  assert.deepEqual(g.order(), ["plain", "main", "odd ├─", "tree └─", "away"]);
+  assert.deepEqual(await g.fallback(), ["/w/odd", "/w/tree", "/w/main"], "away is no repo now");
+});
+
+test("a command that ended asks every place of its repo; a change in a repo's git folder too", async () => {
+  const places = { "/w/tree": { top: "/w/tree", main: "/w/main" }, "/w/main": { top: "/w/main", main: "/w/main" }, "/w/other": { top: "/w/other", main: "/w/other" } };
+  const g = gitList({ main: "/w/main", tree: "/w/tree", other: "/w/other" }, fakeGit(places));
+  const pane = { pane: "p", tab: "tab-tree", terminal: "t", cwd: "/w/tree", program: { name: "git" } };
+  g.m.panes.push(pane);
+  await g.look();
+  assert.deepEqual(g.watches.map((w) => w.folder), ["/w/main/.git", "/w/other/.git"]);
+  assert.deepEqual(await g.look(), []);
+  pane.program = { shell: true };
+  assert.deepEqual(await g.look(), ["/w/tree", "/w/main"]);
+  assert.deepEqual(await g.touch(), ["/w/other"]);
+  assert.deepEqual(g.watches.map((w) => w.folder), ["/w/main/.git", "/w/other/.git"], "watched again");
+  g.watches.pop().reject(new Error("gone"));
+  await g.fallback();
+  assert.deepEqual(g.watches.map((w) => w.folder), ["/w/main/.git", "/w/other/.git"], "a watch that failed starts again with the next answer");
+});
+
+test("one git run per place in use; only an answer that changed redraws the list", async () => {
+  const places = { "/w/main": { top: "/w/main", main: "/w/main" }, "/w/tree": { top: "/w/tree", main: "/w/main" }, "/w/plain": NO_REPO };
+  const g = gitList({ main: "/w/main", same: "/w/main", tree: "/w/tree", plain: "/w/plain", away: "/w/away" }, fakeGit(places));
+  await g.look();
+  assert.deepEqual(g.runs, ["/w/main", "/w/tree", "/w/plain", "/w/away"]);
+  assert.deepEqual(g.order(), ["main", "tree └─", "same", "plain", "away"]);
+  await g.fallback();
+  assert.deepEqual([g.runs, g.redraws], [["/w/main", "/w/tree", "/w/away"], 0]);
+  await g.touch();
+  assert.deepEqual([g.runs, g.redraws], [["/w/main", "/w/tree"], 0]);
+  places["/w/tree"] = NO_REPO;
+  await g.touch();
+  assert.deepEqual([g.order(), g.redraws], [["main", "same", "tree", "plain", "away"], 1]);
+});
+
+test("a place no space is in is not asked and its repo's watch ends; back again, it is asked and watched once", async () => {
+  const g = gitList({ one: "/w/one", two: "/w/two" }, fakeGit({ "/w/one": { top: "/w/one", main: "/w/one" }, "/w/two": { top: "/w/two", main: "/w/two" } }));
+  const watched = () => g.watches.map((w) => w.folder);
+  await g.look();
+  g.leave("two");
+  assert.deepEqual(await g.look(), []);
+  assert.deepEqual(await g.touch(), []);
+  assert.deepEqual([watched(), Array.from(g.list.watching)], [["/w/one/.git"], ["/w/one/.git"]]);
+  g.add("two", "/w/two");
+  await g.look();
+  assert.deepEqual([g.runs, watched()], [["/w/two"], ["/w/one/.git", "/w/two/.git"]]);
+  await g.fallback();
+  assert.deepEqual([g.runs, watched()], [["/w/one", "/w/two"], ["/w/one/.git", "/w/two/.git"]]);
+});
+
+test("a space that moves to a place in use asks that place again; a repo on another machine is asked, not watched", async () => {
+  const places = Object.fromEntries(["/w/one", "/w/two", "/w/far"].map((folder) => [folder, { top: folder, main: folder }]));
+  const g = gitList({ one: "/w/one", two: "/w/two" }, fakeGit(places));
+  await g.look();
+  g.m.spaces[1].folder = "/w/one";
+  assert.deepEqual(await g.look(), ["/w/one"]);
+  assert.deepEqual(await g.look(), []);
+  g.add("far", "/w/far");
+  g.m.spaces[2].machine = "box";
+  assert.deepEqual(await g.look(), ["/w/far"]);
+  assert.deepEqual(g.watches.map((w) => w.folder), ["/w/one/.git", "/w/two/.git"]);
+});
+
+test("a look does not ask again while the first answer is on its way", async () => {
+  const g = gitList({ one: "/w/one" }, fakeGit({ "/w/one": { top: "/w/one", main: "/w/one" } }));
+  await Promise.all([g.look(), g.look()]);
+  assert.deepEqual(g.runs, []);
+  assert.deepEqual(g.order(), ["one"]);
 });

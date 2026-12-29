@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -375,6 +377,11 @@ class ScanAndSend(Files):
             self.assertEqual(L.main(["continue", "--notify", "--dry-run"]), 0)
             self.assertEqual(L.main(["scan"]), 0)
         self.assertEqual(notes, ["1 resumed · 1 waiting on you · 1 already working"])
+
+    def test_line_is_the_summary(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(L.main(["continue", "--line"]), 0)
+        self.assertEqual(out.getvalue(), "1 resumed · 1 waiting on you · 1 already working\n")
 
     def test_unconfirmed_screen_row_not_sent(self):
         self.terms["t5"] = term("t5", "idle")

@@ -33,8 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import integration  # noqa: E402
 import session as S  # bin/session.py: hc_get, with the clean hc env (AGENTS.md, TRANSCRIPTS)
 
-APP_HOME = os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
-LAG_DIR = os.path.join(APP_HOME, "data/lag")
+LAG_DIR = os.path.join(S.APP_HOME, "data/lag")
 PROJECTS = os.path.expanduser("~/.claude/projects")
 SESSIONS = os.path.expanduser("~/.claude/sessions")
 SENDER = re.compile(r'^\s*(?:<pasted_content\b[^>]*>\s*)?<hc from="([^"]*)"')

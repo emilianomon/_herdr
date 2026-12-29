@@ -25,8 +25,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import session as S  # bin/session.py: hc_get, with the clean hc env (AGENTS.md, TRANSCRIPTS)
 
-APP_HOME = os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
-LOG = os.path.join(APP_HOME, "data/lag/recorder.log")
+LOG = os.path.join(S.APP_HOME, "data/lag/recorder.log")
 TICK = 0.1
 CPU_MIN_MS = 50
 HC_MIN_MS = 100

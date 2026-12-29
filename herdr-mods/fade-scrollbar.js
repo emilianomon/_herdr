@@ -1,9 +1,9 @@
 // Fade scrollbar (_herdr). Copied into herdr-spaces by bin/tab-namer-install.sh.
 // A vertical scroll area whose bar shows only while the list scrolls (or the pointer is on the bar),
 // fading in and out with an opacity transition. The built-in `overflow_y_scrollbar()` bar cannot fade,
-// so the area scrolls with `overflow_y_scroll()` and a placed `Scrollbar` (matched by id) draws the bar.
+// so the caller gives the list and its bar (follow-scroll.js).
 import { div } from "gpui-kit";
-import { v_flex, Scrollbar } from "gpui-base";
+import { v_flex } from "gpui-base";
 
 const HOLD = 900; // ms the bar stays after the last scroll
 const FADE = { duration: 220, easing: "ease-out" };
@@ -27,11 +27,11 @@ export class FadeScrollbar {
     });
   }
 
-  // `list`: the rows' container (no id, no overflow). Returns it as a scroll area with the fading bar.
-  area(id, list, { scrollbar = null } = {}) {
+  // `list`: the rows' scroll area. Returns it with its `scrollbar` over it, fading.
+  area(id, list, { scrollbar }) {
     return v_flex().relative().flex_1().min_h(0)
       .on_scroll_wheel((_e, cx) => this.poke(cx))
-      .child(scrollbar ? list : list.id(id).size_full().overflow_y_scroll().on_scroll_wheel((_e, cx) => this.poke(cx)))
+      .child(list)
       .child(div().id(`${id}-bar`).absolute().top(0).bottom(0).right(0).w(10)
         .opacity(this.shown ? 1 : 0).transition("opacity", FADE)
         .on_hover((on, cx) => {
@@ -39,6 +39,6 @@ export class FadeScrollbar {
           if (on) { this.task?.cancel(); if (!this.shown) { this.shown = true; cx.notify(); } }
           else this.poke(cx);
         })
-        .child(scrollbar ?? Scrollbar.vertical(id).mode("always").size_full()));
+        .child(scrollbar));
   }
 }

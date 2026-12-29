@@ -53,7 +53,7 @@ const load = () => {
   try {
     const value = JSON.parse(localStorage.getItem(STORE) ?? "{}");
     return value && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).filter(([, entry]) => entry && typeof entry.text === "string")) : {};
+      ? Object.fromEntries(Object.entries(value).filter(([, entry]) => isEntry(entry) && Date.now() - entry.at <= KEEP)) : {};
   } catch { return {}; }
 };
 
@@ -235,9 +235,6 @@ export function spaceTerminals(space, ps = panes()) {
 // An Orchestrator space (Settings: the Orchestrator folder's name and the provider's orchestratorSpaces): it gets no
 // aliases or "Go to" item.
 const isOrcSpace = (space) => ORC_SPACES.includes(String(space?.name ?? "").toLowerCase());
-// A home Orchestrator tab: holding an agent in the Settings Orchestrator folder. In another space it is a real tab there
-// and the target of the right-click "Go to" item.
-const isHomeOrcTab = (tab, ps = panes()) => ps.some((p) => p.tab === tab?.id && isAgentPane(p) && inOrchestratorHome(p.cwd));
 
 // The sidebar data read once per render: lookups by address, pane, tab and space, live hc children, and the Orchestrator
 // candidates (an Orchestrator tab: a home Orchestrator tab with a live agent, or a tab with a terminal that has live hc
@@ -246,7 +243,7 @@ export function sidebarSnapshot(all = spaces(), ps = panes(), ts = terminals()) 
   refreshSettings();
   const snapshot = { spaces: all, panes: ps, terminals: ts, byAddress: new Map(), byPane: new Map(),
     byTerminal: new Map(), byTab: new Map(), tabSpace: new Map(), bySpace: new Map(),
-    panesByTab: new Map(), children: new Map(), candidates: [], orcByTerminal: new Map(), connections: new Map() };
+    panesByTab: new Map(), children: new Map(), candidates: [], orcByTerminal: new Map(), orcOf: new Map() };
   for (const terminal of ts) {
     snapshot.byAddress.set(terminal.address, terminal);
     if (terminal.state === "live" && terminal.parent) {
@@ -267,50 +264,20 @@ export function sidebarSnapshot(all = spaces(), ps = panes(), ts = terminals()) 
       snapshot.tabSpace.set(tab.id, space);
       const mine = snapshot.panesByTab.get(tab.id) ?? [];
       if (space.machine) continue;
+      // A home Orchestrator tab: holding an agent in the Settings Orchestrator folder. In another space it is a real tab
+      // there and the target of the right-click "Go to" item.
+      const home = mine.some((p) => isAgentPane(p) && inOrchestratorHome(p.cwd));
       // An Orchestrator tab (ORCHESTRATOR BY CHILDREN): a home Orchestrator tab with a live agent, or a tab with a
       // terminal that has live hc children; the row's pane: that agent, else the first terminal with children.
-      const live = (p) => snapshot.byAddress.get(p.terminal)?.state === "live";
-      const home = isHomeOrcTab(tab, mine) ? mine.find(p => isAgentPane(p) && live(p) && !p.terminal.includes("/")) : null;
-      const pane = home ?? mine.find(p => p.terminal && !p.terminal.includes("/") && live(p) && snapshot.children.has(p.terminal));
+      const live = (p) => snapshot.byAddress.get(p.terminal)?.state === "live" && !p.terminal.includes("/");
+      const pane = (home && mine.find((p) => isAgentPane(p) && live(p))) || mine.find((p) => live(p) && snapshot.children.has(p.terminal));
       if (!pane) continue;
-      const candidate = { id: tab.id, pane: pane.pane, terminal: pane.terminal, name: tab.name, program: pane.program, status: pane.status ?? tab.status };
+      const candidate = { id: tab.id, pane: pane.pane, terminal: pane.terminal, name: tab.name, program: pane.program, status: pane.status ?? tab.status, home };
       snapshot.candidates.push(candidate);
       for (const p of mine) if (p.terminal) snapshot.orcByTerminal.set(p.terminal, candidate);
     }
   }
   return snapshot;
-}
-
-function connectedOrchestrators(spaceId, snapshot) {
-  if (snapshot.connections.has(spaceId)) return snapshot.connections.get(spaceId);
-  const space = snapshot.bySpace.get(spaceId);
-  if (!space || space.machine || isOrcSpace(space)) return [];
-  // The space's own tabs are real tabs there: a terminal with children in it gets no alias; only a home Orchestrator
-  // tab there gets the "Go to" item (orchestratorOf).
-  // Votes are tallied first; only the candidates that got one are copied (the Spaces list asks this for every space on
-  // every render).
-  const outside = (c) => c && snapshot.tabSpace.get(c.id)?.id !== spaceId;
-  const votes = new Map(), primary = new Map();
-  const addresses = new Set((space.tabs ?? []).flatMap(tab => (snapshot.panesByTab.get(tab.id) ?? []).map(p => p.terminal)).filter(Boolean));
-  for (const address of addresses) {
-    const visited = new Set([address]), found = new Set();
-    let parent = snapshot.byAddress.get(address)?.parent;
-    while (parent && !visited.has(parent)) {
-      visited.add(parent);
-      const candidate = snapshot.orcByTerminal.get(parent);
-      if (outside(candidate) && !found.has(candidate.id)) {
-        votes.set(candidate.id, (votes.get(candidate.id) ?? 0) + 1);
-        if (!found.size) primary.set(candidate.id, (primary.get(candidate.id) ?? 0) + 1);
-        found.add(candidate.id);
-      }
-      parent = snapshot.byAddress.get(parent)?.parent;
-    }
-  }
-  const candidates = snapshot.candidates
-    .filter(c => outside(c) && votes.has(c.id))
-    .map(c => ({ ...c, votes: votes.get(c.id) ?? 0, primaryVotes: primary.get(c.id) ?? 0 }));
-  snapshot.connections.set(spaceId, candidates);
-  return candidates;
 }
 
 // The alias tabs of a space: its single Orchestrator (orchestratorOf) when it lives in another space, none when its own
@@ -326,7 +293,6 @@ export function orchestratorsOf(spaceId, snapshot = sidebarSnapshot()) {
 // None for a remote space or an Orchestrator space.
 export function orchestratorOf(spaceId, snapshot = sidebarSnapshot()) {
   // One answer per space and snapshot (the Spaces list asks for every task space on every render).
-  snapshot.orcOf ??= new Map();
   if (snapshot.orcOf.has(spaceId)) return snapshot.orcOf.get(spaceId);
   const found = findOrchestrator(spaceId, snapshot);
   snapshot.orcOf.set(spaceId, found);
@@ -336,20 +302,24 @@ export function orchestratorOf(spaceId, snapshot = sidebarSnapshot()) {
 function findOrchestrator(spaceId, snapshot) {
   const space = snapshot.bySpace.get(spaceId);
   if (!space || space.machine || isOrcSpace(space)) return null;
-  // The space's own candidates, grouped once per snapshot.
-  if (!snapshot.candidatesBySpace) {
-    snapshot.candidatesBySpace = new Map();
-    for (const c of snapshot.candidates) {
-      const id = snapshot.tabSpace.get(c.id)?.id;
-      if (!snapshot.candidatesBySpace.has(id)) snapshot.candidatesBySpace.set(id, []);
-      snapshot.candidatesBySpace.get(id).push(c);
+  const inside = (c) => snapshot.tabSpace.get(c.id).id === spaceId;
+  // The space's own tabs are real tabs there: a terminal with children in it gets no alias; only a home Orchestrator
+  // tab there gets the "Go to" item.
+  const own = snapshot.candidates.find((c) => c.home && inside(c));
+  if (own) return own;
+  const parentOf = (address) => snapshot.byAddress.get(address)?.parent;
+  const votes = new Map();
+  for (const address of new Set((space.tabs ?? []).flatMap((tab) => (snapshot.panesByTab.get(tab.id) ?? []).map((p) => p.terminal)))) {
+    const visited = new Set([address]);
+    for (let parent = parentOf(address); parent && !visited.has(parent); parent = parentOf(parent)) {
+      visited.add(parent);
+      const candidate = snapshot.orcByTerminal.get(parent);
+      if (!candidate || inside(candidate)) continue;
+      votes.set(candidate, (votes.get(candidate) ?? 0) + 1);
+      break;
     }
   }
-  const own = (snapshot.candidatesBySpace.get(spaceId) ?? [])
-    .find(c => isHomeOrcTab(snapshot.byTab.get(c.id), snapshot.panesByTab.get(c.id) ?? []));
-  if (own) return own;
-  const candidates = connectedOrchestrators(spaceId, snapshot);
-  return candidates.filter(c => c.primaryVotes > 0).sort((a, b) => b.primaryVotes - a.primaryVotes)[0] ?? null;
+  return snapshot.candidates.filter((c) => votes.has(c)).sort((a, b) => votes.get(b) - votes.get(a))[0] ?? null;
 }
 
 export function openOrchestratorShortcut(spaceId, tabId) {
@@ -462,11 +432,12 @@ function spacePrs(branches, live) {
   const found = new Map();
   const add = (pr, open = pr?.state === "OPEN") => {
     const m = GITHUB_PR.exec(String(pr?.url ?? ""));
-    if (!m || found.has(m[0].toLowerCase().replace(/\/$/, ""))) return;
-    found.set(m[0].toLowerCase().replace(/\/$/, ""), { url: m[0].replace(/\/$/, ""), repo: `${m[1]}/${m[2]}`.toLowerCase(), number: Number(m[3]),
+    const url = m?.[0].replace(/\/$/, ""), key = url?.toLowerCase();
+    if (!m || found.has(key)) return;
+    found.set(key, { url, repo: `${m[1]}/${m[2]}`.toLowerCase(), number: Number(m[3]),
       title: typeof pr.title === "string" ? pr.title : "", open });
   };
-  const onBranch = (pr) => branches.has(`${String(pr?.repo ?? "").toLowerCase()}:${pr?.branch}`);
+  const onBranch = (pr) => branches.has(prKey(pr));
   for (const pr of Array.isArray(live) ? live : []) if (onBranch(pr)) add(pr, true);
   for (const pr of cachedPrs) if (onBranch(pr)) add(pr);
   const kept = new Set([...found.values()].sort((a, b) => b.open - a.open || b.number - a.number).slice(0, SPACE_PR_MAX));
@@ -512,9 +483,7 @@ export class HoverSummaries {
     this.cache = load(); // key -> { fp, text, at }
     this.busy = new Set();
     this.errors = {}; // key -> last error (not stored)
-    this.where = {}; // terminal -> { branch, repo } of its folder, read on hover
-    this.locating = new Map();
-    this.locationReads = new Map();
+    this.where = {}; // terminal -> { cwd, branch, reading } of its folder, read on hover
     this.hover = null;
     this.failed = {}; // key -> { n, at }: failed runs in a row, the last one's time
     this.now = {}; // CARD NOW TEXT: key -> { text, at, of: the workingNow agents it tells about, late: all their turns had ended before it did }
@@ -522,8 +491,6 @@ export class HoverSummaries {
     this.nowBusy = new Set();
     this.closed = false;
     this.visible = new Set();
-    const now = Date.now();
-    for (const [k, v] of Object.entries(this.cache)) if (now - (v.at ?? 0) > KEEP) delete this.cache[k];
   }
 
   save() {
@@ -575,7 +542,6 @@ export class HoverSummaries {
   close() {
     this.closed = true;
     this.clearHover();
-    this.locating.clear();
   }
 
   terminalCard(id, row, card, anchor, request, spaceCard = false, full) {
@@ -671,7 +637,7 @@ export class HoverSummaries {
     if (this.closed) return;
     const snapshot = sidebarSnapshot();
     // The branch line only: a terminal card's own folder (the actions are read by the right-click menus, rowActions).
-    this.locateMany(new Set(key.startsWith("agent:") ? [key.slice(6)] : []), cx, refresh === true, snapshot);
+    if (key.startsWith("agent:")) this.readBranch(key.slice(6), cx, refresh === true, snapshot);
     this.make(key, addresses, args, cx, snapshot.byAddress);
     // A newly opened card tries again 30 s after a failure, however many came before.
     if (refresh !== true && this.nowFailed[key]) this.nowFailed[key].n = 1;
@@ -810,47 +776,21 @@ export class HoverSummaries {
     cx.notify();
   }
 
-  // A terminal's branch and repo, for the card's branch line.
-  async location(cwd) {
-    if (this.locationReads.has(cwd)) return this.locationReads.get(cwd);
-    const pending = locate(cwd);
-    this.locationReads.set(cwd, pending);
-    try { return await pending; } finally { this.locationReads.delete(cwd); }
-  }
-
-  locateMany(addresses, cx, keep, snapshot) {
-    if (this.closed) return;
-    const groups = new Map();
-    for (const address of addresses) {
-      const cwd = snapshot.byTerminal.get(address)?.cwd;
-      if (!cwd) { delete this.where[address]; this.locating.delete(address); continue; }
-      const pending = this.locating.get(address);
-      if (pending?.cwd === cwd) { if (!keep) pending.again = true; continue; }
-      const previous = this.where[address];
-      const request = { address, cwd, previous };
-      this.locating.set(address, request);
-      if (!keep || previous?.cwd !== cwd) delete this.where[address];
-      if (!groups.has(cwd)) groups.set(cwd, []);
-      groups.get(cwd).push(request);
-    }
-    if (!groups.size) return;
-    cx.spawn(async cx => {
-      const results = await Promise.all([...groups].map(async ([cwd, requests]) => ({ requests, next: await this.location(cwd) })));
-      if (this.closed) return;
-      const current = new Map(panes().map(p => [p.terminal, p.cwd]));
-      const again = [];
-      let changed = false;
-      for (const { requests, next } of results) for (const request of requests) {
-        const { address, cwd, previous } = request;
-        if (this.locating.get(address) !== request) continue;
-        this.locating.delete(address);
-        if (current.get(address) !== cwd) continue;
-        this.where[address] = next;
-        changed ||= !keep || JSON.stringify(previous) !== JSON.stringify(next);
-        if (request.again) again.push(address);
-      }
-      if (again.length) this.locateMany(again, cx, true, sidebarSnapshot());
-      if (changed) cx.notify();
+  // A terminal's branch, for the card's branch line. `keep`: a refresh, which keeps the shown branch meanwhile.
+  readBranch(address, cx, keep, snapshot) {
+    const cwd = snapshot.byTerminal.get(address)?.cwd, last = this.where[address];
+    if (!cwd) { delete this.where[address]; return; }
+    const same = keep && last?.cwd === cwd;
+    if (same && last.reading) return;
+    const at = same ? last : (this.where[address] = { cwd, branch: null });
+    at.reading = true;
+    cx.spawn(async (cx) => {
+      const branch = await branchOf(cwd, true).catch(() => null);
+      at.reading = false;
+      const moved = panes().find((p) => p.terminal === address)?.cwd !== cwd;
+      if (this.closed || this.where[address] !== at || moved || (same && branch === at.branch)) return;
+      at.branch = branch;
+      cx.notify();
     });
   }
 
@@ -883,7 +823,7 @@ export class HoverSummaries {
   card(id, key, title, t, anchor) {
     const entry = this.entry(key);
     const badges = this.agentBadges(id, key, t);
-    // A terminal's card: its branch (HEAD file, read on hover by locate).
+    // A terminal's card: its branch (HEAD file, read on hover by readBranch).
     const branch = key.startsWith("agent:") ? this.where[key.slice(6)]?.branch ?? null : null;
     const busy = this.busy.has(key);
     const error = this.errors[key];

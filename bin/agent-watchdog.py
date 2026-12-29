@@ -111,7 +111,7 @@ def save_state(state):
     S.write_json(STATE, {k: v for k, v in state.items() if v.get("times") or now - v.get("seen", 0) < 86400})
 
 
-def wait_shell(addr, pid, seconds=10):
+def wait_shell(addr, seconds):
     end = time.time() + seconds
     while time.time() < end:
         g = S.hc_get(addr) or {}
@@ -128,7 +128,7 @@ def restart_codex(addr, g, sid, row):
     cmd = ["herdr-codex", "--no-daemon"] + flags + ["resume", sid]
     for _ in range(2):
         S.sh([S.HC, "keys", addr, "ctrl+c"])
-        if wait_shell(addr, fg.get("pid"), 4):
+        if wait_shell(addr, 4):
             break
     else:
         if fg.get("pid"):
@@ -136,7 +136,7 @@ def restart_codex(addr, g, sid, row):
                 os.kill(int(fg["pid"]), signal.SIGTERM)
             except (OSError, ValueError):
                 pass
-        if not wait_shell(addr, fg.get("pid"), 8):
+        if not wait_shell(addr, 8):
             return False, "Codex did not quit (Ctrl+C, SIGTERM)"
     time.sleep(1)  # the login shell prints its prompt
     code, out, err = S.shell_send(addr, shlex.join(cmd), 15)

@@ -10,7 +10,7 @@ const textOf = (node) => typeof node === "string" ? node : (node?.items ?? []).m
 const URL_A = "https://tracker.example/issues/1";
 const URL_B = "https://docs.example/specs/2";
 
-function fixture(realBranchHelper = false) {
+function fixture(stored = null) {
   const program = { agent: true, name: "Codex" };
   const m = { now: 10000, shared: {}, jobs: [], calls: [], writes: [], branches: { "/w/server-1": "feature/a", "/w/portal-1": "feature/b" },
     origins: { "/w/server-1": "https://github.com/Owner/Server.git", "/w/portal-1": "git@github.com:Owner/Portal.git" },
@@ -28,11 +28,8 @@ function fixture(realBranchHelper = false) {
     ...integration("/w/herdr", { provider: m.provider }, "/w/orchestrator"), Date: { now: () => m.now },
     spaces: () => m.spaces, panes: () => m.panes, terminals: () => m.terminals,
     shared: (key) => (key === "pr-flow.branches" ? m.prs ?? null : key === "pr-flow.accounts" ? m.accounts ?? null : m.shared[key] ?? null), setShared: (key, value) => { m.shared[key] = value; }, run: (command, args) => m.calls.push({ command, args }), appWindow: () => ({ platform: "macos" }),
-    localStorage: { getItem: () => null, setItem() {} },
+    localStorage: { getItem: () => stored, setItem() {} },
     readTextFile: async (file) => {
-      if (file.endsWith("/.git/HEAD")) {
-        return `ref: refs/heads/${m.branches[file.slice(0, -10)]}\n`;
-      }
       if (file.endsWith("/.session/space-prs.json")) {
         if (!m.cache) throw Error("No cache");
         return JSON.stringify(m.cache);
@@ -44,7 +41,7 @@ function fixture(realBranchHelper = false) {
       m.cache = JSON.parse(text);
       return null;
     },
-    branchOf: (cwd) => m.branchRead ? m.branchRead(cwd) : Promise.resolve(m.branches[cwd] ?? "master"),
+    branchOf: (cwd, fresh) => !fresh ? Promise.resolve("an old branch") : m.branchRead ? m.branchRead(cwd) : Promise.resolve(m.branches[cwd] ?? "master"),
     exec: async (command, args, options) => {
       m.calls.push({ command, args, cwd: options?.cwd });
       if (command === "git") return { code: 0, stdout: m.origins[options.cwd] ?? "" };
@@ -55,11 +52,6 @@ function fixture(realBranchHelper = false) {
     },
   };
   const context = vm.createContext(env);
-  if (realBranchHelper) {
-    const headSource = fs.readFileSync(path.join(__dirname, "git-head.js"), "utf8")
-      .replace(/^import .*;.*$/gm, "").replace(/export /g, "");
-    vm.runInContext(headSource, context);
-  }
   const source = ["responsive.js", "hover-summary.js"].map((file) => fs.readFileSync(path.join(__dirname, file), "utf8")
     .replace(/^import .*;.*$/gm, "").replace(/export /g, "")).join("\n"); // RESPONSIVE MODES helpers first
   vm.runInContext(fs.readFileSync(path.join(__dirname, "terminal-icon.js"), "utf8").replace(/^import .*;.*$/gm, "").replace(/export /g, ""), context);
@@ -75,7 +67,7 @@ function fixture(realBranchHelper = false) {
   m.titles = (actions) => actions.links.map((x) => x.title);
   m.cx = { notify() {}, stop_propagation() {}, spawn(fn) { const job = fn(m.cx); m.jobs.push(job); return job; } };
   m.flush = async () => { while (m.jobs.length) await Promise.all(m.jobs.splice(0)); };
-  m.locate = async (...addresses) => { m.h.locateMany(addresses, m.cx, false, context.sidebarSnapshot()); await m.flush(); };
+  m.locate = async (address) => { m.h.readBranch(address, m.cx, false, context.sidebarSnapshot()); await m.flush(); };
   m.h.terminalCard = (_id, _row, card) => card();
   m.card = (address = "server", space = "task", options = {}) => m.h.wrap("row", element(), `agent:${address}`, "Task", {}, "top_center", space, options);
   return m;
@@ -323,7 +315,7 @@ test("summary results from an obsolete turn cannot replace cached text", async (
   vm.runInContext(fs.readFileSync(path.join(__dirname, "terminal-icon.js"), "utf8").replace(/^import .*;.*$/gm, "").replace(/export /g, ""), context);
   vm.runInContext(source + "\nglobalThis.HoverSummaries = HoverSummaries;", context);
   const h = new context.HoverSummaries();
-  h.locateMany = () => {};
+  h.readBranch = () => {};
   h.cache["agent:server"] = { text: "Previous summary", fp: "old", at: m.now };
   h.want("agent:server", ["server"], ["--terminal", "server"], m.cx);
   h.want("agent:server", ["server"], ["--terminal", "server"], m.cx);
@@ -354,6 +346,131 @@ test("ordinary hover polling retains metadata and avoids unchanged redraws", asy
   resolve("feature/a");
   await m.flush();
   assert.equal(notifications, 0);
+});
+
+function branchLine() {
+  const m = fixture(), reads = [];
+  const b = { m, reads, settle: () => new Promise((resolve) => setImmediate(resolve)) };
+  let redraws = 0;
+  m.cx.notify = () => { redraws++; };
+  for (const id of ["server", "portal"]) m.h.cache[`agent:${id}`] = { text: "Summary", fp: JSON.stringify([[id, null]]), at: m.now };
+  m.branchRead = (cwd) => { const branch = m.branches[cwd]; return new Promise((resolve) => reads.push(() => resolve(branch))); };
+  b.open = (id = "server", refresh = false) => { m.h.want(`agent:${id}`, [id], ["--terminal", id], m.cx, refresh); return b.settle(); };
+  b.refresh = (id) => b.open(id, true);
+  b.end = async () => { redraws = 0; while (reads.length) { reads.shift()(); await b.settle(); } return redraws; };
+  b.shown = (id) => m.card(id).items.map(textOf).find((x) => x.startsWith("\u2387"))?.slice(2) ?? null;
+  return b;
+}
+
+test("branch line: an opened card waits for its own read; a refresh keeps the line and redraws only on a change", async () => {
+  const b = branchLine();
+  await b.open();
+  assert.equal(b.shown(), null);
+  assert.equal(await b.end(), 1);
+  assert.equal(b.shown(), "feature/a");
+  await b.refresh();
+  assert.equal(b.shown(), "feature/a");
+  assert.equal(await b.end(), 0);
+  b.m.branches["/w/server-1"] = "feature/c";
+  await b.refresh();
+  assert.equal(b.shown(), "feature/a");
+  assert.equal(await b.end(), 1);
+  assert.equal(b.shown(), "feature/c");
+  b.m.branches["/w/server-1"] = "feature/d";
+  await b.open();
+  assert.equal(b.shown(), null, "an old branch does not lead a card opened again");
+  assert.equal(await b.end(), 1);
+  assert.equal(b.shown(), "feature/d");
+});
+
+test("branch line: a read is dropped when the terminal left its folder or the view closed; no folder, no line", async () => {
+  const b = branchLine(), pane = b.m.panes[1];
+  await b.open();
+  pane.cwd = "/w/portal-1";
+  assert.equal(await b.end(), 0);
+  assert.equal(b.shown(), null);
+  await b.refresh();
+  assert.equal(await b.end(), 1);
+  assert.equal(b.shown(), "feature/b");
+  pane.cwd = "/w/server-1";
+  await b.refresh();
+  assert.equal(b.shown(), null, "the other folder's branch is not kept");
+  assert.equal(await b.end(), 1);
+  assert.equal(b.shown(), "feature/a");
+  pane.cwd = null;
+  await b.refresh();
+  assert.deepEqual([b.reads.length, b.shown()], [0, null]);
+  pane.cwd = "/w/server-1";
+  await b.refresh();
+  b.m.panes.splice(1, 1);
+  assert.equal(await b.end(), 0);
+  await b.refresh();
+  assert.deepEqual([b.reads.length, b.shown()], [0, null]);
+  b.m.panes.push(pane);
+  await b.refresh();
+  b.m.h.close();
+  assert.equal(await b.end(), 0);
+  await b.open();
+  assert.equal(b.reads.length, 0);
+});
+
+test("branch line: one read at a time while a card refreshes; a card opened meanwhile gets a read of its own", async () => {
+  const b = branchLine();
+  await b.open();
+  for (let i = 0; i < 3; i++) await b.refresh();
+  assert.equal(b.reads.length, 1);
+  b.m.branches["/w/server-1"] = "feature/c";
+  await b.open();
+  await b.end();
+  assert.equal(b.shown(), "feature/c", "read after the card opened");
+  await b.refresh();
+  b.m.branches["/w/server-1"] = "feature/d";
+  await b.open();
+  await b.end();
+  assert.equal(b.shown(), "feature/d");
+  await b.open();
+  b.m.branches["/w/server-1"] = "feature/e";
+  await b.open();
+  b.reads.reverse();
+  assert.equal(await b.end(), 1, "the older read ends last and changes nothing");
+  assert.equal(b.shown(), "feature/e");
+});
+
+test("branch line: a folder with no branch shows no line; the line of the folder before goes from the screen", async () => {
+  const b = branchLine();
+  b.m.branches["/w/portal-1"] = null;
+  await b.open();
+  await b.end();
+  assert.equal(b.shown(), "feature/a");
+  b.m.panes[1].cwd = "/w/portal-1";
+  await b.refresh();
+  assert.deepEqual([await b.end(), b.shown()], [1, null]);
+  await b.refresh();
+  assert.deepEqual([await b.end(), b.shown()], [0, null]);
+});
+
+test("branch line: two cards' reads do not disturb each other; a failed read shows no line and is tried again", async () => {
+  const b = branchLine();
+  await b.open("server");
+  await b.open("portal");
+  assert.equal(b.reads.length, 2);
+  assert.equal(await b.end(), 2);
+  assert.deepEqual([b.shown("server"), b.shown("portal")], ["feature/a", "feature/b"]);
+  const read = b.m.branchRead;
+  b.m.branchRead = () => Promise.reject(new Error("gone"));
+  await b.open("server");
+  assert.equal(b.shown("server"), null);
+  b.m.branchRead = read;
+  await b.refresh("server");
+  assert.equal(await b.end(), 1);
+  assert.equal(b.shown("server"), "feature/a");
+});
+
+test("stored summaries: only those with a text of the last seven days come back", () => {
+  const at = (days) => 10000 - days * 24 * 3600 * 1000;
+  const kept = { new: { fp: "x", text: "New", at: at(0) }, week: { fp: "x", text: "A week old", at: at(7) } };
+  const m = fixture(JSON.stringify({ ...kept, old: { fp: "x", text: "Old", at: at(7) - 1 }, none: null, blank: { fp: "x", at: at(0) } }));
+  assert.deepEqual(JSON.parse(JSON.stringify(m.h.cache)), kept);
 });
 
 // CARD SUMMARIES and SHARED TERMINAL SUMMARIES (hover-summary.js fill, entry, share).

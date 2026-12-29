@@ -60,6 +60,17 @@ class ClosedTests(unittest.TestCase):
             C.push(entry(f"n{i}"))
         self.assertFalse(os.path.exists(d))
 
+    def test_a_screen_that_cannot_go_does_not_keep_the_others(self):
+        d = Path(C.DIR, "old")
+        (d / "b.txt" / "folder").mkdir(parents=True)
+        for name in ("a.txt", "c.txt"):
+            (d / name).write_text("x")
+        C.drop_screens({"id": "old"})
+        self.assertEqual(os.listdir(d), ["b.txt"])
+        for no_screens in ({"id": "gone"}, {"id": None}, {}):
+            C.drop_screens(no_screens)
+        self.assertEqual(os.listdir(C.DIR), ["old"])
+
     def test_tree_takes_descendants_and_tty_never_others(self):
         rows = [(1, 0, "??"), (100, 50, "ttys001"), (101, 100, "ttys001"), (102, 101, "??"), (103, 1, "ttys001"),
                 (200, 50, "ttys002"), (201, 200, "ttys002"), (os.getpid(), 1, "ttys001")]

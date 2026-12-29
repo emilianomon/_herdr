@@ -13,6 +13,7 @@ Files in _herdr/.session/ (git-ignored): closed.json (the entries, newest first,
 (saved shell screens), closed/pending/<id>.json (a record in progress), closed/last.log (the last reopen),
 closed/record.log (failed records).
 """
+import contextlib
 import json
 import os
 import signal
@@ -64,14 +65,10 @@ def drop_screens(entry):
     d = os.path.join(DIR, entry.get("id") or "")
     if entry.get("id") and os.path.isdir(d):
         for name in os.listdir(d):
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(os.path.join(d, name))
-            except OSError:
-                pass
-        try:
+        with contextlib.suppress(OSError):
             os.rmdir(d)
-        except OSError:
-            pass
 
 
 def process_table():

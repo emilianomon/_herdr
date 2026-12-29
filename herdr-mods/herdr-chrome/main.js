@@ -3,7 +3,7 @@
 // 0.1.19; the footer block keeps the shipped mod). Same logo (Herdr's original icon, SIDEBAR LOGO) and sidebar toggle as the shipped header;
 // its search icon opens the action bar (herdr-picker, Cmd+P) instead of the shipped picker. Plus
 // the RESUME LIMITED BUTTON (herdr-dev skill, references/sidebar.md) left of search: one click runs
-// `bin/limit-resume.py continue --json --notify`, which continues every live agent session whose session file shows
+// `bin/limit-resume.py continue --line --notify`, which continues every live agent session whose session file shows
 // it stopped on a usage limit, or a Claude turn a lost connection cut (screen-only guesses are skipped). The result
 // goes to a macOS notification and to the button's tooltip. Copied in by bin/tab-namer-install.sh (with config.js
 // and the spinner).
@@ -18,24 +18,6 @@ import { openSettings } from "./settings-frame.js"; // SETTINGS DIALOG
 
 const MOD = "herdr-chrome";
 const RUN_MS = 180000; // limit-resume.py: scan + parallel sends, each with its own re-check
-
-// limit-resume.py --json rows -> the tooltip line (same counts as its summary() in the notification).
-function resultLine(rows) {
-  if (!rows.length) return "No session is stopped by a usage limit or a lost connection";
-  const count = (test) => rows.filter(test).length;
-  const parts = [`${count((r) => r.action === "continued")} resumed`];
-  for (const [label, test] of [
-    ["sent, not working yet", (r) => r.action === "sent"],
-    ["waiting on you", (r) => r.why === "waiting on the user"],
-    ["already working", (r) => r.why === "already working"],
-    ["unconfirmed", (r) => String(r.why).startsWith("unconfirmed")],
-    ["failed", (r) => r.action === "failed"],
-  ]) {
-    const n = count(test);
-    if (n) parts.push(`${n} ${label}`);
-  }
-  return parts.join(" · ");
-}
 
 const clock = () => new Date().toTimeString().slice(0, 5);
 
@@ -63,10 +45,8 @@ export default class HerdrChrome extends View {
     cx.spawn(async (cx) => {
       let line;
       try {
-        const r = await exec(`${HERDR_DIR}/bin/limit-resume.py`, ["continue", "--json", "--notify"], { cwd: HERDR_DIR, timeout: RUN_MS });
-        let rows = null;
-        try { rows = JSON.parse(r.stdout); } catch { rows = null; }
-        line = Array.isArray(rows) ? resultLine(rows) : (r.stderr.trim().split("\n").pop() || `exit ${r.code}`);
+        const r = await exec(`${HERDR_DIR}/bin/limit-resume.py`, ["continue", "--line", "--notify"], { cwd: HERDR_DIR, timeout: RUN_MS });
+        line = r.stdout.trim() || r.stderr.trim().split("\n").pop() || `exit ${r.code}`;
       } catch (e) {
         line = `failed: ${String(e?.message ?? e).slice(0, 80)}`;
       }
