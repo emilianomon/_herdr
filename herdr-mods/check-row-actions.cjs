@@ -1,28 +1,11 @@
 // Checks of the right-click row actions (hover-summary.js rowActions / rowActionItems) and the hover card. Run: node --test herdr-mods/check-row-actions.cjs
 const assert = require("node:assert/strict");
-const { integration } = require("./integration-fixture.cjs");
+const { integration, element, nodes } = require("./integration-fixture.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 
-function element() {
-  const node = { key: null, items: [], handlers: {} };
-  const proxy = new Proxy(node, { get(target, key) {
-    if (key in target) return target[key];
-    return (...args) => {
-      if (key === "when") { if (args[0]) args[1](proxy); }
-      else if (key === "id") node.key = args[0];
-      else if (key === "children") node.items.push(...args[0]);
-      else if (["child", "trigger", "content"].includes(key)) node.items.push(args[0]);
-      else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
-      return proxy;
-    };
-  } });
-  return proxy;
-}
-
-const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? []).flatMap(nodes)];
 const textOf = (node) => typeof node === "string" ? node : (node?.items ?? []).map(textOf).join(" ");
 const URL_A = "https://tracker.example/issues/1";
 const URL_B = "https://docs.example/specs/2";

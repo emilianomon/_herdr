@@ -204,6 +204,29 @@ test("the controller ticks at most once per TICK_MS and polls in between (NO OS 
   assert.deepEqual(actions, ["tick@180000", "poll", "tick@180000", "poll"]);
 });
 
+test("MOD MEMORY GUARD: a replaced script engine never asks again for a missed job the user closed; an app start does", async () => {
+  for (const [started, opened] of [[true, 1], [false, 0]]) {
+    const { context, values } = removalFixture();
+    const controller = new context.Panel(), overlays = [];
+    const data = { revision: 9, jobs: [{ id: "j", runtime: { pending: 1 } }] };
+    values["herdr-jobs.prompt"] = true;
+    Object.assign(context, { openOverlay: (spec) => overlays.push(spec), fitDialog: () => ({}), exec: async () => ({ code: 0, stdout: JSON.stringify({ ...data, app_started: started }) }) });
+    const answer = context.exec, actions = [];
+    const step = async () => { let job; controller.refresh({ notify() {}, spawn(fn) { job = fn({ notify() {} }); } }); await job; };
+    controller.starting = true;
+    context.exec = async (_python, args) => { actions.push(args[1]); return { code: 1, stdout: JSON.stringify({ error: "Resource temporarily unavailable" }) }; };
+    await step();
+    assert.deepEqual([overlays.length, values["herdr-jobs.prompt"]], [0, true]);
+    context.exec = async (_python, args) => { actions.push(args[1]); return answer(); };
+    await step();
+    await step();
+    assert.deepEqual(actions, ["bootstrap", "bootstrap", "poll"]);
+    assert.equal(overlays.length, opened);
+    assert.equal(values["herdr-jobs.prompt"], true);
+    assert.deepEqual(JSON.parse(JSON.stringify(values["herdr-jobs.data"])), data);
+  }
+});
+
 test("a delayed removal response preserves a newer jobs list", async () => {
   const { context, values, jobs, click, settled } = removalFixture();
   let finishRemoval;

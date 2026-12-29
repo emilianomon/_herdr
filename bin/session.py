@@ -57,7 +57,7 @@ Files in <HERDR_STATE>/.session/ (git-ignored; HERDR_STATE: bin/integration.py, 
                          (ARRANGE LOCK in bin/_lib.sh)
   restore-auto.log       the output of the last auto restore
 """
-import concurrent.futures
+import contextlib
 import fcntl
 import glob
 import json
@@ -76,6 +76,7 @@ import time
 import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from agent_facts import ANSI, alive, plan_dialog, proc_info  # noqa: E402
 import integration  # noqa: E402  (bin/integration.py: state folder, the Settings Orchestrator folder and its provider)
 import models  # noqa: E402  (bin/models.py: the harness list)
 
@@ -149,20 +150,20 @@ CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in CLAUDE_ENV
              and not (k == "GIT_EDITOR" and v == "true") and not (k == "COREPACK_ENABLE_AUTO_PIN" and v == "0")}
 
 
-def sh(args, timeout=30):
+def sh(args, timeout=30, input=None):
     try:
-        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=CLEAN_ENV)
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=CLEAN_ENV, input=input)
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
         return 1, "", str(e)
     return p.returncode, p.stdout, p.stderr
 
 
-def shell_send(addr, text):
+def shell_send(addr, text, timeout=30):
     """Type a command into a terminal's shell. Without HC_TERMINAL_ID: from an hc terminal (an Orchestrator's
     restore) a plain hc send wraps the text in <hc from=...> tags, which a shell cannot run."""
     env = {k: v for k, v in CLEAN_ENV.items() if k != "HC_TERMINAL_ID"}
     try:
-        p = subprocess.run([HC, "send", addr, text], capture_output=True, text=True, timeout=30, env=env)
+        p = subprocess.run([HC, "send", addr, text], capture_output=True, text=True, timeout=timeout, env=env)
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
         return 1, "", str(e)
     return p.returncode, p.stdout, p.stderr
@@ -196,6 +197,36 @@ def hc_live():
     return [t for t in d["terminals"] if t.get("state") == "live"]
 
 
+def hc_ask(addrs, *methods):
+    asked_by_an_agent = CLEAN_ENV.get("HC_TERMINAL_ID")
+    asked = [] if asked_by_an_agent else [(m, a) for a in addrs if "/" not in a for m in methods]
+    lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": {"terminal": a}}) + "\n"
+             for i, (m, a) in enumerate(asked)]
+    try:
+        _, out, _ = sh([HC, "connect"], timeout=5, input="".join(lines)) if asked else (0, "", "")
+    except ValueError:
+        out = ""
+    found = {m: {} for m in methods}
+    for line in out.split("\n"):
+        try:
+            reply = json.loads(line)
+            method, addr = asked[reply["id"]]
+            found[method][addr] = reply["result"]
+        except (ValueError, LookupError, TypeError):
+            continue
+    return list(found.values())
+
+
+def hc_records(addrs):
+    [found] = hc_ask(addrs, "terminal.get")
+    missing = [a for a in addrs if not found.get(a)]
+    if missing:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            found.update(zip(missing, pool.map(hc_get, missing)))
+    return {a: found[a] for a in addrs}
+
+
 def do(command, **args):
     code, out, err = sh([HERDR_APP, "do", command, json.dumps(args)])
     if code != 0:
@@ -207,13 +238,7 @@ def do(command, **args):
 
 
 def http_json(url, timeout=2):
-    code, out, _ = sh(["curl", "-s", "-m", str(timeout), url], timeout=timeout + 2)
-    if code != 0 or not out.strip():
-        return None
-    try:
-        return json.loads(out)
-    except ValueError:
-        return None
+    return jcall(["curl", "-s", "-m", str(timeout), url], timeout=timeout + 2)
 
 
 def port_open(port):
@@ -229,12 +254,15 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
-def read_json(path):
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
+read_json = integration.read_json
+
+
+@contextlib.contextmanager
+def file_lock(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def stamp():
@@ -261,20 +289,6 @@ def last_match(path, pattern):
     except OSError:
         pass
     return None
-
-
-def proc_info(pid):
-    """(start time in epoch seconds or 0, the few env vars we need) of a process."""
-    code, out, _ = sh(["ps", "eww", "-o", "etime=,command=", "-p", str(pid)], timeout=5)
-    env, start = {}, 0
-    if code == 0 and out.strip():
-        m = re.match(r"\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s", out)
-        if m:
-            d, h, mi, se = (int(x) if x else 0 for x in m.groups())
-            start = time.time() - (((d * 24 + h) * 60 + mi) * 60 + se)
-        for m in re.finditer(r"(?:^|\s)(CLAUDE_CODE_CHILD_SESSION|CLAUDE_CODE_FORCE_SESSION_PERSISTENCE)=(\S*)", out):
-            env[m.group(1)] = m.group(2)
-    return start, env
 
 
 def exe_of(g):
@@ -346,68 +360,6 @@ CODEX_VALUE_FLAGS = {"-m", "--model", "-c", "--config", "-s", "--sandbox", "-a",
 # and diff skip their records with this reason and never resume them.
 RETIRED_KINDS = {"grok": "Grok is no longer a Herdr harness"}
 AGENT_KINDS = tuple(k for k in models.HARNESSES if k not in RETIRED_KINDS)
-ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-
-
-def codex_plan_dialog(screen):
-    """True when Codex's "Implement this plan?" dialog is the last thing on screen (agent-effort.py's `needs you`,
-    plan_dialog)."""
-    lines = [line.strip() for line in ANSI.sub("", screen or "").splitlines() if line.strip()][-30:]
-    if not lines or not re.fullmatch(r"enter select\s*·\s*esc back", lines[-1]):
-        return False
-    heading = max((i for i, line in enumerate(lines) if line == "Implement this plan?"), default=None)
-    if heading is None:
-        return False
-    body = "\n".join(lines[heading + 1:-1])
-    choices = list(re.finditer(r"(?m)^(›\s*)?(\d+)\.\s+", body))
-    numbers = [int(choice.group(2)) for choice in choices]
-    if numbers not in ([1, 2], [1, 2, 3]) or sum(bool(choice.group(1)) for choice in choices) != 1:
-        return False
-    labels = [" ".join(body[choice.end():choices[i + 1].start() if i + 1 < len(choices) else len(body)].split())
-              for i, choice in enumerate(choices)]
-    expected = ["Yes, implement this plan", "No, stay in Plan mode"]
-    if len(choices) == 3:
-        expected.insert(1, "Yes, clear context and implement")
-    return all(re.match(re.escape(label) + r"(?:\s|$)", text) for label, text in zip(expected, labels))
-
-
-# The heading may wrap over up to 3 lines in a narrow pane ("... Would you like to" / "proceed?").
-CLAUDE_PLAN_HEAD = re.compile(r"(?:^|\s)Would\s+you\s+like\s+to\s+proceed\?\s*$")
-CLAUDE_PLAN_TAIL = re.compile(r"proceed\?\s*$")
-CLAUDE_OPTION = re.compile(r"^\s*(❯\s*)?(\d)\.\s+(\S.*?)\s*$")
-# AUTO-APPROVE PLANS: Claude's choice, in order of preference ("Yes, clear context and ..." is never picked).
-CLAUDE_APPROVE = ("Yes, and use auto mode", "Yes, auto-accept edits", "Yes, and auto-accept edits")
-
-
-def claude_plan_dialog(screen):
-    """Claude's plan approval dialog as the last thing on screen: the digit of the option AUTO-APPROVE PLANS picks
-    ("Yes, and use auto mode", else "Yes, auto-accept edits"), or None."""
-    lines = [line for line in ANSI.sub("", screen or "").splitlines() if line.strip()][-30:]
-    heading = max((i for i, line in enumerate(lines)
-                   if CLAUDE_PLAN_TAIL.search(line) and CLAUDE_PLAN_HEAD.search(" ".join(lines[max(0, i - 2):i + 1]))),
-                  default=None)
-    if heading is None:
-        return None
-    options = [m for m in map(CLAUDE_OPTION.match, lines[heading + 1:]) if m]
-    if [int(m.group(2)) for m in options] != list(range(1, len(options) + 1)) or len(options) < 2:
-        return None
-    if sum(bool(m.group(1)) for m in options) != 1:
-        return None
-    for label in CLAUDE_APPROVE:  # a label may carry a hint after it, e.g. "(shift+tab)"
-        digit = next((m.group(2) for m in options if m.group(3) == label or m.group(3).startswith(label + " ")), None)
-        if digit:
-            return digit
-    return None
-
-
-def plan_dialog(screen):
-    """AUTO-APPROVE PLANS: the keys that approve the plan dialog on screen (Claude or Codex), or None."""
-    digit = claude_plan_dialog(screen)
-    if digit:
-        return [digit]
-    if codex_plan_dialog(screen):
-        return ["1", "enter"]
-    return None
 
 
 # ACCOUNT MOVES PRE-APPROVED (SUBSCRIPTION ROTATION): Claude Code 2.1.339's dialogs for a session that
@@ -593,6 +545,14 @@ PLANS_OFF_DIR = os.path.join(APP_HOME, "data/tab-namer/plans-off")
 ADDRESS = re.compile(r"^t[0-9a-z]{1,16}$")
 
 
+def tab_namer_request(folder, name, text):
+    os.makedirs(folder, exist_ok=True)
+    tmp = os.path.join(folder, f".tmp{os.getpid()}-{name}")
+    with open(tmp, "w") as f:
+        f.write(f"{text}\n")
+    os.replace(tmp, os.path.join(folder, name))
+
+
 def plans_off_request(addr):
     """Ask tab-namer to turn auto-approve plans off for the terminal at this address. Raises ValueError on a bad address."""
     if not ADDRESS.match(addr or ""):
@@ -601,11 +561,7 @@ def plans_off_request(addr):
         os.remove(os.path.join(PLANS_ON_DIR, addr))
     except FileNotFoundError:
         pass
-    os.makedirs(PLANS_OFF_DIR, exist_ok=True)
-    tmp = os.path.join(PLANS_OFF_DIR, f".tmp{os.getpid()}-{addr}")
-    with open(tmp, "w") as f:
-        f.write("off\n")
-    os.replace(tmp, os.path.join(PLANS_OFF_DIR, addr))
+    tab_namer_request(PLANS_OFF_DIR, addr, "off")
 
 
 def plans_off_pending(addr):
@@ -639,11 +595,7 @@ def plans_on(term):
         os.remove(os.path.join(PLANS_OFF_DIR, addr))
     except FileNotFoundError:
         pass
-    os.makedirs(PLANS_ON_DIR, exist_ok=True)
-    tmp = os.path.join(PLANS_ON_DIR, f".tmp{os.getpid()}-{addr}")
-    with open(tmp, "w") as f:
-        f.write("on\n")
-    os.replace(tmp, os.path.join(PLANS_ON_DIR, addr))
+    tab_namer_request(PLANS_ON_DIR, addr, "on")
     return addr
 
 
@@ -1011,9 +963,7 @@ def take_snapshot(reason="auto", me=None):
     live = hc_live()
     if live is None:
         raise RuntimeError("hc ls failed (is herdr-core running?)")
-    addrs = [t["address"] for t in live]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        details = dict(zip(addrs, pool.map(hc_get, addrs)))
+    details = hc_records([t["address"] for t in live])
     reg = app_records(details.values(), strict=reason in ("auto", "shutdown"))  # at most one provider call per snapshot
     shared = read_json(os.path.join(APP_HOME, "shared.json")) or {}
     pins = shared.get("herdr-tabs.pinned") or {}
@@ -1211,15 +1161,7 @@ class ArrangeLock:
                 pid = int(f.read().strip())
         except (OSError, ValueError):
             return age > 60
-        if age > 300:
-            return True
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            pass
-        return False
+        return age > 300 or not alive(pid)
 
     @classmethod
     def take(cls, wait=120):
@@ -1287,13 +1229,7 @@ def restore_lock_stale():
     pid = restore_lock_owner()
     if pid is None:
         return age > 60  # mkdir done, pid not written yet: give the owner a minute
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
-        pass
-    return False
+    return not alive(pid)
 
 
 def restore_lock_mode():
@@ -1343,16 +1279,7 @@ def release_restore_lock():
     except (OSError, ValueError):
         ppid, pmode = None, None
     if restore_lock_owner() == me:
-        alive = False
-        if ppid and ppid != me:
-            try:
-                os.kill(ppid, 0)
-                alive = True
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                alive = True
-        if alive:
+        if ppid and ppid != me and alive(ppid):
             with open(os.path.join(RESTORE_LOCK, "mode"), "w") as f:
                 f.write(pmode)
             with open(os.path.join(RESTORE_LOCK, "pid"), "w") as f:
@@ -1789,8 +1716,7 @@ def relaunch(addr, message=None, interrupt=False, urgent=False, cwd=None):
             return False, f"folder {cwd} is missing", False
         if kind == "claude" and not os.path.exists(claude_project_file(t["session"], cwd)):
             return False, f"no transcript of {t['session'][:8]} for {cwd}: copy it to {claude_project_file(t['session'], cwd)} first", False
-    _, screen, _ = sh([HC, "read", addr, "--lines", "0"], timeout=15)
-    if not urgent and typed_draft(addr, kind, screen):
+    if not urgent and typed_draft(addr, kind):
         return False, "a draft is in its input box", False
     cmd = shlex.join(resume_argv(t))
     cwd = cwd or t.get("session_cwd") or t.get("cwd") or (g.get("foreground") or {}).get("cwd")
@@ -1968,9 +1894,7 @@ def live_sessions():
     live = hc_live()
     if live is None:
         raise RuntimeError("hc ls failed (is herdr-core running?)")
-    addrs = [t["address"] for t in live]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        details = dict(zip(addrs, pool.map(hc_get, addrs)))
+    details = hc_records([t["address"] for t in live])
     sessions = {}
     for addr, g in details.items():
         if not g:
@@ -2382,7 +2306,8 @@ class Restore:
         if len(items) <= 1:
             pool = None
         else:
-            pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(items)))
+            from concurrent.futures import ThreadPoolExecutor
+            pool = ThreadPoolExecutor(max_workers=min(workers, len(items)))
         try:
             futures = [(i, pool.submit(fn, i)) if pool else (i, None) for i in items]
             for i, f in futures:
@@ -2505,28 +2430,28 @@ class Restore:
             return True
         return bool(t.get("lost")) and not agent_exe(g)  # its new shell may still run its start files (ready_shell)
 
-    def ensure_space(self, s):
-        name = s["name"]
-        if name in self.space_ids:
-            return self.space_ids[name]
+    def find_space(self, name):
         for x in (herdr_ls() or {}).get("spaces", []):
             if x.get("name") == name:
                 self.space_ids[name] = x["id"]
                 return x["id"]
-        if self.dry:
-            return None
+        return None
+
+    def ensure_space(self, s):
+        name = s["name"]
+        sid = self.space_ids.get(name) or self.find_space(name)
+        if sid or self.dry:
+            return sid
         with arrange:  # looked up again under the lock: a script running beside the restore may have made it
-            for x in (herdr_ls() or {}).get("spaces", []):
-                if x.get("name") == name:
-                    self.space_ids[name] = x["id"]
-                    return x["id"]
+            sid = self.find_space(name)
+            if sid:
+                return sid
             folder = s.get("folder") if s.get("folder") and os.path.isdir(s["folder"]) else WORKSPACE
             do("space.new", name=name, folder=folder, tab=PLACEHOLDER_TAB)
             for _ in range(30):
-                for x in (herdr_ls() or {}).get("spaces", []):
-                    if x.get("name") == name:
-                        self.space_ids[name] = x["id"]
-                        return x["id"]
+                sid = self.find_space(name)
+                if sid:
+                    return sid
                 time.sleep(0.3)
         raise RuntimeError(f"space {name} not found after creating it")
 
@@ -2791,10 +2716,6 @@ class Restore:
                 self.row("ℹ️", who, f"reports to the old Orchestrator address {self.old_me}: tell it {self.me} with your next message")
 
     def reorder(self):
-        with arrange:
-            self.reorder_now()
-
-    def reorder_now(self):
         want = [s["name"] for s in self.snap["spaces"]]
         saved = [n for n in self.snap.get("space_order") or [] if isinstance(n, str)]
         if saved:  # SPACE ORDER: the dragged order first, spaces it does not name after them in snapshot order
@@ -2854,10 +2775,6 @@ class Restore:
         self.provider_stage("chrome", "debug Chrome", {}, {})
 
     def focus(self):
-        with arrange:
-            self.focus_now()
-
-    def focus_now(self):
         f = self.snap.get("focus")
         if not f or self.only:
             return
@@ -2922,12 +2839,14 @@ class Restore:
         if apps:
             apps.join()
         if not self.single:
-            self.reorder()
+            with arrange:
+                self.reorder()
             self.hand_order()
         self.repin()
         self.finish_agents()
         if self.select:
-            self.focus()
+            with arrange:
+                self.focus()
 
 
 def restore(argv):
@@ -2988,15 +2907,7 @@ def frozen_by_dead_restore():
     m = re.fullmatch(r"restore (\d+)", text)
     if not m:
         return False
-    if mtime(FROZEN) < boot_time():
-        return True
-    try:
-        os.kill(int(m.group(1)), 0)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
-        pass
-    return False
+    return mtime(FROZEN) < boot_time() or not alive(int(m.group(1)))
 
 
 def auto_restore_due():

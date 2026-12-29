@@ -29,7 +29,6 @@ import os
 import re
 import shlex
 import signal
-import subprocess
 import sys
 import time
 
@@ -53,20 +52,11 @@ CHROME = re.compile(r"^[\s─━│╭╮╰╯▔▁]*$|Back to bottom|^\[hc\]"
 MOUSE_JUNK = re.compile(r"\x1b?\[<\d+;\d+;\d+[Mm]")
 PLACEHOLDER = re.compile(r"^(Ask Codex to do anything|Try \"|Implement \{feature\})")  # empty Codex input box
 
-# hc send without HC_TERMINAL_ID: from an hc terminal the text would be wrapped in <hc from=...> tags, which a shell
-# cannot run.
-SEND_ENV = {k: v for k, v in S.CLEAN_ENV.items() if k != "HC_TERMINAL_ID"}
-
 
 def log(msg):
     os.makedirs(OUT, exist_ok=True)
     with open(LOG, "a") as f:
         f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {msg}\n")
-
-
-def send_shell(addr, text):
-    p = subprocess.run([S.HC, "send", addr, text], capture_output=True, text=True, env=SEND_ENV, timeout=15)
-    return p.returncode, (p.stderr or p.stdout).strip()
 
 
 def screen_parts(screen, kind):
@@ -149,9 +139,9 @@ def restart_codex(addr, g, sid, row):
         if not wait_shell(addr, fg.get("pid"), 8):
             return False, "Codex did not quit (Ctrl+C, SIGTERM)"
     time.sleep(1)  # the login shell prints its prompt
-    code, err = send_shell(addr, shlex.join(cmd))
+    code, out, err = S.shell_send(addr, shlex.join(cmd), 15)
     if code != 0:
-        return False, f"relaunch not sent: {err[:120]}"
+        return False, f"relaunch not sent: {(err or out).strip()[:120]}"
     log(f"{addr}: {shlex.join(cmd)}")
     S.settle_agent(addr, "codex", lambda emoji, note: row(emoji, note))
     g2 = S.hc_get(addr) or {}
@@ -191,9 +181,12 @@ def main():
             emit("⚠️", a.terminal, "no live terminal with that name or address")
     state = load_state()
     now = time.time()
-    for t in live:
-        addr, kind = t.get("address"), models.harness_of_app(t.get("agent"))
-        if not kind or addr == me or t.get("status") in ("working", "blocked"):
+    agents = [t for t in live if models.harness_of_app(t.get("agent")) and t["address"] != me
+              and t.get("status") not in ("working", "blocked")]
+    [screens] = S.hc_ask([t["address"] for t in agents], "terminal.read")
+    for t in agents:
+        addr, kind = t["address"], models.harness_of_app(t["agent"])
+        if addr in screens and not diagnose(screens[addr]["text"], kind):
             continue
         where = t.get("where") or addr
         _, screen, _ = S.sh([S.HC, "read", addr, "--lines", "0"], timeout=10)
@@ -224,6 +217,7 @@ def main():
             emit("🔁", where, plan + ("" if sid or d["what"] != "dead" else "  🟡 no session id found"), addr)
             continue
         st["fp"] = fp
+        screens.clear()
         if d["what"] == "dead":
             if not sid:
                 emit("🟡", where, "Codex lost its connection; its session id was not found: relaunch it by hand "

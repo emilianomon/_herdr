@@ -22,7 +22,6 @@ State: .session/overseer/state.json, ending.json, edits.json.
 import argparse
 import contextlib
 import fcntl
-import importlib.util
 import json
 import os
 import shlex
@@ -429,10 +428,8 @@ def deliver(addr, line, g):
 
 
 def _review_chat():
-    spec = importlib.util.spec_from_file_location("review_chat", os.path.join(S.HERDR_DIR, "bin", "review-chat.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    import card_store
+    return card_store.review_chat()
 
 
 def watch(st, rows, g, now):

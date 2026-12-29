@@ -35,6 +35,7 @@ const message = (e) => String(e?.message ?? e);
 // PANEL OVERLAY: an overlay copy's unsaved text while its close still writes it. The next overlay copy (each open is a new
 // one) waits for that write before it reads the file, and takes the text over if it never lands.
 const PENDING = "space-notes.pending";
+const CLOSED_DIALOG = "space-notes.closed-dialog";
 const pendingText = () => { const text = shared(PENDING); return typeof text === "string" ? text : null; };
 const dropPending = (text) => { if (pendingText() === text) setShared(PENDING, null); };
 
@@ -72,6 +73,7 @@ export default class SpaceNotes extends View {
     this.own = props()?.overlay ?? null;
     // The overlay copy and the dialog copy are new copies on each open: their unsaved text goes over through PENDING.
     this.overlay = Boolean(props()?.panelOverlay) || this.dialog;
+    if (this.dialog && !shared(NOTES_DIALOG) && shared(CLOSED_DIALOG)?.overlay === this.own) setShared(NOTES_DIALOG, shared(CLOSED_DIALOG));
     if (this.dialog) cx.timer.after(STALE_MS, () => this.closeStale());
     this.note = { state: null, disk: null, dirty: false, saving: false, again: false, status: "loading", error: "", timer: null, task: null };
     this.spin = new SpinPool(cx, 2);
@@ -253,7 +255,10 @@ export default class SpaceNotes extends View {
   async close() {
     if (this.mode === "controller" || this.placeholder) return;
     panelCopyClose(); // PANEL OVERLAY
-    if (this.dialog && shared(NOTES_DIALOG)?.overlay === this.own) setShared(NOTES_DIALOG, null);
+    if (this.dialog && shared(NOTES_DIALOG)?.overlay === this.own) {
+      setShared(CLOSED_DIALOG, shared(NOTES_DIALOG));
+      setShared(NOTES_DIALOG, null);
+    }
     this.closed = true;
     this.spin?.stop();
     this.cards?.close();
@@ -322,8 +327,8 @@ export default class SpaceNotes extends View {
     // an outside press or Esc closes it (herdr-tabs close-notes: closes only); framed, the dialog around it does.
     const shell = (status, body) => {
       const inner = v_flex().size_full().min_h(0).bg(t.background).child(header(status)).child(body);
-      if (props()?.framed) return inner.id("notes-framed").on_key_down((e, cx) => {
-        if (e.key === "escape") { cx.stop_propagation(); if (dialog) run("herdr-tabs.close-notes"); else closePanel(); } });
+      if (props()?.framed) return panelRoot(inner.id("notes-framed").on_key_down((e, cx) => {
+        if (e.key === "escape") { cx.stop_propagation(); if (dialog) run("herdr-tabs.close-notes"); else closePanel(); } }));
       if (!dialog) return panelRoot(inner);
       const box = dialogBox();
       return v_flex().id("notes-dialog").size_full().min_w(0).pt(box.top).pr(box.right).pb(box.bottom).pl(box.left)

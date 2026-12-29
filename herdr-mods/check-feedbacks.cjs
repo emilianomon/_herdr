@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const { integration, unregistered } = require("./integration-fixture.cjs");
+const { integration, unregistered, element, nodes, find } = require("./integration-fixture.cjs");
 
 const source = (file) => fs.readFileSync(path.join(__dirname, file), "utf8")
   .replace(/^import [\s\S]*?;.*$/gm, "").replace(/export default /g, "").replace(/^export /gm, "");
@@ -15,24 +15,6 @@ const NOW = 1_700_000_000_000;
 const card = (id, extra = {}) => ({ id, at: NOW, terminal: "tO", space: "s1", where: "one / lead", gone: false, decision: `decision ${id}`,
   why: "why", undo: "undo", agent: "", links: [], withdrawn: false, feedback: null, ...extra });
 
-function element() {
-  const node = { items: [], handlers: {} };
-  const proxy = new Proxy(node, {
-    get(target, prop) {
-      if (prop in target) return target[prop];
-      if (prop === "id") return (key) => { target.key = key; return proxy; };
-      if (prop === "child") return (c) => { target.items.push(c); return proxy; };
-      if (prop === "children") return (all) => { target.items.push(...all); return proxy; };
-      if (prop === "when") return (on, fn) => { if (on) fn(proxy); return proxy; };
-      if (typeof prop === "string" && prop.startsWith("on_")) return (...a) => { target.handlers[prop] = a.at(-1); return proxy; };
-      if (typeof prop !== "string") return undefined;
-      return () => proxy;
-    },
-  });
-  return proxy;
-}
-const nodes = (n) => (!n || typeof n !== "object" ? [] : [n, ...(n.items ?? []).flatMap(nodes)]);
-const find = (n, key) => nodes(n).find((x) => x.key === key) ?? null;
 const texts = (n) => nodes(n).flatMap((x) => (x.items ?? []).filter((c) => typeof c === "string"));
 const cx = () => ({ stop_propagation() {}, notify() {}, spawn: (fn) => fn(cx()), timer: { after() {} }, open_url() {} });
 

@@ -1,10 +1,10 @@
 // RESPONSIVE MODES controller (herdr-dev skill, references/responsive.md). A 1 px block in the sidebar column
 // (`responsive-controller`, bin/herdr-layout.py): its copy lives while the block is in the layout, also hidden.
-// It is the only writer of the mode (shared "herdr.responsive"): every 500 ms, while the window is visible, it reads
-// the window's drawable area (globalThis.window.viewport_size() / zoom) and the forced mode (Cmd+P Layout actions);
-// only a change of mode runs layout commands and publishes the new state. Leaving wide saves the desktop sizes
-// (sidebar, panel, margins) once; coming back restores them. In phone mode it also puts back the region's
-// visibility when something else changed it (a restored layout, an old caller that shows the panel).
+// It is the only writer of the mode (shared "herdr.responsive"): every 500 ms, while the window is visible (SIDEBAR
+// BLOCKS START excepted), it reads the window's drawable area (globalThis.window.viewport_size() / zoom) and the forced
+// mode (Cmd+P Layout actions); only a change of mode runs layout commands and publishes the new state. Leaving wide
+// saves the desktop sizes (sidebar, panel, margins) once; coming back restores them. In phone mode it also puts back
+// the region's visibility when something else changed it (a restored layout, an old caller that shows the panel).
 // Cmd+B: key command "herdr-responsive.toggle-sidebar" (cmd-b, bound by bin/tab-namer-install.sh) runs sidebarKey
 // (./responsive.js) once per press, in whichever shown copy gets it (keyOnce; CMD+B in references/responsive.md).
 
@@ -17,6 +17,9 @@ import {
 
 
 const TICK_MS = 500;
+const ENGINE = "mem-guard.engine";
+const SIDEBAR_RAN = "__herdrSidebarRan";
+const ENGINE_AT = "__herdrResponsiveAt";
 const IDLE_CHECK = 10;
 
 function hidden(root, id) {
@@ -101,26 +104,30 @@ export class Controller {
     this.host = host;
     this.booted = false;
     this.reHide = false;
+    this.flashedAgain = false;
     this.sidebarHidden = null;
     this.hiddenTicks = 0;
     this.started = false;
     this.lastKey = "";
     this.lastInput = "";
-    this.born = Date.now(); // PANEL OVERLAY: a panel opened before this copy existed belongs to a past run (or mod load)
+    this.born = globalThis[ENGINE_AT] ??= Date.now(); // PANEL OVERLAY: a panel opened before this script engine existed belongs to a past run
   }
 
   // One check. Returns the commands it ran (for the checks).
   tick() {
-    if (window()?.visible === false) return [];
+    const visible = window()?.visible !== false;
+    if (this.host !== "work") globalThis[SIDEBAR_RAN] = true;
+    if (!visible && this.host !== "work") return [];
     const size = viewport();
     const force = shared(FORCE) ?? "auto";
     // A visible window that reports no size for a moment (a display change) keeps its mode: no wide restore and back.
     if (!size && force === "auto" && this.started) return [];
     const prev = state();
     if (this.host === "work") {
-      // SIDEBAR BLOCKS START: an app start with the sidebar hidden outside phone never starts the 1 px blocks of the
-      // sidebar column (tab-namer, the jobs controller, the sidebar copy of this mod), because a copy starts
-      // only when its block first shows. This copy's first tick shows the sidebar for one tick, the next hides it again.
+      // SIDEBAR BLOCKS START: an app start with the sidebar hidden outside phone (in phone: a replaced script engine)
+      // never starts the 1 px blocks of the sidebar column (tab-namer, the jobs controller, the sidebar copy of this
+      // mod), because a copy starts only when its block first shows. This copy's first tick shows the sidebar for one
+      // tick, the next hides it again.
       if (this.reHide) {
         this.reHide = false;
         this.sidebarHidden = true;
@@ -128,14 +135,16 @@ export class Controller {
         runAll(commands);
         return commands;
       }
-      if (!this.booted) {
+      const replaced = this.engineReplaced(prev);
+      if (replaced || (!this.booted && (visible || size))) {
         this.booted = true;
         // The mode this window gets now (the published one may be a past run's phone); after phone the sidebar was
-        // hidden by its region, so it flashes only when the saved desktop also has it hidden.
+        // hidden by its region, so it flashes only when the saved desktop also has it hidden, or when the script engine
+        // was replaced.
         const saved = shared(DESKTOP) ?? null;
         const coming = classify(size, prev, force, wideFrom(saved ?? snapshot())).mode;
         const userHid = prev.mode !== "phone" || !!saved?.sidebarHidden;
-        if (coming !== "phone" && userHid && find(layout(), "sidebar")?.hidden) {
+        if ((replaced || (coming !== "phone" && userHid)) && find(layout(), "sidebar")?.hidden) {
           // The sidebar copy's first transition must not take the flashed sidebar for the user's choice: with nothing
           // saved, the sizes are saved now, while it is still hidden (wide restores them as they are and clears them).
           if (!shared(DESKTOP)) setShared(DESKTOP, snapshot());
@@ -145,6 +154,7 @@ export class Controller {
           return commands;
         }
       }
+      if (!visible) return [];
       if (!this.sidebarIsHidden(prev)) return [];
       // Taking over from the sidebar copy (the user hid the sidebar): adopt the published mode instead of a first
       // tick, which would re-apply the mode and show the sidebar again. A real change of mode still transitions.
@@ -154,8 +164,8 @@ export class Controller {
       }
     }
     // PANEL OVERLAY: the panel card is placed for one window size and mode. Another size or mode closes it (the next
-    // open uses the new place; wide shows the layout panel again). A panel opened before this copy was made (a past
-    // run, a mod reload) is dropped; one opened later stays, also through the work copy's takeover after a sidebar hide.
+    // open uses the new place; wide shows the layout panel again). A panel opened before this script engine
+    // was made (a past run) is dropped; one opened later stays, also through the work copy's takeover after a sidebar hide.
     // A moment with no window size (a display change) keeps it.
     const open = panelOverlay();
     const resized = size && open?.w && (open.w !== Math.round(size.width) || open.h !== Math.round(size.height));
@@ -187,6 +197,12 @@ export class Controller {
     }
     this.lastKey = key;
     return this.transition(prev, next, size, first);
+  }
+
+  engineReplaced(prev) {
+    if (this.flashedAgain || globalThis[SIDEBAR_RAN] || prev.mode !== "phone" || !(shared(ENGINE)?.replacedAt >= this.born)) return false;
+    this.flashedAgain = true;
+    return true;
   }
 
   transition(prev, next, size, first) {

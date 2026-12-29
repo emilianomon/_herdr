@@ -45,17 +45,15 @@ import os
 import re
 import secrets
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import features as F  # noqa: E402  (bin/features.py: ACCOUNT FEATURES)
+from account_store import Fail, Store, StorePaths, option, read_json, write_json_atomic  # noqa: E402
 
 DEFAULT_SERVICE = "Claude Code-credentials"
 BACKUP_SERVICE = "Herdr Claude-backup"
@@ -73,18 +71,13 @@ ACCOUNT_CACHE_KEYS = ("additionalModelOptionsCache", "additionalModelOptionsAnsw
                       "penguinModeOrgEnabled")
 # Claude Code's lock directories (proper-lockfile): (stale after, how long we wait), seconds, as CC Switch.
 REFRESH_LOCK, STORAGE_LOCK, CONFIG_LOCK = (60, 10), (15, 10), (10, 8)
-ID_RE = re.compile(r"^[0-9a-f]{12}$")
 # The longest line `security -i` reads (CC Switch's MAX_LINE).
 MAX_LINE = 4032
 
 
-class Fail(Exception):
-    pass
-
-
 # --- Paths -----------------------------------------------------------------------------------------------------
 
-class Paths:
+class Paths(StorePaths):
     def __init__(self, home=None, root=None):
         self.home = Path(home or Path.home())
         self.claude_dir = self.home / ".claude"
@@ -96,11 +89,6 @@ class Paths:
         # As Claude Code: a non-empty legacy .config.json in ~/.claude wins.
         legacy = self.claude_dir / ".config.json"
         return legacy if legacy.is_file() and legacy.stat().st_size > 0 else self.home / ".claude.json"
-
-    def account_dir(self, account_id):
-        if not ID_RE.match(account_id or ""):
-            raise Fail(f"invalid account id: {account_id!r}")
-        return self.root / account_id
 
 
 def service_of(config_dir):
@@ -260,28 +248,6 @@ def merge(base, account):
     return out
 
 
-def read_json(path):
-    try:
-        data = json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def write_json_atomic(path, data, mode=0o600):
-    path = Path(os.path.realpath(path))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
 def identity(profile):
     """(key, oauthAccount) of a .claude.json, key = accountUuid:organizationUuid; None when it has none."""
     acc = (profile or {}).get("oauthAccount")
@@ -409,13 +375,15 @@ def reset_credits(part, now_ms=None):
     raise Fail("unknown reset layout")
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise Fail(f"usage endpoint redirected ({code}); not followed")
-
-
 def fetch_reset_part(secret):
     """The usage endpoint's `cedar_ember` part, asked with this login's access token (sent only to Anthropic)."""
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            raise Fail(f"usage endpoint redirected ({code}); not followed")
+
     oauth = (secret or {}).get("claudeAiOauth") if isinstance(secret, dict) else None
     token = oauth.get("accessToken") if isinstance(oauth, dict) else None
     if not isinstance(token, str) or not token:
@@ -443,7 +411,7 @@ def fetch_reset_part(secret):
 
 # --- The store ---------------------------------------------------------------------------------------------------
 
-class Accounts:
+class Accounts(Store):
     def __init__(self, paths, store, feature=None):
         self.p, self.kc = paths, store
         # ACCOUNT FEATURES (bin/features.py): feature(name) -> on; the CLI reads the user's switches (off by default),
@@ -451,28 +419,8 @@ class Accounts:
         self.feature = feature or (lambda name: True)
         self.file = paths.root / "accounts.json"
 
-    def load(self):
-        data = read_json(self.file) or {}
-        out = []
-        for a in data.get("accounts", []):
-            if isinstance(a, dict) and ID_RE.match(str(a.get("id"))):
-                out.append(a)
-        return out
-
-    def save(self, accounts):
-        write_json_atomic(self.file, {"version": 1, "accounts": accounts}, 0o644)
-
     def edit(self):
         return Lock(self.p.root / ".store.lock", (30, 10))
-
-    def find(self, accounts, account_id):
-        for a in accounts:
-            if a["id"] == account_id:
-                return a
-        raise Fail(f"no account {account_id}")
-
-    def dir(self, a):
-        return self.p.account_dir(a["id"])
 
     def live(self):
         """(key, oauthAccount) of the live login from ~/.claude.json, or None."""
@@ -744,26 +692,6 @@ class Accounts:
                     write_profile(d / ".claude.json", identity(live_profile)[1])
                 write_verified(self.kc, svc, merge(existing, live), "saving the previous login")
 
-    def rename(self, account_id, label):
-        label = (label or "").strip()
-        if not label:
-            raise Fail("empty label")
-        with self.edit():
-            accounts = self.load()
-            self.find(accounts, account_id)["label"] = label[:60]
-            self.save(accounts)
-        return {"id": account_id}
-
-    def move(self, account_id, way):
-        with self.edit():
-            accounts = self.load()
-            i = accounts.index(self.find(accounts, account_id))
-            j = i - 1 if way == "up" else i + 1
-            if 0 <= j < len(accounts):
-                accounts[i], accounts[j] = accounts[j], accounts[i]
-                self.save(accounts)
-        return {"id": account_id}
-
     def remove(self, account_id):
         """A parked account: its folder and keychain item go. The live one: retire_live."""
         with self.edit():
@@ -878,6 +806,7 @@ class Accounts:
         db = self.p.cc / "cc-switch.db"
         if not db.exists():
             return {}
+        import sqlite3
         try:
             con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
             rows = con.execute("select name, meta from providers where app_type = 'claude'").fetchall()
@@ -1237,21 +1166,15 @@ def main(argv):
     acc = Accounts(Paths(), KeychainStore(), feature=lambda name: F.on("claude", name))
     cmd, rest = argv[0], argv[1:]
 
-    def opt(name):
-        if name in rest:
-            i = rest.index(name)
-            return rest[i + 1] if i + 1 < len(rest) else ""
-        return None
-
     try:
         if cmd == "list":
             out = acc.list()
         elif cmd == "add":
-            out = acc.add(opt("--label"))
+            out = acc.add(option(rest, "--label"))
         elif cmd == "register" and rest:
             out = acc.register(rest[0])
         elif cmd == "capture":
-            out = acc.capture(opt("--label"))
+            out = acc.capture(option(rest, "--label"))
         elif cmd == "switch" and rest:
             out = acc.switch(rest[0])
         elif cmd == "resets" and rest:

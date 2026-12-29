@@ -435,8 +435,7 @@ export function order(space) {
 }
 
 // The map without tabs that are in no space any more (null: nothing to drop).
-export function pruned() {
-  const all = spaces();
+export function pruned(all = spaces()) {
   if (!all.length) return null;
   const ids = new Set(all.flatMap((s) => s.tabs.map((c) => c.id)));
   const map = pins();

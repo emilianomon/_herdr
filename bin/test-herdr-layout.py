@@ -182,8 +182,8 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(layout.find(tree, "feedbacks")["content"], {"mod": "herdr-feedbacks", "props": {"view": "panel"}})
         self.assertEqual(layout.find(tree, "notes-controller")["content"], {"mod": "space-notes", "props": {"mode": "controller"}})
         self.assertNotIn("notes-controller", [c["id"] for c in layout.find(tree, "sidebar")["children"]])  # runs with the sidebar hidden
-        self.assertEqual([c["id"] for c in layout.find(tree, "work")["children"]][-4:],
-                         ["notes-controller", "push-runner", "rotation-runner", "responsive-controller-work"])
+        self.assertEqual([c["id"] for c in layout.find(tree, "work")["children"]][-5:],
+                         ["mem-guard", "notes-controller", "push-runner", "rotation-runner", "responsive-controller-work"])
         self.assertIsNone(layout.find(tree, "job-terminal"))
         self.assertEqual(tree["toast"], "quiet-toast")
         self.assertEqual(tree["terminal_menu"], "herdr-menu")
@@ -247,6 +247,8 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual([c.get("id") for c in work["children"]].count("rotation-runner"), 1)
         self.assertEqual(work["children"][-2], {"id": "rotation-runner", "type": "block", "size": {"px": 1},
                                                 "content": {"mod": "t3-limits", "props": {"role": "rotation-runner"}}})
+        self.assertEqual([c.get("id") for c in work["children"]].count("mem-guard"), 1)
+        self.assertEqual(work["children"][-5], {"id": "mem-guard", "type": "block", "size": {"px": 1}, "content": {"mod": "mem-guard"}})
         self.assertEqual([c.get("id") for c in work["children"]].count("push-runner"), 1)
         self.assertEqual(work["children"][-3], {"id": "push-runner", "type": "block", "size": {"px": 1},
                                                 "content": {"mod": "git-graph", "props": {"role": "push-runner"}}})

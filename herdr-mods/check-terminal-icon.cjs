@@ -1,22 +1,9 @@
 const assert = require("node:assert/strict");
-const { integration, unregistered } = require("./integration-fixture.cjs");
+const { integration, unregistered, element } = require("./integration-fixture.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-
-function element(asset = null) {
-  const node = { asset, items: [], style: {} };
-  const proxy = new Proxy(node, { get(target, key) {
-    if (key in target) return target[key];
-    return (...args) => {
-      if (key === "child") node.items.push(args[0]);
-      else node.style[key] = args;
-      return proxy;
-    };
-  } });
-  return proxy;
-}
 
 const context = vm.createContext({ div: element, svg: element, image: element, ...integration("/w/_herdr") });
 const source = fs.readFileSync(path.join(__dirname, "terminal-icon.js"), "utf8").replace(/^import .*;.*$/gm, "").replace(/export /g, "");

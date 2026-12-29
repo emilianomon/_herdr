@@ -91,6 +91,25 @@ class DueTests(unittest.TestCase):
             self.assertEqual(runtime["pending"], now)
             self.assertFalse(start.called)
 
+    def test_a_replaced_script_engine_is_no_app_start(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(J, "DATA", Path(folder)), patch.object(J, "REGISTRY", Path(folder) / "registry.json"), \
+                patch.object(J, "STATE", Path(folder) / "state.json"), patch.object(J, "command", return_value=type("R", (), {"returncode": 0})()), \
+                patch.object(J, "process_due") as due:
+            store = J.Store()
+            store.registry["jobs"] = [{**self.job, "id": str(J.uuid.uuid4())}]
+            with patch.object(J.os, "getppid", return_value=42):
+                self.assertTrue(store.tick(True))
+                self.assertFalse(due.call_args[0][4])
+                self.assertFalse(J.Store().tick(True), "the app is kept in state.json")
+                self.assertFalse(store.tick(True))
+                self.assertTrue(due.call_args[0][4], "same app: a due job still runs")
+                store.state["checked"] -= 200
+                store.tick(True)
+                self.assertFalse(due.call_args[0][4], "a real gap still asks")
+            with patch.object(J.os, "getppid", return_value=43):
+                self.assertTrue(store.tick(True))
+                self.assertFalse(due.call_args[0][4])
+
     def test_single_delivery_and_busy_skip(self):
         runtime = {}
         start = Mock()

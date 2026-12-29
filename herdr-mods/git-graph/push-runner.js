@@ -10,7 +10,7 @@ import { div } from "gpui-kit";
 import { exec, notify } from "herdr";
 import { runPush, pipelineFor } from "./push.js";
 import { generateMessage } from "./commit-message.js";
-import { operationId } from "./git-operation.js";
+import { acquireOperation, operationId } from "./git-operation.js";
 import { READ } from "./git.js";
 import { HERDR_DIR } from "./config.js";
 
@@ -78,13 +78,13 @@ function tell(job) {
 }
 
 // REVIEW COMMIT NOTE: a job that made a commit tells its Review space's Orchestrator, pushed or not (bin/review-chat.py
-// commit-note: one `Herdr note (not the user):` line; none when the space has no Orchestrator). Fire and forget.
+// commit-note: one `Herdr note (not the user):` line; none when the space has no Orchestrator). The job's hold ends with it.
 function noteCommits(job) {
   const space = job.ctx.space, commits = job.made ?? [];
   if (!space || !commits.length) return;
   const recut = job.result?.recut ? { from: job.result.recut.from, target: job.result.recut.target } : null;
   const note = { root: job.ctx.root, commits, pushed: job.pushed, run: job.status?.url ?? null, recut };
-  exec("python3", [NOTE_SCRIPT, "commit-note", "--space", space, "--json", JSON.stringify(note)], { timeout: NOTE_MS }).catch(() => {});
+  return exec("python3", [NOTE_SCRIPT, "commit-note", "--space", space, "--json", JSON.stringify(note)], { timeout: NOTE_MS }).catch(() => {});
 }
 
 // Run the job in cx's copy (push.js runPush, then its Actions run). onEnd(cx, job): the owner's own end (a pinned job);
@@ -95,7 +95,9 @@ export function runJob(job, cx, onEnd = null) {
   job.running = true;
   job.made = [];
   cx.spawn(async (cx) => {
+    let hold = null, note = null;
     try {
+      hold = acquireOperation({ root: `push-job:${job.ctx.root}:${Date.now()}`, on: job.ctx.on }, cx.timer);
       const result = await runPush(job.ctx, { exec, generate: generateMessage, timer: cx.timer, reconcile: job.reconcile, made: job.made,
         progress: (label) => { if (state.busy) { state.label = label; job.rev++; cx.notify(); } } });
       if (!state.busy) return;
@@ -112,7 +114,7 @@ export function runJob(job, cx, onEnd = null) {
     } finally {
       if (state.busy) {
         end(job);
-        try { noteCommits(job); } catch { /* the note never holds up the end */ }
+        try { note = noteCommits(job); } catch { /* the note never holds up the end */ }
         if (onEnd) onEnd(cx, job);
         else if (!seen(job)) {
           if (cx.timer?.after) cx.timer.after(TELL_MS, () => { if (!seen(job)) tell(job); });
@@ -120,6 +122,8 @@ export function runJob(job, cx, onEnd = null) {
         }
       }
       cx.notify();
+      await note;
+      hold?.release();
     }
   });
 }

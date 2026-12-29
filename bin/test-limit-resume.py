@@ -128,7 +128,7 @@ class ClaudeTests(Files):
 
     def test_cut_first_line_dropped(self):
         path = self.write([prompt("x" * 200), limit_reply()])
-        with patch.object(L, "TAIL", 1200):
+        with patch("agent_facts.TAIL", 1200):
             self.assertIsNotNone(L.claude_limit(path))
 
 
@@ -162,6 +162,9 @@ class CutTests(Files):
         rows = [prompt("do it"), limit_reply()]
         self.assertEqual(L.claude_stop(self.write(rows))["cause"], "limit")
         self.assertIsNone(L.claude_cut(self.write(rows)))
+        rows.append(api_error_reply("connection_failed", ENOTFOUND))
+        self.assertEqual(L.claude_stop(self.write(rows))["cause"], "limit")
+        self.assertEqual(L.claude_cut(self.write(rows))["cause"], "connection")
 
 
 class CodexTests(Files):
@@ -223,6 +226,9 @@ class DecideTests(unittest.TestCase):
         self.assertIsNone(L.harness(term(exe="grok")))  # Grok is no longer a Herdr harness
         self.assertIsNone(L.harness(term(exe="zsh")))
         self.assertIsNone(L.harness({"foreground": {}}))
+        app = {"status": {"state": "idle", "app": "claude-code"}}
+        self.assertIsNone(L.harness({**app, "foreground": {}}))
+        self.assertEqual(L.harness({**app, "foreground": {"argv": ["codex"]}}), "claude")
 
 
 class CacheTests(Files):
@@ -269,6 +275,7 @@ class ScanAndSend(Files):
                 "session": f"sid-{pid_of[fg['pid']]}", "transcript": self.paths[pid_of[fg["pid"]]]}),
             patch.object(L.S, "send_submitted", self.fake_send),
             patch.dict(os.environ, {"HC_TERMINAL_ID": "t9"}),
+            patch.dict(L.S.CLEAN_ENV, {"HC_TERMINAL_ID": "t9"}),
         ]
         for p in self.patches:
             p.start()

@@ -23,11 +23,11 @@
 // The order of the elements does not change.
 // Source: herdr-mods/app-link (copied into the Herdr mods folder by bin/tab-namer-install.sh,
 // which also writes config.js with the repo path).
-import { terminalIcon, isOrchestratorTerminal, displayProgram, isAgentPane, HARNESSES, HARNESS_ORDER, harnessOf } from "./terminal-icon.js";
+import { terminalIcon, isOrchestratorTerminal, displayProgram, HARNESSES, HARNESS_ORDER, harnessOf } from "./terminal-icon.js";
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
-import { panes, props, run, theme, home, exec, notify, openOverlay, closeOverlay, nextCommand, readTextFile, knownAgents, terminals, agents, shared, setShared, settings, window } from "herdr";
+import { panes, props, run, theme, home, exec, notify, openOverlay, closeOverlay, nextCommand, readTextFile, knownAgents, terminals, shared, setShared, settings, window } from "herdr";
 import { HERDR_DIR, HERDR_STATE } from "./config.js";
 import { ORC_HOMES, PROVIDER, refreshSettings, providerJson } from "./settings.js"; // the Settings Orchestrator folder
 import { branchOf } from "./git-head.js"; // _herdr: branch from the HEAD file, no git process
@@ -273,7 +273,7 @@ async function pollTransfers(addresses) {
   if (Date.now() - lastPoll < 1800) return;
   lastPoll = Date.now();
   const all = new Set([...addresses, ...Object.keys(transfers)]);
-  for (const p of panes()) {
+  for (const p of paneList()) {
     if (!p.terminal || !(inTaskClone(p.cwd) || inOrchestratorDir(p.cwd))) continue;
     if (harnessOf(p)) all.add(p.terminal);
     else if (!probed.has(p.terminal)) { probed.add(p.terminal); all.add(p.terminal); }
@@ -323,6 +323,16 @@ function folder(cwd) {
 }
 
 const BRANCH_EVERY_MS = 2000;
+const PANES_KEEP_MS = 500;
+let lastPanes = [], panesAt = 0;
+function paneList(fresh = false) {
+  const now = Date.now();
+  if (fresh || Math.abs(now - panesAt) >= PANES_KEEP_MS) {
+    lastPanes = panes();
+    panesAt = now;
+  }
+  return lastPanes;
+}
 
 // What the header shows for a folder: "⎇ <branch>" ("⎇ detached <sha>" on a detached HEAD). Null outside a git repo.
 // The branch comes from the git HEAD file (git-head.js): no git process.
@@ -378,7 +388,7 @@ export default class AppLink extends View {
         cx.notify();
       }
     });
-    this.readBranch(cx, this.me());
+    this.readBranch(cx, this.me(true));
     this.linksSeen = -1;
     const reg = (cx) => readLinks().then(() => {
       if (this.linksSeen === linksVersion) return;
@@ -499,55 +509,31 @@ export default class AppLink extends View {
     if (!p.terminal || !harnessOf(p)) return null;
     const global = shared(AUTO_PLANS) !== false;
     const mine = !plansOffList().includes(p.terminal);
-    const on = global && mine;
-    return div()
-      .id(`ph-auto-plan-${p.pane}`)
-      .flex_none()
-      .size(20)
-      .flex()
-      .items_center()
-      .justify_center()
-      .rounded(5)
+    const on = global && mine, color = on ? t.accent : t.dim;
+    const tip = global
+      ? `Auto-approve plans for this terminal: ${mine ? "on" : "off"}`
+      : `Auto-approve plans is off for every terminal (Spaces heading switch). This terminal: ${mine ? "on" : "off"}`;
+    return this.iconButton(`ph-auto-plan-${p.pane}`, tip, color + "33", (cx) => { togglePlanOff(p.terminal); cx.notify(); }, svg("mods/herdr-spaces/auto-plan.svg").size(14))
       .when(on, (el) => el.bg(t.accent + "1f"))
-      .text_color(on ? t.accent : t.dim)
-      .cursor_pointer()
-      .hover((st) => st.bg((on ? t.accent : t.dim) + "33"))
-      .tooltip(global
-        ? `Auto-approve plans for this terminal: ${mine ? "on" : "off"}`
-        : `Auto-approve plans is off for every terminal (Spaces heading switch). This terminal: ${mine ? "on" : "off"}`)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        togglePlanOff(p.terminal);
-        cx.notify();
-      })
-      .child(svg("mods/herdr-spaces/auto-plan.svg").size(14));
+      .text_color(color);
   }
 
   // The VS Code / Fork button of a pane with a local folder (none for a remote terminal), when that app is installed.
   openButton(t, p, app) {
     if (!installed.has(app) || !p.cwd || p.terminal?.includes("/")) return null;
-    return div()
-      .id(`ph-${app}-${p.pane}`)
-      .flex_none()
-      .size(20)
-      .flex()
-      .items_center()
-      .justify_center()
-      .rounded(5)
-      .cursor_pointer()
-      .hover((st) => st.bg(t.hover))
-      .tooltip(`Open in ${OPEN_IN[app].name}`)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        openFolderIn(app, p.cwd);
-      })
-      .child(image(OPEN_IN[app].icon).w(14).h(14));
+    return this.iconButton(`ph-${app}-${p.pane}`, `Open in ${OPEN_IN[app].name}`, t.hover, () => openFolderIn(app, p.cwd), image(OPEN_IN[app].icon).w(14).h(14));
   }
 
-  me() {
-    return panes().find((p) => p.pane === props()?.pane);
+  iconButton(id, tip, hover, action, icon) {
+    return div().id(id).flex_none().size(20).flex().items_center().justify_center().rounded(5)
+      .cursor_pointer().hover((st) => st.bg(hover)).tooltip(tip)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
+      .child(icon);
+  }
+
+  me(fresh = false) {
+    return paneList(fresh).find((p) => p.pane === props()?.pane);
   }
 
   button(t, id, icon, command, args) {
@@ -674,14 +660,11 @@ export default class AppLink extends View {
     if (paneMenu) return this.paneMenu(theme(), paneMenu);
     beginSpinners(this.spin); // _herdr
     const t = theme();
-    const p = this.me();
+    const p = this.me(true);
     if (!p) return div();
     const px = proxyOf(p.terminal);
     const name = (px && px.name) || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
-    const inHerdr = isOrchestratorTerminal(p);
-    const tab = !inHerdr && isAgentPane(p) && harnessOf(p) && !p.terminal?.includes("/")
-      ? { name: agents().find(agent => agent.pane === p.pane)?.tab_name } : null;
-    const pic = terminalIcon(displayProgram(p), 14, t.dim, inHerdr || isOrchestratorTerminal(p, tab));
+    const pic = terminalIcon(displayProgram(p), 14, t.dim, isOrchestratorTerminal(p));
     const st = p.status;
     const pane = p.pane;
     const url = urlFor(p.cwd);

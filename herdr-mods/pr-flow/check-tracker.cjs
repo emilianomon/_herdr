@@ -198,25 +198,7 @@ test("cards() builds once per change and again after a second", async () => {
 // RESPONSIVE MODES: the panel's × outside wide mode, the phone viewer (zoomed, terminal region) and the stacked diff.
 const fs = require("node:fs");
 const vm = require("node:vm");
-
-function element() {
-  const node = { children: [], handlers: {}, styles: {} };
-  const proxy = new Proxy(node, { get(target, key) {
-    if (key === "node") return node;
-    if (key in target && key !== "children") return target[key];
-    return (...args) => {
-      if (key === "child") node.children.push(args[0]);
-      else if (key === "children") node.children.push(...args[0]);
-      else if (key === "when") { if (args[0]) args[1](proxy); }
-      else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
-      else node.styles[key] = args;
-      return proxy;
-    };
-  } });
-  return proxy;
-}
-const nodes = (el) => !el || typeof el !== "object" || !el.node ? [] : [el.node, ...el.node.children.flatMap(nodes)];
-const byId = (el, id) => nodes(el).find((n) => n.styles.id?.[0] === id);
+const { element, nodes, find } = require("../integration-fixture.cjs");
 
 function viewer(mode = "wide") {
   const m = { shared: { "herdr.responsive": { mode, short: false, region: "panel" } }, runs: [], timers: [], panes: [] };
@@ -244,11 +226,11 @@ function viewer(mode = "wide") {
 test("the list header ends with a × only outside wide mode; it hides the side panel", () => {
   const wide = viewer("wide").view;
   wide.mineSwitch = () => element();
-  assert.equal(byId(wide.header(0, {}), "panel-close"), undefined);
+  assert.equal(find(wide.header(0, {}), "panel-close"), null);
   const { m, view } = viewer("tablet");
   view.mineSwitch = () => element();
-  const close = byId(view.header(0, {}), "panel-close");
-  assert.deepEqual(close.styles.size, [26]);
+  const close = find(view.header(0, {}), "panel-close");
+  assert.deepEqual(close.style.size, [26]);
   close.handlers.on_click();
   assert.deepEqual(JSON.parse(JSON.stringify(m.runs)), [["layout.hide", { id: "panel" }]]);
 });
@@ -308,12 +290,12 @@ test("a viewer under 560 px stacks the files under a Files bar; picking a file f
   view.files = [{ path: "src/a.ts", rows: [] }, { path: "src/b.ts", rows: [] }];
   view.pickFile = (i) => { view.file = i; };
   view.split.total = 900;
-  assert.ok(byId(view.viewerBody({}), "diff-resize"));
+  assert.ok(find(view.viewerBody({}), "diff-resize"));
   view.split.total = 400;
   let body = view.viewerBody({});
-  assert.equal(byId(body, "diff-resize"), undefined);
-  const bar = byId(body, "diff-files-bar");
-  assert.ok(nodes(body).some((n) => n.children.includes("Files ▾")));
+  assert.equal(find(body, "diff-resize"), null);
+  const bar = find(body, "diff-files-bar");
+  assert.ok(nodes(body).some((n) => n.items.includes("Files ▾")));
   bar.handlers.on_click({}, { notify() {} });
   body = view.viewerBody({});
   nodes(body).find((n) => n.handlers.on_item_click).handlers.on_item_click("1:src/b.ts", { notify() {} });

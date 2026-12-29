@@ -455,8 +455,8 @@ test("focusing a real pane in the same return tab restores it without stealing f
   assert.equal(m.runs.some(([command]) => command === "tab.select" || command === "pane.focus"), false);
 });
 
-test("space changes, closed sources and mod reloads restore regular content", () => {
-  for (const trigger of ["space", "source", "reload"]) {
+test("space changes, closed sources and app starts restore regular content", async () => {
+  for (const trigger of ["space", "source", "app start"]) {
     const m = fixture();
     m.tabs.selectAlias(m.lookup()[0]);
     if (trigger === "space") {
@@ -468,11 +468,33 @@ test("space changes, closed sources and mod reloads restore regular content", ()
       m.terminals.find((t) => t.address === "a").state = "exited";
       m.tabs.render();
     } else {
+      m.shared["herdr-tabs.app"] = "41";
+      m.exec = async () => ({ code: 0, stdout: "42\n" });
       m.tabs.init({}, { spawn: (fn) => m.jobs.push(fn({ notify() {} })) });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(m.shared["herdr-tabs.app"], "42");
     }
     assert.equal(m.main().active, "task-view", trigger);
     assert.equal(m.shared["herdr-tabs.alias"], null, trigger);
   }
+});
+
+test("MOD MEMORY GUARD: the alias view and the Notes dialog stay when the same app starts a new copy", async () => {
+  const m = fixture();
+  m.tabs.selectAlias(m.lookup()[0]);
+  m.shared["herdr-tabs.app"] = "42";
+  m.shared["space-notes.dialog"] = { overlay: "ov1" };
+  m.exec = async () => ({ code: 0, stdout: "42\n" });
+  const alias = plain(m.shared["herdr-tabs.alias"]), copy = new m.tabs.constructor();
+  m.runs = [];
+  copy.init({}, { spawn: (fn) => m.jobs.push(fn({ notify() {} })) });
+  copy.render();
+  await new Promise((resolve) => setImmediate(resolve));
+  copy.render();
+  assert.deepEqual(plain(copy.alias), alias);
+  assert.equal(m.main().active, "orchestrator-view");
+  assert.equal(m.shared["space-notes.dialog"].overlay, "ov1");
+  assert.deepEqual(m.runs.filter(([command]) => ["layout.set", "tab.select", "pane.focus"].includes(command)), []);
 });
 
 test("history navigation restores content before asking the existing switcher to run", async () => {

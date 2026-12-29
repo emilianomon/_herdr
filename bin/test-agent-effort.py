@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -210,44 +211,28 @@ class HcConnectionTests(unittest.TestCase):
         self.assertEqual(self.started(), 2)
 
 
-class ProcessListTests(unittest.TestCase):
-    def test_one_list_for_every_start_and_a_command_for_a_new_process(self):
-        asked = []
-
-        def ps(args):
-            asked.append(args)
-            return "    7 Thu Nov 12 21:45:21 2026    \n  812 Fri Nov 13 08:00:00 2026    \n" if "-A" in args else "Fri Nov 13 09:00:00 2026\n"
-
-        with patch.object(agent_effort, "sh", ps), patch.dict(agent_effort._starts, clear=True), patch.dict(agent_effort._listed, clear=True):
-            agent_effort.list_processes()
-            starts = [agent_effort.proc_start(pid) for pid in (7, 812, 7)]
-            self.assertEqual(starts[1] - starts[0], 10 * 3600 + 14 * 60 + 39)
-            self.assertEqual(len(asked), 1)
-            self.assertEqual(agent_effort.proc_start(900) - starts[1], 3600)
-            self.assertEqual(len(asked), 2)
-
-    def test_starts_are_read_in_any_locale(self):
-        with patch.dict(os.environ, {"LC_ALL": "pt_BR.UTF-8"}), patch.dict(agent_effort._starts, clear=True), \
-             patch.dict(agent_effort._listed, clear=True):
-            self.assertIsNotNone(agent_effort.proc_start(os.getpid()))
-            agent_effort._starts.clear()
-            agent_effort.list_processes()
-            with patch.object(agent_effort, "ps", side_effect=AssertionError("already listed")):
-                self.assertIsNotNone(agent_effort.proc_start(os.getpid()))
+class LiveRecordTests(unittest.TestCase):
+    def test_a_start_has_whole_seconds(self):
+        start = agent_effort.proc_start(os.getpid())
+        self.assertEqual((str(start)[-2:], start), (".0", agent_effort.agent_facts.proc_start(os.getpid()) // 1))
+        self.assertIsNone(agent_effort.proc_start(None))
 
     def test_live_records_of_ended_processes_go(self):
-        for listed, kept in (("  7 Thu Nov 12 21:45:21 2026\n", ["7.json"]), ("", ["7.json", "8.json", "9.json.tmp"])):
-            with self.subTest(listed=listed), tempfile.TemporaryDirectory() as data:
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        own, gone, other = f"{os.getpid()}.json", [f"{ended.pid}.json", f"{ended.pid}.json.tmp"], ["9" * 30 + ".json", "note.json"]
+        for error, kept in ((None, [own, *other]), (PermissionError, [own, *gone, *other])):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as data:
                 live = Path(data, "live")
                 live.mkdir()
-                for name in ("7.json", "8.json", "9.json.tmp"):
+                for name in (own, *gone, *other):
                     (live / name).write_text("{}")
                 with patch.object(agent_effort, "DATA", data), patch.object(agent_effort, "SEEN", f"{data}/seen.json"), \
-                     patch.object(agent_effort, "HOME", data), patch.object(agent_effort, "sh", return_value=listed), \
-                     patch.dict(agent_effort._listed, clear=True), patch.object(agent_effort.sys, "argv", ["agent-effort.py"]), \
-                     patch("builtins.print"):
+                     patch.object(agent_effort, "HOME", data), patch.object(agent_effort.sys, "argv", ["agent-effort.py"]), \
+                     patch.object(agent_effort.os, "kill", side_effect=error, wraps=None if error else os.kill), \
+                     patch.object(agent_effort, "sh", side_effect=AssertionError("no program needed")), patch("builtins.print"):
                     agent_effort.main()
-                self.assertEqual(sorted(path.name for path in live.iterdir()), kept)
+                self.assertEqual(sorted(path.name for path in live.iterdir()), sorted(kept))
 
 
 class AsksTests(unittest.TestCase):

@@ -15,6 +15,7 @@ function setup(launch = async () => ({ code: 0 }), provider = {}) {
   let viewport = null;
   // Open in VS Code / Fork: the platform and the bundle ids mdfind finds (mdfind calls are counted, not in executions).
   let platform = "macos", bundles = ["com.microsoft.VSCode", "com.DanPristupov.Fork"], mdfinds = 0;
+  let paneReads = 0;
   function element(arg) {
     const node = { children: [], rows: [], click: null, styles: {}, arg };
     const proxy = new Proxy(node, { get(target, key) {
@@ -40,7 +41,8 @@ function setup(launch = async () => ({ code: 0 }), provider = {}) {
     .replace(/^import .*;.*\n/gm, "").replace("export default class", "class").replace(/^export /gm, "");
   const api = vm.runInNewContext(`${source}\n({AppLink, askTransfer, onCommand, pollTransfers, transferState, acknowledged, readLinks, readInstalled})`, {
     window: win, settings: () => ({ zoom: 1 }), layout: () => null, run: (name, args) => commands.push([name, args]),
-    h_flex: element, beginSpinners() {}, spinner: element, agents: () => [], home: () => "/home/u", console,
+    h_flex: element, beginSpinners() {}, spinner: element, SpinPool: class {}, home: () => "/home/u", console,
+    branchOf: async (cwd) => `at ${cwd}`,
     closePane: (id) => closedPanes.push(id),
     View: class {}, ...integration("/repo/herdr", { provider }, "/repo/orchestrator"), div: element, svg: element, image: element, knownAgents: async () => [],
     props: () => current, closeOverlay: overlay => closed.push(overlay), theme: () => theme,
@@ -50,7 +52,7 @@ function setup(launch = async () => ({ code: 0 }), provider = {}) {
     },
     notify: data => notifications.push(data),
     readTextFile: async file => statusFiles.get(path.basename(file, ".json")) ?? null,
-    panes: () => visible, terminals: () => live,
+    panes: () => (paneReads++, visible), terminals: () => live,
     shared: key => sharedState.get(key), setShared: (key, value) => sharedState.set(key, value),
     Date: class extends Date { static now() { return now; } },
   });
@@ -59,6 +61,7 @@ function setup(launch = async () => ({ code: 0 }), provider = {}) {
     setPlatform: value => { platform = value; },
     setBundles: value => { bundles = value; },
     mdfinds: () => mdfinds,
+    paneReads: () => paneReads,
     setMode: mode => sharedState.set("herdr.responsive", { mode, short: false, region: "terminal" }),
     setProps: value => { current = value; },
     advance: milliseconds => { now += milliseconds; },
@@ -413,6 +416,33 @@ test("the auto-approve button turns plans off and on for its terminal only", () 
   assert.equal(redraws, 2);
 });
 
+test("the auto-approve button is lit while on and dim while off", () => {
+  const api = setup();
+  const look = () => {
+    const { styles } = new api.AppLink().autoPlanButton(theme, pane), over = [];
+    styles.hover[0]({ bg: (color) => over.push(color) });
+    return [styles.bg?.[0], styles.text_color[0], over[0]];
+  };
+  assert.deepEqual(look(), ["#fff1f", "#fff", "#fff33"]);
+  api.sharedState.set("herdr-plans.off", ["t1"]);
+  assert.deepEqual(look(), [undefined, "#ccc", "#ccc33"]);
+  api.sharedState.set("herdr-plans.off", []);
+  api.sharedState.set("herdr-plans.auto", false);
+  assert.deepEqual(look(), [undefined, "#ccc", "#ccc33"]);
+});
+
+test("the header of an Orchestrator has the crown, others none", () => {
+  const api = setup();
+  const crowns = (cwd, program = { name: "Claude Code", agent: true }) =>
+    svgs(header(api, 900, { cwd, program }).root).filter((a) => a.endsWith("/crown.svg")).length;
+  assert.equal(crowns("/repo/orchestrator"), 1);
+  assert.equal(crowns("/repo/orchestrator", { name: "zsh", shell: true }), 0);
+  assert.equal(crowns("/repo/clone-1"), 0);
+  api.setTerminals([{ address: "t1", state: "live" }, { address: "t2", state: "live", parent: "t1" }]);
+  api.advance(1100);
+  assert.equal(crowns("/repo/clone-1"), 1);
+});
+
 test("the auto-approve button says when the Spaces heading switch is off; shells get none", () => {
   const api = setup();
   api.sharedState.set("herdr-plans.auto", false);
@@ -640,6 +670,68 @@ test("only installed apps get a button (mdfind by bundle id, once); none and no 
   for (const platform of ["linux", "windows"]) {
     assert.deepEqual(await shown(["com.microsoft.VSCode", "com.DanPristupov.Fork"], platform), { ids: [], mdfinds: 0 });
   }
+});
+
+function headers(api, panesOf) {
+  api.setPanes(panesOf);
+  return panesOf.map((p) => {
+    const view = new api.AppLink(), h = { view, draws: 0 };
+    const cx = { notify: () => h.draws++, spawn() {}, timer: { every: (ms, fn) => { if (ms === 2000) h.timer = () => fn(cx); } } };
+    h.tick = () => { api.setProps({ pane: p.pane }); h.timer(); };
+    api.setProps({ pane: p.pane });
+    view.init({}, cx);
+    return h;
+  });
+}
+const settled = () => new Promise((r) => setTimeout(r, 5));
+
+test("a header's timer follows its own pane and redraws only on a change", async () => {
+  const api = setup();
+  const list = ["p1", "p2", "p3"].map((id, i) => ({ ...pane, pane: id, terminal: `t${i + 1}`, cwd: "/repo/a" }));
+  const all = headers(api, list);
+  await settled();
+  for (const h of all) h.tick();
+  await settled();
+  const before = all.map((h) => h.draws);
+  api.advance(2000);
+  api.setPanes(list.map((p) => (p.pane === "p2" ? { ...p, cwd: "/repo/b" } : p)));
+  for (const h of all) h.tick();
+  await settled();
+  assert.deepEqual(all.map((h) => h.view.branch), ["⎇ at /repo/a", "⎇ at /repo/b", "⎇ at /repo/a"]);
+  assert.deepEqual(all.map((h, i) => h.draws - before[i]), [0, 1, 0]);
+});
+
+test("a clock set back does not hold an old folder", async () => {
+  const api = setup();
+  const [h] = headers(api, [{ ...pane, cwd: "/repo/a" }]);
+  h.tick();
+  await settled();
+  api.advance(-3600000);
+  api.setPanes([{ ...pane, cwd: "/repo/b" }]);
+  h.tick();
+  await settled();
+  assert.equal(h.view.branch, "⎇ at /repo/b");
+});
+
+test("the headers' timers share one read of the panes; a new header and every draw read their own", () => {
+  const api = setup();
+  const all = headers(api, ["p1", "p2", "p3", "p4"].map((id) => ({ ...pane, pane: id, terminal: id })));
+  const reads = (fn) => { const before = api.paneReads(); fn(); return api.paneReads() - before; };
+  assert.equal(api.paneReads(), 4);
+  api.advance(2000);
+  assert.equal(reads(() => { for (const h of all) { h.tick(); api.advance(120); } }), 1);
+  api.advance(140);
+  assert.equal(reads(() => all[0].tick()), 1);
+  assert.equal(reads(() => { for (const h of all) h.view.render(); }), 4);
+});
+
+test("a draw shows the pane as it is now, also right after a timer read it", () => {
+  const api = setup();
+  const [h] = headers(api, [{ ...pane, title: "one" }]);
+  h.tick();
+  api.setPanes([{ ...pane, title: "two" }]);
+  const root = h.view.render();
+  assert.ok(walk(root).some((n) => n.children.includes("two")));
 });
 
 test("a header asks for the installed apps on each tick until the platform is known, then redraws once", async () => {

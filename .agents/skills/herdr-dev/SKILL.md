@@ -15,7 +15,7 @@ The specs below are the rules of this repo. Read the file of the area you change
 | Pane header (app link, branch, Handoff pill), spinner, Cmd+W, tab strip, Orchestrator aliases, pinned tabs | `references/tabs-panes.md` |
 | Panel buttons, the Review dialog (file diff dialog, Push, Fetch), the Questions dialog (Cmd+Shift+E), PR panel, the Notes / Overseer (note and permanent Orchestrator side by side), dialogs | `references/panels.md` |
 | Default agent, Cmd+Shift+T (closed terminals) / O / F, Cmd+P search, Cmd+Shift+P actions, keyboard navigation, Ctrl+Tab switcher | `references/keys-picker.md` |
-| Agent watchdog, permanent Orchestrator, stall probe, app icon, plan notifications, quiet agent terminals, `models.json` readers | `references/system.md` |
+| Agent watchdog, permanent Orchestrator, stall probe, mod memory guard, app icon, plan notifications, quiet agent terminals, `models.json` readers | `references/system.md` |
 | Jobs | `references/jobs.md` |
 | Responsive window: modes (wide / medium / tablet / phone), phone regions and bar, panel on demand, fitted overlays, the controller | `references/responsive.md` |
 

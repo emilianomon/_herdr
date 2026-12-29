@@ -57,13 +57,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import owners  # noqa: E402
 import session as S  # noqa: E402
-
-TAIL = 2 * 1024 * 1024
-def harness_of_agent(agent):
-    """claude | codex of an `hc ls` agent field ("claude-code", "codex", the launchers "herdr-claude" / "herdr-codex")."""
-    a = str(agent or "").lower()
-    return "claude" if "claude" in a else "codex" if "codex" in a else None
-
+from agent_facts import newest_entries  # noqa: E402
 
 QUESTION_TOOLS = {"AskUserQuestion"}
 PLAN_TOOLS = {"ExitPlanMode"}
@@ -84,6 +78,7 @@ QUESTION_COUNT = re.compile(r"^\s*Questions? \d+/\d+")
 NEXT_LABELS = ("Next", "Submit")
 SUBMIT_ROW = "Submit answers"
 PREFIX = re.compile(r"^\s*[│|]\s?")
+WAITING = ("blocked", "done", "idle")
 STATUS_TEXT = 15  # lines of a finished reply shown with a text item
 SCREEN_TEXT = 24  # lines of the screen shown with a fallback item
 SETS_DIR = os.path.join(S.SESSION_DIR, "questions")
@@ -93,43 +88,20 @@ LINE_MAX = 300  # DELIVERY KEY HOLD: the one line an Orchestrator gets
 
 # ---------------------------------------------------------------- session files
 
-def tail_entries(path):
-    """The JSON lines of a file's last TAIL bytes (a cut first line is dropped)."""
-    try:
-        size = os.path.getsize(path)
-        with open(path, "rb") as f:
-            f.seek(max(0, size - TAIL))
-            data = f.read().decode("utf-8", "replace")
-    except (OSError, TypeError):
-        return []
-    lines = data.splitlines()
-    if size > TAIL and lines:
-        lines = lines[1:]
-    out = []
-    for line in lines:
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(d, dict):
-            out.append(d)
-    return out
-
-
 def pending_claude(entries):
     """The open tool call of a Claude transcript's last tool batch (the newest assistant entry with a tool_use) when
     none of its results came back: {"id", "name", "input"}, else None. An older call left open (an interrupted turn)
-    never counts."""
-    batch, done = [], set()
+    never counts. `entries`: newest first."""
+    batch, done, last = [], set(), None
     for d in entries:
-        content = (d.get("message") or {}).get("content")
+        content = (d.get("message") or {}).get("content") if d.get("type") in ("assistant", "user") else None
         if not isinstance(content, list):
             continue
         uses = [c for c in content if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("id")]
+        if uses and batch and d["message"].get("id") != last:
+            break
         if uses:
-            batch = batch + uses if batch and batch[-1].get("_msg") == (d.get("message") or {}).get("id") else uses
-            for c in uses:
-                c["_msg"] = (d.get("message") or {}).get("id")
+            batch, last = uses + batch, d["message"].get("id")
         done.update(c.get("tool_use_id") for c in content if isinstance(c, dict) and c.get("type") == "tool_result")
     open_calls = [c for c in batch if c["id"] not in done]
     if not open_calls:
@@ -139,22 +111,25 @@ def pending_claude(entries):
 
 
 def pending_codex(entries):
-    """The newest function call of a Codex rollout when no output came back for it: {"id", "name", "input"}, or None."""
-    last, done = None, set()
+    """The newest function call of a Codex rollout when no output came back for it: {"id", "name", "input"}, or None.
+    `entries`: newest first."""
+    done = set()
     for d in entries:
         p = d.get("payload") if d.get("type") == "response_item" else None
         if not isinstance(p, dict):
             continue
-        if p.get("type") in ("function_call", "custom_tool_call") and p.get("call_id"):
+        if p.get("type") in ("function_call_output", "custom_tool_call_output"):
+            done.add(p.get("call_id"))
+        elif p.get("type") in ("function_call", "custom_tool_call") and p.get("call_id"):
+            if p["call_id"] in done:
+                return None
             args = p.get("arguments") if p.get("type") == "function_call" else p.get("input")
             try:
                 parsed = json.loads(args) if isinstance(args, str) else (args or {})
             except ValueError:
                 parsed = {"raw": args}
-            last = {"id": p["call_id"], "name": p.get("name"), "input": parsed if isinstance(parsed, dict) else {}}
-        elif p.get("type") in ("function_call_output", "custom_tool_call_output"):
-            done.add(p.get("call_id"))
-    return last if last and last["id"] not in done else None
+            return {"id": p["call_id"], "name": p.get("name"), "input": parsed if isinstance(parsed, dict) else {}}
+    return None
 
 
 def option_of(o):
@@ -164,26 +139,16 @@ def option_of(o):
             "preview": str(o.get("preview") or "")}
 
 
-def claude_questions(tool_input):
-    """AskUserQuestion's questions, normalized; [] when the input is not that shape."""
+def tool_questions(harness, tool_input):
+    """The questions of AskUserQuestion, or of Codex's request_user_input (its own ids, single select, a free "None of
+    the above" row), normalized; [] when the input is not that shape."""
     out = []
     for i, q in enumerate((tool_input or {}).get("questions") or []):
         if not isinstance(q, dict) or not q.get("question"):
             continue
-        out.append({"id": str(i), "header": str(q.get("header") or ""), "text": str(q["question"]),
-                    "multi": bool(q.get("multiSelect")), "other": True,
+        out.append({"id": str(harness == "codex" and q.get("id") or i), "header": str(q.get("header") or ""),
+                    "text": str(q["question"]), "multi": harness == "claude" and bool(q.get("multiSelect")), "other": True,
                     "options": [option_of(o) for o in q.get("options") or []]})
-    return out
-
-
-def codex_questions(tool_input):
-    """request_user_input's questions, normalized (single select, a free "None of the above" row)."""
-    out = []
-    for i, q in enumerate((tool_input or {}).get("questions") or []):
-        if not isinstance(q, dict) or not q.get("question"):
-            continue
-        out.append({"id": str(q.get("id") or i), "header": str(q.get("header") or ""), "text": str(q["question"]),
-                    "multi": False, "other": True, "options": [option_of(o) for o in q.get("options") or []]})
     return out
 
 
@@ -213,7 +178,7 @@ def screen_dialog(screen):
             run.append((i, m))
     numbered = len(run) >= 1
     if not numbered:
-        return cursor_dialog(block, lines, start)
+        return cursor_dialog(block)
     options, cursor, multi, other, row_labels = [], None, False, False, []
     for k, (i, m) in enumerate(run):
         label = m.group(4)
@@ -264,7 +229,7 @@ def screen_dialog(screen):
             "other": other, "tabs": tabs, "block": "\n".join(block), "draft": draft, "free_row": free_row}
 
 
-def cursor_dialog(block, lines, start):
+def cursor_dialog(block):
     """A list with a ❯ / › cursor and no numbers (Claude's trust dialog): the rows that start where the cursor row's
     text starts, around it."""
     at = max((i for i, line in enumerate(block) if CURSOR_ROW.match(line)), default=None)
@@ -340,18 +305,13 @@ def fingerprint(*parts):
     return hashlib.sha1(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
 
 
-def is_orchestrator(cwd):
-    """An agent in the Orchestrator folder (INTEGRATION CONTRACT, session.is_orc's homes)."""
-    return bool(cwd) and S.integration.in_orchestrator_home(os.path.realpath(cwd))
-
-
 def session_entries(harness, g):
     fg = g.get("foreground") or {}
     if harness == "claude":
         path = S.claude_session(fg, include_mode=False).get("transcript")
     else:
         path = S.codex_transcript(S.codex_session(fg, g.get("title")))
-    return tail_entries(path) if path else []
+    return newest_entries(path) if path else []
 
 
 def screen_question(d):
@@ -368,20 +328,18 @@ def first_option_line(d):
 
 def plan_on_screen(screen):
     """A plan approval dialog on screen: Claude "Would you like to proceed?", Codex "Implement this plan?"."""
-    return bool(S.codex_plan_dialog(screen) or S.claude_plan_dialog(screen))
+    return bool(S.plan_dialog(screen))
 
 
 def build_item(row, g, screen, entries=None, allow_child=False):
     """The pending item of one terminal (row: its `hc ls` entry, g: `hc get`, screen: `hc read --lines 0`), or None.
-    `entries`: the session file's entries (read when None and needed). `allow_child`: an owned agent's question and text
-    items count too (scan --children, read by its Orchestrator)."""
-    harness = harness_of_agent(row.get("agent")) or S.harness_of_terminal(g)
-    if harness not in ("claude", "codex"):
-        return None
+    `entries`: the session file's entries, newest first (read when None and needed). `allow_child`: an owned agent's
+    question and text items count too (scan --children, read by its Orchestrator)."""
+    harness = owners.harness_of(row)
     status = g.get("status") if isinstance(g.get("status"), dict) else {"state": row.get("status")}
     state = status.get("state") or row.get("status")
     asker = allow_child or not row.get("owner")
-    base = {"terminal": row.get("address"), "name": row.get("name") or "", "where": place(row),
+    base = {"terminal": row.get("address"), "name": row.get("name") or "", "where": owners.place(row),
             "harness": harness, "orc": bool(row.get("orc")), "top": not row.get("parent_live"),
             "at": g.get("status_ms") or 0, "title": status.get("msg") or "", "detail": "", "source": "screen",
             "questions": []}
@@ -390,12 +348,12 @@ def build_item(row, g, screen, entries=None, allow_child=False):
     if state == "blocked" or (state in ("done", "idle") and screen_dialog(screen) and plan_on_screen(screen)):
         if entries is None:
             entries = session_entries(harness, g)
-        call = (pending_claude if harness == "claude" else pending_codex)(entries) if entries else None
+        call = (pending_claude if harness == "claude" else pending_codex)(entries)
         dialog = screen_dialog(screen)
         if call and call["name"] in (QUESTION_TOOLS | CODEX_QUESTION_TOOLS):
             if not asker:
                 return None
-            qs = claude_questions(call["input"]) if harness == "claude" else codex_questions(call["input"])
+            qs = tool_questions(harness, call["input"])
             # The session file can be an older one than the session on screen (a resumed or cleared conversation):
             # its questions count only when the screen shows one of them; the questions before the shown one were
             # answered in the terminal already.
@@ -410,8 +368,6 @@ def build_item(row, g, screen, entries=None, allow_child=False):
             item["questions"][0]["other"] = True
             item["id"] = f"{row.get('address')}:{fingerprint('plan', call['id'], dialog['block'])}"
             return item
-        if call and call["name"] in (QUESTION_TOOLS | CODEX_QUESTION_TOOLS) and not asker:
-            return None
         if dialog:
             heading = dialog["heading"]
             counted = harness == "codex" and any(QUESTION_COUNT.match(x) for x in
@@ -479,22 +435,18 @@ def read_screen(addr):
 def item_of(row, allow_child=False):
     """The item of one `hc ls` row (reads hc get, the screen and, for a blocked one, the session file)."""
     addr = row.get("address")
-    if row.get("status") not in ("blocked", "done", "idle"):
+    if row.get("status") not in WAITING:
         return None
-    g = S.hc_get(addr)
+    g = row.get("record") or S.hc_get(addr)
     if not g or g.get("state") != "live":
         return None
-    return build_item(row, g, read_screen(addr), allow_child=allow_child)
-
-
-def review_chat(row):
-    """A Review chat (bin/review-chat.py: its folder <workspace>/.review-chat/<space id>): shown only in the Review
-    dialog, where the user answers its prompts; never an item here (its terminal has no pane to show)."""
-    cwd = os.path.realpath(row.get("cwd") or "/")
-    return os.path.dirname(cwd) == os.path.realpath(os.path.join(S.WORKSPACE, ".review-chat"))
+    screen = row["read"]["text"] + "\n" if row.get("read") else read_screen(addr)
+    return build_item(row, g, screen, allow_child=allow_child)
 
 
 def live_rows():
+    """The agents of `hc ls`, without the caller and the Review chats: those show only in the Review dialog, where the
+    user answers their prompts."""
     live = S.hc_live()
     if live is None:
         return None
@@ -503,7 +455,7 @@ def live_rows():
     me = os.environ.get("HC_TERMINAL_ID")
     rows = []
     for t in live:
-        if t.get("address") == me or harness_of_agent(t.get("agent")) is None or review_chat(t):
+        if t.get("address") == me or not owners.is_agent(t) or owners.is_review_chat(t):
             continue
         rows.append(dict(t, parent_live=bool(t.get("parent")) and t.get("parent") in addrs,
                          owner=owned.owner(t["address"]), orc=owned.leads(t["address"])))
@@ -521,6 +473,8 @@ def scan(children=False):
         if not me:
             raise Refused("scan --children runs from an Orchestrator terminal (no HC_TERMINAL_ID)")
         rows = [r for r in rows if me in (r.get("owner"), r.get("parent"))]
+    records, reads = S.hc_ask([r["address"] for r in rows if r.get("status") in WAITING], "terminal.get", "terminal.read")
+    rows = [dict(r, record=records.get(r["address"]), read=reads.get(r["address"])) for r in rows]
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         groups = list(pool.map(lambda r: safe_items(r, children), rows))
     return [i for items in groups for i in items]
@@ -605,20 +559,15 @@ def read_set(addr):
         return None
 
 
-def place(row):
-    """"<space> / <tab>" of a terminal; the permanent Orchestrator has neither: the app calls it the Overseer."""
-    return "overseer / overseer" if row.get("name") == owners.OVERSEER else row.get("where") or ""
-
-
 def set_item_of(row):
     """The set item of an Orchestrator row with a published set, else None. Read-only."""
-    if not is_orchestrator(row.get("cwd")):
+    if not S.integration.in_orchestrator_home(row.get("cwd")):
         return None
     s = read_set(row.get("address"))
     if not s:
         return None
-    item = {"terminal": row.get("address"), "name": row.get("name") or "", "where": place(row),
-            "harness": harness_of_agent(row.get("agent")) or "claude", "orc": True, "top": not row.get("parent_live"),
+    item = {"terminal": row.get("address"), "name": row.get("name") or "", "where": owners.place(row),
+            "harness": owners.harness_of(row), "orc": True, "top": not row.get("parent_live"),
             "at": s["at"], "title": s["title"], "detail": s["intro"], "source": "file", "kind": "set", "set": s["id"],
             "questions": s["questions"]}
     item["id"] = f"{row.get('address')}:{fingerprint('set', s['id'], s['questions'])}"
@@ -642,7 +591,7 @@ def caller_orchestrator():
     if live is None:
         raise Refused("hc does not answer")
     row = next((t for t in live if t.get("address") == me), None)
-    if not row or not is_orchestrator(row.get("cwd")):
+    if not row or not S.integration.in_orchestrator_home(row.get("cwd")):
         raise Refused("only an Orchestrator (a terminal with its folder in the Settings Orchestrator folder) publishes a question set")
     return me
 

@@ -1,6 +1,7 @@
 """What the cards of an Orchestrator have in common (herdr-dev skill, references/panels.md): bin/feedbacks.py (ORCHESTRATOR
 FEEDBACKS) and bin/suggestions.py (OVERSEER SUGGESTIONS). One JSON file per card in a folder of the runtime state, changed
-only under the folder's lock; the checks of a card's texts and links; and one line typed into an Orchestrator.
+only under the folder's lock; the checks of a card's texts and links; one line typed into an Orchestrator; and the worker
+that sends the waiting ones.
 
 A caller takes HC_TERMINAL_ID out of the env before it imports this module (session.py reads the env): a line it sends
 carries no <hc from=...> wrapper.
@@ -46,12 +47,8 @@ def now_ms():
 
 # ---------------------------------------------------------------- cards on disk
 
-@contextlib.contextmanager
 def lock(folder):
-    os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, "lock"), "a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
+    return S.file_lock(os.path.join(folder, "lock"))
 
 
 @contextlib.contextmanager
@@ -121,6 +118,28 @@ def clean_links(value):
     return out
 
 
+def clean_fields(data, limits, required, one_line, some=False):
+    if not isinstance(data, dict):
+        raise ValueError("a card is a JSON object")
+    unknown = set(data) - set(limits) - {"links"}
+    if unknown:
+        raise ValueError(f"unknown field: {', '.join(sorted(unknown))}")
+    out = {k: clean(k, data.get(k), n, k in required) for k, n in limits.items() if k in data or not some}
+    out.update({k: " ".join(out[k].split()) for k in one_line if k in out})
+    if "links" in data or not some:
+        out["links"] = clean_links(data.get("links"))
+    if not out:
+        raise ValueError("nothing to change")
+    return out
+
+
+def read_card(path):
+    if not path:
+        return json.load(sys.stdin)
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
 # ---------------------------------------------------------------- one line to an Orchestrator
 
 def live_rows():
@@ -158,7 +177,7 @@ def review_chat():
 def blocked_by(chat, addr):
     """Why the Orchestrator cannot take a line now (what try_send checks): dialog | working | draft, else None."""
     g = S.hc_get(addr) or {}
-    status, harness = (g.get("status") or {}).get("state"), chat.harness_of(g)
+    status, harness = (g.get("status") or {}).get("state"), S.harness_of_terminal(g)
     dialog = status == "blocked" or (status in ("idle", "done") and chat.dialog_open(addr))
     if chat.plan_for(status, harness, dialog) == "wait":
         return "dialog" if dialog else "working"
@@ -182,3 +201,39 @@ def type_line(chat, addr, line):
         return "error"  # its queue folder: before anything is typed
     except chat.Fail as e:
         return "error" if not_typed(str(e)) else "maybe"
+
+
+def deliver(folder, waiting, step, reachable):
+    """Send what `waiting()` lists, one worker per folder, until none is left or `step(held, live)` gives only "gone":
+    nobody to send to. One held just as the worker ends is picked up by the next look (`again`)."""
+    again = True
+    while again:
+        with worker_lock(folder) as mine:
+            if not mine:
+                return
+            work(waiting, step)
+        try:
+            again = bool(waiting()) and reachable(live_rows())
+        except HcDown:
+            return
+
+
+def work(waiting, step):
+    began = answered = time.time()
+    while True:
+        held = waiting()
+        if not held:
+            return
+        try:
+            live = live_rows()
+            answered = time.time()
+        except HcDown:
+            if time.time() - answered > HC_DOWN_FOR:
+                return
+            time.sleep(POLL)
+            continue
+        results = step(held, live)
+        if all(why == "gone" for why in results):
+            return
+        if any(why not in ("sent", None) for why in results):
+            time.sleep(POLL if time.time() - began < SLOW_AFTER else POLL_SLOW)

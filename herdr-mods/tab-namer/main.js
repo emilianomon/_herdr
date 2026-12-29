@@ -58,18 +58,19 @@
 // The Review dialog's open flag "git-graph.review" is cleared once at start.
 // Frame times: command "tab-namer.fps" (no key; `herdr-app do tab-namer.fps`) shows or hides Herdr's own frame-time
 // display over the window.
-// Source: _herdr/herdr-mods/tab-namer (linked into ~/.config/herdr-app/mods by bin/install.sh).
+// Source: _herdr/herdr-mods/tab-namer (copied into ~/.config/herdr-app/mods by bin/tab-namer-install.sh).
 import { View, div } from "gpui-kit";
+import { readdir, unlink } from "fs/promises";
 import { show_fps_monitor, hide_fps_monitor, fps_monitor_visible } from "gpui-fps";
 import { spaces, panes, agents, terminals, focused, theme, run, nextCommand, setShared, shared, readTextFile, writeTextFile, home, exec, checking, notify, window, layout } from "herdr";
 import { KEY as PINS, SPACE_KEY as SPACE_PINS, closeTab, closeTabNow, closePane, closePaneNow, closeSpaceNow, focusTab, order, pruned, pins, spacePins, respacePins, ORDER_KEY as SPACE_ORDER, spaceRanks, respaceOrder, adoptSpaceOrder, PRIORITY_KEY as SPACE_PRIORITY, respacePriorities, spacePriorities, setSpacePriority, spaceGroup, ACTIVITY_KEY as SPACE_ACTIVITY, spaceActivity, markSpaceStops, respaceActivity, loadingSpaces } from "./tab-pins.js";
 import { HERDR_DIR } from "./config.js"; // written by bin/tab-namer-install.sh
 import { ORCHESTRATOR_DIR, ORC_SPACES, refreshSettings, watchSettings } from "./settings.js"; // INTEGRATION CONTRACT
-import { panelOverlay, panelShows } from "./responsive.js"; // RESPONSIVE MODES: the panel overlay
+import { find, panelOverlay, panelShows } from "./responsive.js"; // RESPONSIVE MODES: the panel overlay
 import { orchestratorAgent } from "./default-agent.js";
 import { models } from "./models.js"; // _herdr/models.json
 import { isOrchestratorTerminal, questionOwners, runsAgent, isAgentPane, overseerTerminal, harnessOf, AGENT_APPS } from "./terminal-icon.js";
-import { NOTICES, SORT, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, planOffRequests, shownNotices, noticePlace, noticeList, parseNotice, addNotice, dropNotices, dropNotice, seenNotice, openNotice } from "./notices.js";
+import { NOTICES, SORT, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, PLAN_OFF_ADDRESS, shownNotices, noticePlace, noticeList, parseNotice, addNotice, dropNotices, dropNotice, seenNotice, openNotice } from "./notices.js";
 const ADOPTED_RETRY_MS = 30000; // QUESTION OWNERS: the next try after a failed held-notes --adopted run
 const REVIEW = "git-graph.review"; // REVIEW DIALOG: git-graph review.js's open flag (same name)
 
@@ -138,9 +139,21 @@ function listedTerminals() {
   try { return terminals() ?? []; } catch { return null; }
 }
 
+const liveAddresses = (all) => new Set((all ?? []).filter((x) => !x?.state || x.state === "live").map((x) => x?.address).filter(Boolean));
+const shownTab = () => spaces().find((s) => s.active)?.tabs.find((t) => t.active);
+
+const dataDir = () => `${home()}/.config/herdr-app/data/tab-namer`;
+async function namesIn(dir) {
+  try { return await readdir(dir); }
+  catch (e) { return /os error 2\)/.test(e) ? [] : (await exec("ls", [dir])).stdout.split("\n"); }
+}
+async function removeFile(path) {
+  try { await unlink(path); }
+  catch { await exec("rm", ["-f", path]).catch(() => {}); }
+}
+
 // The right panel the window shows ("pr", "notes", "jobs"), or "hidden": for stall probe and freeze mark lines.
 function shownPanel() {
-  const find = (node, id) => node?.id === id ? node : (node?.children ?? []).reduce((hit, c) => hit ?? find(c, id), null);
   try {
     const root = layout();
     const panel = find(root, "panel");
@@ -182,7 +195,6 @@ export default class TabNamer extends View {
     this.asked = {}; // tab / space id -> name already requested
     this.moved = {}; // space id -> pinned-order move already requested
     this.spaceOrder = ""; // space order already requested
-    this.last = "";
     this.collecting = false;
     this.collectOffset = 0;
     this.history = []; // tab ids, most recent first (Ctrl+Tab)
@@ -228,90 +240,94 @@ export default class TabNamer extends View {
     this.scan(cx);
     cx.spawn(async () => {
       for (;;) {
-        const c = await nextCommand();
-        if (c === "reopen-closed") this.closed("reopen");
-        const pinned = /^close-pinned-(.+)$/.exec(String(c));
-        if (pinned) {
-          try { closeTabNow(pinned[1], this.history); }
-          catch (e) { console.log(`tab-namer: close-pinned failed: ${e}`); }
-        }
-        const orcPane = /^close-orc-pane-(.+)$/.exec(String(c));
-        if (orcPane) {
-          // a pane gone while its confirm was open: nothing to close (never a stale pane.close)
-          try { if (panes().some((p) => p.pane === orcPane[1])) closePaneNow(orcPane[1], this.history); }
-          catch (e) { console.log(`tab-namer: close-orc-pane failed: ${e}`); }
-        }
-        const space = /^close-space-(.+)$/.exec(String(c));
-        if (space) {
-          try { closeSpaceNow(space[1]); }
-          catch (e) { console.log(`tab-namer: close-space failed: ${e}`); }
-        }
-        if (c === "orc-tab") {
-          try { this.orchestratorTab(await models().catch((e) => { console.log(`tab-namer: models.json: ${e}`); return null; })); }
-          catch (e) { console.log(`tab-namer: orc-tab failed: ${e}`); }
-        }
-        if ((c === "close-tab" || c === "close-pane") && this.overseerInFront()) continue;
-        if (c === "close-tab") {
-          // Cmd+W: close only the focused pane; a pinned group's last pane asks first.
-          const alias = shared("herdr-tabs.alias");
-          if (alias?.space === focused()?.space) {
-            run("herdr-tabs.dismiss-alias");
-            continue;
-          }
-          const tab = spaces().find((s) => s.active)?.tabs.find((t) => t.active);
-          try {
-            if (tab?.panes > 1) {
-              const focus = focused();
-              if (focus?.tab === tab.id && focus.pane) closePane(focus.pane, this.history);
-            } else if (tab) closeTab(tab.id, this.history);
-          }
-          catch (e) { console.log(`tab-namer: close-tab failed: ${e}`); }
-        }
-        if (c === "close-shown") {
-          // herdr-tabs: the X or menu Close on the shown tab closes the whole tab (no Cmd+W pane logic).
-          const tab = spaces().find((s) => s.active)?.tabs.find((t) => t.active);
-          try { if (tab) closeTab(tab.id, this.history); }
-          catch (e) { console.log(`tab-namer: close-shown failed: ${e}`); }
-        }
-        if (c === "close-pane") {
-          // Cmd+Shift+W: close the focused pane; a space's last pane closes its space without core's ask (closePane).
-          // An Orchestrator alias view returns to the regular tab, as Cmd+W does.
-          const view = focused();
-          const aliasView = shared("herdr-tabs.alias");
-          if (aliasView && aliasView.space === view?.space) {
-            run("herdr-tabs.dismiss-alias");
-            continue;
-          }
-          const pane = view?.pane;
-          try { if (pane) closePane(pane, this.history); else run("pane.close"); }
-          catch (e) { console.log(`tab-namer: close-pane failed: ${e}`); }
-        }
-        if (c === "quiet") await this.quiet();
-        if (c === "last-tab" || c === "prev-tab") {
-          if (shared("herdr-tabs.alias")) {
-            run(c === "last-tab" ? "herdr-tabs.history-next" : "herdr-tabs.history-prev");
-            continue;
-          }
-          this.switcher(c === "last-tab" ? 1 : -1);
-        }
-        if (c === "next-notice") {
-          const first = shownNotices(noticeList(shared(NOTICES)), shared(SORT), noticePlace(spaces(), panes()))[0];
-          if (!first) continue;
-          try { openNotice(run, panes(), first, spaces(), setShared); }
-          catch (e) { console.log(`tab-namer: next-notice failed: ${e}`); }
-          this.notices((list) => dropNotice(list, first.terminal));
-        }
-        if (c === "freeze-mark") this.freezeMark();
-        // PANEL KEYS: for an older keys.json; Cmd+Shift+E / R / F run these herdr-tabs commands themselves.
-        if (c === "questions") run("herdr-tabs.toggle-questions");
-        if (c === "review") run("herdr-tabs.toggle-review");
-        if (c === "feedbacks") run("herdr-tabs.toggle-feedbacks");
-        if (c === "fps") {
-          try { fps_monitor_visible() ? hide_fps_monitor() : show_fps_monitor(); }
-          catch (e) { console.log(`tab-namer: fps failed: ${e}`); }
-        }
+        const work = this.command(await nextCommand());
+        if (work) await work;
       }
     });
+  }
+
+  command(c) {
+    const [, name, id] = /^(close-(?:pinned|orc-pane|space))-(.+)$/.exec(c) ?? [c, c];
+    const failed = (e) => console.log(`tab-namer: ${name} failed: ${e}`);
+    try {
+      if ((name === "close-tab" || name === "close-pane") && this.overseerInFront()) return;
+      const alias = shared("herdr-tabs.alias");
+      switch (name) {
+        case "reopen-closed": this.closed("reopen"); break;
+        case "close-pinned": if (id) closeTabNow(id, this.history); break;
+        case "close-orc-pane":
+          // a pane gone while its confirm was open: nothing to close (never a stale pane.close)
+          if (panes().some((p) => p.pane === id)) closePaneNow(id, this.history);
+          break;
+        case "close-space": if (id) closeSpaceNow(id); break;
+        case "orc-tab":
+          return models().catch((e) => { console.log(`tab-namer: models.json: ${e}`); return null; }).then((m) => this.orchestratorTab(m)).catch(failed);
+        case "close-tab": {
+          // Cmd+W: close only the focused pane; a pinned group's last pane asks first.
+          const focus = focused();
+          if (alias?.space === focus?.space) { run("herdr-tabs.dismiss-alias"); break; }
+          const tab = shownTab();
+          if (tab?.panes > 1) { if (focus?.tab === tab.id && focus.pane) closePane(focus.pane, this.history); }
+          else if (tab) closeTab(tab.id, this.history);
+          break;
+        }
+        case "close-shown": {
+          // herdr-tabs: the X or menu Close on the shown tab closes the whole tab (no Cmd+W pane logic).
+          const tab = shownTab();
+          if (tab) closeTab(tab.id, this.history);
+          break;
+        }
+        case "close-pane": {
+          // Cmd+Shift+W: close the focused pane; a space's last pane closes its space without core's ask (closePane).
+          // An Orchestrator alias view returns to the regular tab, as Cmd+W does.
+          const focus = focused();
+          if (alias && alias.space === focus?.space) run("herdr-tabs.dismiss-alias");
+          else if (focus?.pane) closePane(focus.pane, this.history);
+          else run("pane.close");
+          break;
+        }
+        case "quiet": return this.quiet().catch(failed);
+        case "last-tab":
+          if (alias) run("herdr-tabs.history-next"); else this.switcher(1);
+          break;
+        case "prev-tab":
+          if (alias) run("herdr-tabs.history-prev"); else this.switcher(-1);
+          break;
+        case "next-notice": {
+          const first = shownNotices(noticeList(shared(NOTICES)), shared(SORT), noticePlace(spaces(), panes()))[0];
+          if (!first) break;
+          try { openNotice(run, panes(), first, spaces(), setShared); }
+          finally { this.notices((list) => dropNotice(list, first.terminal)); }
+          break;
+        }
+        case "freeze-mark": this.freezeMark(); break;
+        // PANEL KEYS: for an older keys.json; Cmd+Shift+E / R / F run these herdr-tabs commands themselves.
+        case "questions": case "review": case "feedbacks": run(`herdr-tabs.toggle-${name}`); break;
+        case "fps": fps_monitor_visible() ? hide_fps_monitor() : show_fps_monitor(); break;
+      }
+    } catch (e) {
+      failed(e);
+    }
+  }
+
+  async script(what, command, args, options = {}) {
+    try {
+      const r = await exec(command, args, { cwd: HERDR_DIR, ...options });
+      if (r.code === 0) return r;
+      console.log(`tab-namer: ${what} (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`);
+    } catch (e) {
+      console.log(`tab-namer: ${what}: ${e}`);
+    }
+    return null;
+  }
+
+  async single(what, work) {
+    const running = (this.running ??= new Set());
+    if (running.has(what)) return;
+    running.add(what);
+    try { await work(); }
+    catch (e) { console.log(`tab-namer: ${what} failed: ${e}`); }
+    finally { running.delete(what); }
   }
 
   // Cmd+Shift+O: p1Model's harness (not the default agent; never chosen by usage) in a new tab of the Orchestrator space
@@ -426,9 +442,7 @@ export default class TabNamer extends View {
     this.blockedAt.delete(a.address);
     if (!ALERT_APPS.has(a.app) || checking()) return;
     if (!a.overseer && !isOrchestratorTerminal(panes().find((p) => p.pane === a.pane), { name: a.tab_name })) return;
-    exec(`${HERDR_DIR}/bin/held-notes.py`, ["--terminal", a.address, "--since", String(since), "--until", String(Number(a.since) || Date.now())], { cwd: HERDR_DIR })
-      .then((r) => { if (r.code !== 0) console.log(`tab-namer: held-notes failed (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`); })
-      .catch((e) => console.log(`tab-namer: held-notes failed: ${e}`));
+    this.script("held-notes failed", `${HERDR_DIR}/bin/held-notes.py`, ["--terminal", a.address, "--since", String(since), "--until", String(Number(a.since) || Date.now())]);
   }
 
   // QUESTION OWNERS: hc tells only an agent's parent that it stopped. When no agent is its live parent,
@@ -458,16 +472,9 @@ export default class TabNamer extends View {
   }
 
   // One --adopted run; one that failed, or came during a shutdown or restore, is tried again later.
-  tellOwner(address) {
-    exec(`${HERDR_DIR}/bin/held-notes.py`, ["--adopted", address, "--since", String(Date.now())], { cwd: HERDR_DIR })
-      .then((r) => {
-        if (r.code !== 0) console.log(`tab-namer: held-notes --adopted failed (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`);
-        if (r.code !== 0 || /^skip: shutdown/.test(r.stdout ?? "")) this.adoptedAgain.set(address, Date.now() + ADOPTED_RETRY_MS);
-      })
-      .catch((e) => {
-        console.log(`tab-namer: held-notes --adopted failed: ${e}`);
-        this.adoptedAgain.set(address, Date.now() + ADOPTED_RETRY_MS);
-      });
+  async tellOwner(address) {
+    const r = await this.script("held-notes --adopted failed", `${HERDR_DIR}/bin/held-notes.py`, ["--adopted", address, "--since", String(Date.now())]);
+    if (!r || /^skip: shutdown/.test(r.stdout ?? "")) this.adoptedAgain.set(address, Date.now() + ADOPTED_RETRY_MS);
   }
 
   // Per-terminal opt-out: drop the addresses of terminals that ended. Checked against every live terminal, not only
@@ -476,7 +483,7 @@ export default class TabNamer extends View {
   // on a change.
   prunePlansOff(live, off, all) {
     if (!live.size || !off.size || !all?.length) return;
-    const alive = new Set(all.filter((x) => !x?.state || x.state === "live").map((x) => x?.address).filter(Boolean));
+    const alive = liveAddresses(all);
     const kept = [...off].filter((id) => alive.has(id));
     if (kept.length === off.size) return;
     setShared(AUTO_PLANS_OFF, kept);
@@ -619,9 +626,9 @@ export default class TabNamer extends View {
   }
 
   scan(_cx) {
-    const all = panes();
+    const all = panes(), open = spaces();
     const pending = [];
-    for (const space of spaces()) {
+    for (const space of open) {
       const orcSpace = !space.machine && (ORC_SPACES ?? []).includes(lower(space.name ?? ""));
       const want = !space.name ? "" : orcSpace ? lower(space.name) : short(lower(space.name));
       if (space.name && space.name !== want) this.rename("space.rename", space.id, want, space.name);
@@ -639,7 +646,7 @@ export default class TabNamer extends View {
       this.keepPins(space); // pinned tabs first; any other order is the user's (or bin/tab-order.py's)
     }
     if (this.dupTitles?.size) {
-      const ids = new Set(spaces().flatMap((s) => s.tabs.map((t) => t.id)));
+      const ids = new Set(open.flatMap((s) => s.tabs.map((t) => t.id)));
       for (const id of this.dupTitles.keys()) if (!ids.has(id)) this.dupTitles.delete(id);
     }
     this.collectTitles(pending);
@@ -648,7 +655,7 @@ export default class TabNamer extends View {
     this.adoptOrder();
     this.adoptPlans();
     this.adoptSpacePriorities();
-    const kept = pruned();
+    const kept = pruned(open);
     if (kept) setShared(PINS, kept);
   }
 
@@ -692,20 +699,16 @@ export default class TabNamer extends View {
       .finally(() => { this.collecting = false; });
   }
 
-  // Stall probe: writes nothing (starts no process) while the UI thread keeps up. Log:
-  // ~/.config/herdr-app/data/lag/lag.log, "<ISO time> late=<ms> focus=<terminal> working=<n>"; kept under 1 MB (lag.log.1).
   // Quiet open: every request file in data/tab-namer/quiet ({id, command, args}) is run with the focus put back in the
   // same UI turn (Herdr draws only the end state, so the new space / tab does not flash).
   async quiet() {
-    const dir = `${home()}/.config/herdr-app/data/tab-namer/quiet`;
-    let names = [];
-    try { names = (await exec("ls", [dir])).stdout.split("\n").filter((n) => /^[\w-]+\.json$/.test(n) && !n.endsWith(".out.json")); }
-    catch { return; }
-    for (const name of names) {
+    const dir = `${dataDir()}/quiet`;
+    for (const name of await namesIn(dir)) {
+      if (!/^[\w-]+\.json$/.test(name)) continue;
       const path = `${dir}/${name}`;
       let req = null;
       try { req = JSON.parse((await readTextFile(path)) ?? "null"); } catch { req = null; }
-      exec("rm", ["-f", path]).catch(() => {});
+      removeFile(path);
       if (!req?.id || !QUIET_COMMANDS.has(req.command)) continue;
       const out = `${dir}/${req.id}.out.json`;
       const before = quietIds(), focus = focused();
@@ -742,6 +745,8 @@ export default class TabNamer extends View {
     this.quietOpen = this.quietOpen.filter((q) => now < q.until);
   }
 
+  // Stall probe: writes nothing (starts no process) while the UI thread keeps up. Log:
+  // ~/.config/herdr-app/data/lag/lag.log, "<ISO time> late=<ms> focus=<terminal> working=<n>"; kept under 1 MB (lag.log.1).
   probe() {
     if (this.quietOpen.length) this.quietWatch();
     const now = Date.now(), late = now - this.tickAt - LAG_TICK_MS;
@@ -815,20 +820,15 @@ export default class TabNamer extends View {
   // One run at a time; the script itself skips while a shutdown snapshot is frozen.
   // starting: the first one of an app start that counts; the script waits until the window is ready (25 s at most).
   autosave(starting = false) {
-    if (this.saving || !HERDR_DIR) return;
-    this.saving = true;
-    exec(`${HERDR_DIR}/bin/snapshot.sh`, ["--reason", "auto", ...(starting ? ["--starting"] : [])], { cwd: HERDR_DIR, timeout: starting ? 60000 : 30000 })
-      .then((r) => {
-        if (r.code !== 0) { console.log(`tab-namer: autosave failed (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`); return; }
-        // Only a save that saw the window (saved / unchanged / frozen) counts; busy / skip / held wait for the next one.
-        // While frozen the script decides: a shutdown's freeze is left alone, one left by a dead restore is not.
-        if (!this.autoRestoreDone && /^(saved|unchanged|frozen)\b/.test((r.stdout || "").trim())) {
-          this.autoRestoreDone = true;
-          this.autoRestore();
-        }
-      })
-      .catch((e) => console.log(`tab-namer: autosave failed: ${e}`))
-      .finally(() => { this.saving = false; });
+    if (!HERDR_DIR) return;
+    this.single("autosave", async () => {
+      const r = await this.script("autosave failed", `${HERDR_DIR}/bin/snapshot.sh`, ["--reason", "auto", ...(starting ? ["--starting"] : [])], { timeout: starting ? 60000 : 30000 });
+      // Only a save that saw the window (saved / unchanged / frozen) counts; busy / skip / held wait for the next one.
+      // While frozen the script decides: a shutdown's freeze is left alone, one left by a dead restore is not.
+      if (this.autoRestoreDone || !/^(saved|unchanged|frozen)\b/.test((r?.stdout || "").trim())) return;
+      this.autoRestoreDone = true;
+      this.autoRestore();
+    });
   }
 
   // Once per app start, after the first autosave: bin/restore.sh --auto restores the agents and apps latest.json marks
@@ -837,9 +837,7 @@ export default class TabNamer extends View {
   // ~25 min and exec ends a program after its timeout (10 min at most).
   autoRestore() {
     if (checking()) return;
-    exec("/bin/sh", ["-c", 'nohup "$0/bin/restore.sh" --auto >/dev/null 2>&1 &', HERDR_DIR], { cwd: HERDR_DIR })
-      .then((r) => { if (r.code !== 0) console.log(`tab-namer: auto restore not started (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`); })
-      .catch((e) => console.log(`tab-namer: auto restore not started: ${e}`));
+    this.script("auto restore not started", "/bin/sh", ["-c", 'nohup "$0/bin/restore.sh" --auto >/dev/null 2>&1 &', HERDR_DIR]);
   }
 
   // Once per app start, on the first 30 s tick after a save that counts: sweep leaves a record younger than 30 s alone
@@ -854,72 +852,72 @@ export default class TabNamer extends View {
   // start: parked terminals a crashed close record left running end).
   closed(what) {
     if (checking() || !HERDR_DIR) return;
-    exec("/bin/sh", ["-c", 'nohup python3 -B "$1" "$2" >/dev/null 2>&1 &', "sh", `${HERDR_DIR}/bin/closed.py`, what], { cwd: HERDR_DIR })
-      .then((r) => { if (r.code !== 0) console.log(`tab-namer: closed.py ${what} not started (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`); })
-      .catch((e) => console.log(`tab-namer: closed.py ${what} not started: ${e}`));
+    this.script(`closed.py ${what} not started`, "/bin/sh", ["-c", 'nohup python3 -B "$1" "$2" >/dev/null 2>&1 &', "sh", `${HERDR_DIR}/bin/closed.py`, what]);
   }
 
   // Every 30 s: resume agents that lost their connection (bin/agent-watchdog.py); one run at a time (a Codex
   // restart takes up to ~1 min). Each row it prints is one toast (dropped by quiet-toast).
   watchdog() {
-    if (this.watching || !HERDR_DIR) return;
-    this.watching = true;
-    exec(`${HERDR_DIR}/bin/agent-watchdog.py`, ["--json"], { cwd: HERDR_DIR })
-      .then((r) => {
-        if (r.code !== 0) { console.log(`tab-namer: watchdog failed (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`); return; }
-        let rows = [];
-        try { rows = JSON.parse(r.stdout || "[]"); } catch { return; }
-        for (const row of rows) {
-          notify({
-            title: row.ok ? "Agent reconnected" : "Agent lost its connection",
-            body: `${row.where}: ${row.note}`,
-            level: row.ok ? "success" : "warning",
-          });
-        }
-      })
-      .catch((e) => console.log(`tab-namer: watchdog failed: ${e}`))
-      .finally(() => { this.watching = false; });
+    if (!HERDR_DIR) return;
+    this.single("watchdog", async () => {
+      const r = await this.script("watchdog failed", `${HERDR_DIR}/bin/agent-watchdog.py`, ["--json"]);
+      let rows = [];
+      try { rows = JSON.parse(r?.stdout || "[]"); } catch { return; }
+      for (const row of rows) {
+        notify({
+          title: row.ok ? "Agent reconnected" : "Agent lost its connection",
+          body: `${row.where}: ${row.note}`,
+          level: row.ok ? "success" : "warning",
+        });
+      }
+    });
   }
 
   // bin/restore.sh hands the saved space order back in data/tab-namer/space-order.json = { "names": [...] } (SPACE ORDER,
   // tab-pins.js): used only when the shared order is empty (a fresh install or a reset shared.json), then the file is dropped.
   adoptOrder() {
-    if (this.adopting) return;
-    this.adopting = true;
-    const path = `${home()}/.config/herdr-app/data/tab-namer/space-order.json`;
-    readTextFile(path)
-      .then((text) => {
-        if (!text) return;
-        let want = {};
-        try { want = JSON.parse(text) || {}; } catch { want = {}; }
-        const next = adoptSpaceOrder(want.names);
-        if (next) setShared(SPACE_ORDER, next);
-        console.log(`tab-namer: space order ${next ? `taken from the restore (${next.length})` : "kept"}`);
-        return exec("rm", ["-f", path]);
-      })
-      .catch(() => {})
-      .finally(() => { this.adopting = false; });
+    this.handedBack("space-order.json", (want) => {
+      const next = adoptSpaceOrder(want.names);
+      if (next) setShared(SPACE_ORDER, next);
+      return `space order ${next ? `taken from the restore (${next.length})` : "kept"}`;
+    });
   }
 
   // bin/restore.sh asks for pins in data/tab-namer/repin.json = { "<tab id>": "<space id>" } (new ids of the
   // tabs that were pinned): add them to the shared pins, then drop the file.
   repin() {
-    if (this.repinning) return;
-    this.repinning = true;
-    const path = `${home()}/.config/herdr-app/data/tab-namer/repin.json`;
-    readTextFile(path)
-      .then((text) => {
-        if (!text) return;
-        let want = {};
-        try { want = JSON.parse(text) || {}; } catch { want = {}; }
-        const ids = new Set(spaces().flatMap((s) => s.tabs.map((c) => c.id)));
-        const add = Object.fromEntries(Object.entries(want).filter(([id]) => ids.has(id)));
-        if (Object.keys(add).length) setShared(PINS, { ...pins(), ...add });
-        console.log(`tab-namer: re-pinned ${Object.keys(add).length} tab(s) after a restore`);
-        return exec("rm", ["-f", path]);
-      })
-      .catch(() => {})
-      .finally(() => { this.repinning = false; });
+    this.handedBack("repin.json", (want) => {
+      const ids = new Set(spaces().flatMap((s) => s.tabs.map((c) => c.id)));
+      const add = Object.fromEntries(Object.entries(want).filter(([id]) => ids.has(id)));
+      if (Object.keys(add).length) setShared(PINS, { ...pins(), ...add });
+      return `re-pinned ${Object.keys(add).length} tab(s) after a restore`;
+    });
+  }
+
+  handedBack(file, take) {
+    return this.single(file, async () => {
+      const path = `${dataDir()}/${file}`;
+      const text = await readTextFile(path).catch(() => null);
+      if (!text) return;
+      let want = {};
+      try { want = JSON.parse(text) || {}; } catch { want = {}; }
+      console.log(`tab-namer: ${take(want)}`);
+      await removeFile(path);
+    });
+  }
+
+  requests(kind, pattern, take) {
+    return this.single(`${kind} requests`, async () => {
+      const dir = `${dataDir()}/${kind}`;
+      const names = (await namesIn(dir)).filter((n) => pattern.test(n));
+      if (!names.length) return;
+      const [done, waiting] = await take(names, dir);
+      const remove = (list) => Promise.all(list.map((n) => removeFile(`${dir}/${n}`)));
+      await remove(done);
+      if (!waiting.length) return;
+      const old = (await exec("find", [dir, "-type", "f", "-mmin", "+1", "-exec", "basename", "{}", ";"])).stdout.split("\n");
+      await remove(waiting.filter((n) => old.includes(n)));
+    });
   }
 
   // PLANS ON BY DEFAULT (AGENTS.md, AUTO-APPROVE PLANS): bin/session.py plans-on (the user asked to turn a terminal's
@@ -928,115 +926,65 @@ export default class TabNamer extends View {
   // Each file is used once: removed right after its drop (so a later button click or plans-off is never undone), at once
   // when a plans-off request for the same terminal is pending (the newer request; session.py removes the other file
   // when it writes one), and after a minute when its terminal is not live. Runs after adoptPlansOff (adoptPlans).
-  async adoptPlansOn() {
-    if (this.adoptingOn) return;
-    this.adoptingOn = true;
-    try {
-      const base = `${home()}/.config/herdr-app/data/tab-namer`;
-      const dir = `${base}/plans-on`;
-      let want;
-      try { want = planOffRequests((await exec("ls", [dir])).stdout); } catch { return; }
-      if (!want.length) return;
-      let alive;
-      try { alive = new Set(terminals().filter((x) => !x?.state || x.state === "live").map((x) => x?.address).filter(Boolean)); } catch { return; }
-      if (!alive.size) return;
-      let offWanted = new Set();
-      try { offWanted = new Set(planOffRequests((await exec("ls", [`${base}/plans-off`])).stdout)); } catch { /* no plans-off dir */ }
-      const done = want.filter((a) => offWanted.has(a));
-      const ready = want.filter((a) => alive.has(a) && !offWanted.has(a));
+  adoptPlansOn() {
+    return this.requests("plans-on", PLAN_OFF_ADDRESS, async (want) => {
+      const alive = liveAddresses(listedTerminals());
+      if (!alive.size) return [[], []];
+      const offWanted = await namesIn(`${dataDir()}/plans-off`);
       const off = plansOff();
-      const drop = ready.filter((a) => off.has(a));
+      const drop = want.filter((a) => alive.has(a) && !offWanted.includes(a) && off.has(a));
       if (drop.length) {
         setShared(AUTO_PLANS_OFF, [...off].filter((a) => !drop.includes(a)));
         console.log(`tab-namer: auto-approve plans back on for ${drop.join(", ")}`);
       }
-      done.push(...ready);
-      try { done.push(...planOffRequests((await exec("find", [dir, "-type", "f", "-mmin", "+1", "-exec", "basename", "{}", ";"])).stdout).filter((a) => !alive.has(a))); } catch { /* next scan */ }
-      if (done.length) await exec("rm", ["-f", ...[...new Set(done)].map((a) => `${dir}/${a}`)]);
-    } catch (e) {
-      console.log(`tab-namer: plans-on requests failed: ${e}`);
-    } finally {
-      this.adoptingOn = false;
-    }
+      return [want.filter((a) => alive.has(a) || offWanted.includes(a)), want.filter((a) => !alive.has(a))];
+    });
   }
 
   // SPACE PRIORITIES from a script: bin/space-priority.py set leaves one file per space in
   // data/tab-namer/space-priority/<space id> (`1` ... `5` or `none`); apply it as the right-click menu does
   // (setSpacePriority), then remove the file. A file whose space is not open is dropped after a minute.
-  async adoptSpacePriorities() {
-    if (this.adoptingPriorities) return;
-    this.adoptingPriorities = true;
-    try {
-      const dir = `${home()}/.config/herdr-app/data/tab-namer/space-priority`;
-      let names;
-      try { names = (await exec("ls", [dir])).stdout.split("\n").filter((n) => /^[A-Za-z0-9_-]+$/.test(n)); } catch { return; }
-      if (!names.length) return;
+  adoptSpacePriorities() {
+    return this.requests("space-priority", /^[\w-]+$/, async (names, dir) => {
+      const read = async (id) => ((await readTextFile(`${dir}/${id}`)) ?? "").trim().toLowerCase();
       const all = spaces().filter((s) => !s.machine);
-      const done = [];
       const seen = new Map(); // id -> the text applied: a newer request written meanwhile is kept for the next scan
       for (const id of names) {
         const space = all.find((s) => s.id === id);
         if (!space) continue;
         let text = "";
-        try { text = ((await readTextFile(`${dir}/${id}`)) ?? "").trim().toLowerCase(); } catch { continue; }
+        try { text = await read(id); } catch { continue; }
         seen.set(id, text);
         const p = /^[1-5]$/.test(text) ? Number(text) : text === "none" ? null : undefined;
-        if (p !== undefined) {
-          setSpacePriority(space, p, spaces());
-          console.log(`tab-namer: space ${space.name} priority ${p ? `P${p}` : "cleared"} (space-priority.py)`);
-        }
-        done.push(id);
+        if (p === undefined) continue;
+        setSpacePriority(space, p, spaces());
+        console.log(`tab-namer: space ${space.name} priority ${p ? `P${p}` : "cleared"} (space-priority.py)`);
       }
-      if (names.length > done.length) {
-        try { done.push(...(await exec("find", [dir, "-type", "f", "-mmin", "+1", "-exec", "basename", "{}", ";"])).stdout.split("\n").filter((n) => /^[A-Za-z0-9_-]+$/.test(n) && !done.includes(n))); } catch { /* next scan */ }
-      }
-      const gone = [];
-      for (const n of done) {
-        if (seen.has(n)) {
-          let now = null;
-          try { now = ((await readTextFile(`${dir}/${n}`)) ?? "").trim().toLowerCase(); } catch { /* gone: rm -f is a no-op */ }
-          if (now !== null && now !== seen.get(n)) continue;
-        }
-        gone.push(n);
-      }
-      if (gone.length) await exec("rm", ["-f", ...gone.map((n) => `${dir}/${n}`)]);
-    } catch (e) {
-      console.log(`tab-namer: space-priority requests failed: ${e}`);
-    } finally {
-      this.adoptingPriorities = false;
-    }
+      const done = [];
+      for (const [id, text] of seen) if ((await read(id).catch(() => text)) === text) done.push(id);
+      return [done, names.filter((id) => !seen.has(id))];
+    });
   }
 
   // The two request kinds, one after the other, so their reads and writes never interleave.
-  async adoptPlans() {
-    if (this.adoptingPlans) return;
-    this.adoptingPlans = true;
-    try {
+  adoptPlans() {
+    return this.single("plans", async () => {
       await this.adoptPlansOff();
       await this.adoptPlansOn();
-    } finally {
-      this.adoptingPlans = false;
-    }
+    });
   }
 
   // REVIEW THE PLAN FIRST: bin/session.py plans-off (an Orchestrator's spawn with a plan the user reviews) asks for
   // auto-approve off with a file per terminal in data/tab-namer/plans-off; add those addresses to shared
   // herdr-plans.off (the pane header button then shows off). A file goes only once shared.json holds its address
   // (agent-notify.py reads the file until then, so no plan slips through) or its terminal is gone.
-  async adoptPlansOff() {
-    if (this.adoptingOff) return;
-    this.adoptingOff = true;
-    try {
-      const dir = `${home()}/.config/herdr-app/data/tab-namer/plans-off`;
-      let want;
-      try { want = planOffRequests((await exec("ls", [dir])).stdout); } catch { return; }
-      if (!want.length) return;
+  adoptPlansOff() {
+    return this.requests("plans-off", PLAN_OFF_ADDRESS, async (want) => {
       // Only terminals the app lists already: one adopted earlier would be pruned again (prunePlansOff) and its
       // file dropped. A request waits until its terminal shows; one older than a minute whose terminal never showed
       // (or is gone) is dropped.
-      let alive;
-      try { alive = new Set(terminals().filter((x) => !x?.state || x.state === "live").map((x) => x?.address).filter(Boolean)); } catch { return; }
-      if (!alive.size) return;
+      const alive = liveAddresses(listedTerminals());
+      if (!alive.size) return [[], []];
       const ready = want.filter((a) => alive.has(a));
       const off = plansOff();
       const add = ready.filter((a) => !off.has(a));
@@ -1046,16 +994,8 @@ export default class TabNamer extends View {
       }
       let saved = new Set();
       try { saved = planOffSet(JSON.parse((await readTextFile(`${home()}/.config/herdr-app/shared.json`)) ?? "{}")?.[AUTO_PLANS_OFF]); } catch { /* not written yet */ }
-      const done = ready.filter((a) => saved.has(a));
-      if (want.length > ready.length) {
-        try { done.push(...planOffRequests((await exec("find", [dir, "-type", "f", "-mmin", "+1", "-exec", "basename", "{}", ";"])).stdout).filter((a) => !alive.has(a))); } catch { /* next scan */ }
-      }
-      if (done.length) await exec("rm", ["-f", ...done.map((a) => `${dir}/${a}`)]);
-    } catch (e) {
-      console.log(`tab-namer: plans-off requests failed: ${e}`);
-    } finally {
-      this.adoptingOff = false;
-    }
+      return [ready.filter((a) => saved.has(a)), want.filter((a) => !alive.has(a))];
+    });
   }
 
   // Pinned tabs first: move them back when something else moved them (asked once per order).
@@ -1082,9 +1022,9 @@ export default class TabNamer extends View {
   // Herdr's localeCompare compares character codes ("[" < "_"), hence the name key. Asked once per wanted order, so a
   // move Herdr refuses is not retried every scan.
   keepSpaceOrder() {
-    const respaced = respacePins();
-    if (respaced) setShared(SPACE_PINS, respaced);
     const all = spaces();
+    const respaced = respacePins(all);
+    if (respaced) setShared(SPACE_PINS, respaced);
     const reprioritized = respacePriorities(all); // SPACE PRIORITIES
     if (reprioritized) setShared(SPACE_PRIORITY, reprioritized);
     const prio = spacePriorities(all);
@@ -1113,7 +1053,7 @@ export default class TabNamer extends View {
       return a.index - b.index;
     };
     const want = [...all].sort(cmp);
-    const now = spaces().map((s) => s.id).join(",");
+    const now = all.map((s) => s.id).join(",");
     const wanted = want.map((s) => s.id).join(",");
     if (now === wanted) { this.spaceOrder = ""; return; }
     if (this.spaceOrder === wanted) return;
@@ -1132,8 +1072,7 @@ export default class TabNamer extends View {
     try {
       run(command, { id, name });
       this.asked[id] = name;
-      this.last = `${label} -> ${name}`;
-      console.log(`tab-namer: ${this.last}`);
+      console.log(`tab-namer: ${label} -> ${name}`);
     } catch (e) {
       console.log(`tab-namer: ${command} failed for ${id}: ${e}`);
     }

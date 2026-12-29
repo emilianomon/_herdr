@@ -402,16 +402,6 @@ test("agentNotify: auto-approve turned off while a call is queued: the call runs
   }
 });
 
-// REVIEW DIALOG / QUESTIONS FEED / PANEL VIEWS (references/panels.md): the older commands of Cmd+Shift+R / E / F (PANEL KEYS) run herdr-tabs toggle-review /
-// toggle-questions / toggle-feedbacks, which open the item in its view (contained or the dialog) and close it again (check-tabs.cjs).
-test("PANEL KEYS: the older review / questions / feedbacks commands still go to herdr-tabs", () => {
-  const main = fs.readFileSync(`${__dirname}/main.js`, "utf8");
-  assert.match(main, /if \(c === "questions"\) run\("herdr-tabs\.toggle-questions"\);/);
-  assert.match(main, /if \(c === "review"\) run\("herdr-tabs\.toggle-review"\);/);
-  assert.match(main, /if \(c === "feedbacks"\) run\("herdr-tabs\.toggle-feedbacks"\);/);
-  assert.doesNotMatch(main, /openReview|toggleQuestions/);
-});
-
 // QUESTION OWNERS (references/system.md, HELD CHILD NOTES): an agent whose parent is gone reports to its owner.
 function adoptedFixture() {
   const f = orderFixture({}, [["s1", "[acme1] one"]]);

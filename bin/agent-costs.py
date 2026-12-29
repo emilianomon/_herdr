@@ -24,6 +24,7 @@ reads only what was appended since the cache was saved. Files not changed within
 reach tens of MB and reading a few minutes of transcripts again is quick, so it is saved at most every SAVE_EVERY s
 (SAVE_BYTES).
 """
+import gc
 import json
 import os
 import re
@@ -281,17 +282,6 @@ def scan(files, cache, cutoff, reader):
     return read
 
 
-def add_use(models, model, cost, used):
-    """Adds one entry to `models` (model -> its totals). cost: USD, None without a price."""
-    m = models.setdefault(model, {"model": model, "cost": 0.0, "input": 0, "output": 0, "cache_write": 0, "cache_read": 0, "priced": True})
-    if cost is None:
-        m["priced"] = False
-    else:
-        m["cost"] += cost
-    for key, tokens in zip(("input", "output", "cache_write", "cache_read"), used):
-        m[key] += tokens
-
-
 def provider_report(models):
     """The answer's part of one provider, None without tokens."""
     rows = [m for m in models.values() if m["input"] + m["output"] + m["cache_write"] + m["cache_read"] > 0]
@@ -307,30 +297,39 @@ def provider_report(models):
 
 def reports(cache, spans, now):
     """{days: {provider: its part}} of the last `days` days for each of `spans`, in one pass over the entries."""
+    spans = sorted(spans, reverse=True)
     periods = [(now - days * 86400, {"claude": {}, "codex": {}}) for days in spans]
 
-    def count(provider, stamp, model, cost, used):
-        for start, models in periods:
-            if start <= stamp <= now:
-                add_use(models[provider], model, cost, used)
+    def count(provider, stamp, model, cost, inp, out, written, read):
+        if stamp > now:
+            return
+        for start, found in periods:
+            if stamp < start:
+                return
+            m = found[provider].get(model)
+            if not m:
+                m = found[provider][model] = {"model": model, "cost": 0.0, "input": 0, "output": 0, "cache_write": 0, "cache_read": 0, "priced": True}
+            if cost is None:
+                m["priced"] = False
+            else:
+                m["cost"] += cost
+            m["input"] += inp
+            m["output"] += out
+            m["cache_write"] += written
+            m["cache_read"] += read
 
     # Claude: one entry per message across all files.
     seen = {}
     for state in cache["files"].values():
-        if state["kind"] != "claude":
-            continue
         for k, e in state.get("entries", {}).items():
             if k not in seen or e[3] > seen[k][3]:
                 seen[k] = e
-    for e in seen.values():
-        count("claude", e[0], e[1], claude_cost(e), (e[2], e[3], e[4] + e[5], e[6]))
-    for state in cache["files"].values():
-        if state["kind"] != "codex":
-            continue
         for k, (inp, cached, written, out) in state.get("sums", {}).items():
             stamp, model, long = k.split("|")
             count("codex", float(stamp), model, codex_cost(model, long == "1", inp, cached, written, out),
-                  (max(0, inp - cached - written), out, written, cached))
+                  max(0, inp - cached - written), out, written, cached)
+    for e in seen.values():
+        count("claude", e[0], e[1], claude_cost(e), e[2], e[3], e[4] + e[5], e[6])
     return {days: {provider: part for provider, rows in models.items() if (part := provider_report(rows))}
             for days, (_, models) in zip(spans, periods)}
 
@@ -410,11 +409,12 @@ def self_test():
         haiku_cost = 0.2 * 0.5 + 1 * 2.5  # long-context rates
         assert abs(c["total"] - (opus_cost + haiku_cost)) < 1e-6, c
         assert [m["model"] for m in c["models"]] == ["claude-opus-5-5", "claude-haiku-5-5", "claude-new-9"], c
-        assert c["models"][0]["output"] == 100_000 and c["unpriced"] == ["claude-new-9"], c
+        tokens = lambda m: [m[k] for k in ("input", "output", "cache_write", "cache_read")]
+        assert tokens(c["models"][0]) == [1_000_000, 100_000, 2_000_000, 1_000_000] and c["unpriced"] == ["claude-new-9"], c
         x = r["codex"]
         # 1M input > 272K: long-context rates (4 / 0.20 / 15); uncached = input - cached.
         assert abs(x["total"] - (0.5 * 4 + 0.5 * 0.2 + 0.1 * 15)) < 1e-6, x
-        assert x["unpriced"] == ["gpt-9"], x
+        assert tokens(x["models"][0]) == [500_000, 100_000, 0, 500_000] and x["unpriced"] == ["gpt-9"], x
         # Second run reads only appended lines: an append adds, nothing doubles.
         with open(f"{proj}/a.jsonl", "a") as f:
             f.write(msg("m6", "claude-sonnet-5-5", {"input_tokens": 1_000_000, "output_tokens": 0}) + "\n")
@@ -515,6 +515,7 @@ def main(argv):
             days = max(1, int(argv[i + 1])); i += 2
         else:
             i += 1
+    gc.disable()
     print(json.dumps(run(days), separators=(",", ":")))
 
 

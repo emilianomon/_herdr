@@ -36,8 +36,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import session as S  # noqa: E402
+from agent_facts import newest_entries  # noqa: E402
 
-TAIL = 2 * 1024 * 1024
 SCREEN_TAIL = 12
 SENDABLE = ("idle", "done", "error")
 JOB_CHECKS = 3  # seconds a parked job gets to show it took the message
@@ -51,29 +51,6 @@ TRY_AGAIN = re.compile(r"try again at ([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th)?,
 SCREEN_LIMIT = re.compile(r"(?i)hit your (?:[\w-]+ )?(?:usage )?limit|usage limit (?:reached|exceeded)")
 CUT_ERRORS = {"connection_failed", "computer_slept", "stream_idle_timeout"}  # Claude's apiError of a lost connection
 ERROR_CODE = re.compile(r"\(([A-Z][A-Z_]{3,})\)")
-
-
-def tail_entries(path):
-    """The JSON lines of a file's last TAIL bytes (a cut first line is dropped)."""
-    try:
-        size = os.path.getsize(path)
-        with open(path, "rb") as f:
-            f.seek(max(0, size - TAIL))
-            data = f.read().decode("utf-8", "replace")
-    except OSError:
-        return []
-    lines = data.splitlines()
-    if size > TAIL and lines:
-        lines = lines[1:]
-    out = []
-    for line in lines:
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(d, dict):
-            out.append(d)
-    return out
 
 
 def text_of(content):
@@ -101,19 +78,28 @@ def clock_after(at, hour, minute, ampm):
     return t.timestamp()
 
 
+def after_last_turn(path):
+    """The entries of a Claude transcript after its last prompt or normal reply, in file order."""
+    entries = []
+    for d in newest_entries(path):
+        if d.get("isSidechain"):
+            continue
+        kind, content = d.get("type"), (d.get("message") or {}).get("content")
+        if kind == "user" and not d.get("isMeta") and S.prompt_text(content):
+            break
+        if kind == "assistant" and d.get("apiError") != "usage_limit_reached" and not d.get("isApiErrorMessage"):
+            break
+        entries.append(d)
+    return entries[::-1]
+
+
 def claude_limit(path):
     """The limit that ended a Claude transcript, else None."""
     state = None
-    for d in tail_entries(path):
-        if d.get("isSidechain"):
-            continue
-        kind, msg = d.get("type"), d.get("message") or {}
-        if kind == "user":
-            if not d.get("isMeta") and S.prompt_text(msg.get("content")):
-                state = None
-        elif kind == "assistant":
-            text = text_of(msg.get("content"))
-            if d.get("apiError") == "usage_limit_reached" or (d.get("isApiErrorMessage") and KIND.search(text)):
+    for d in after_last_turn(path):
+        if d.get("type") == "assistant":
+            text = text_of((d.get("message") or {}).get("content"))
+            if d.get("apiError") == "usage_limit_reached" or KIND.search(text):
                 q = d.get("quotaLimits") or (d.get("apiErrorParams") or {}).get("rate_limit_info") or {}
                 state = state or {"cause": "limit", "auto": None, "reset": None, "kind": "usage limit"}
                 state["at"] = epoch(d.get("timestamp"))
@@ -122,9 +108,7 @@ def claude_limit(path):
                 m = KIND.search(text)
                 if m:
                     state["kind"] = m.group(1)
-            elif not d.get("isApiErrorMessage"):
-                state = None
-        elif kind == "system":
+        elif d.get("type") == "system":
             text = text_of(d.get("content"))
             if text.startswith("Usage limit reached"):
                 at = epoch(d.get("timestamp"))
@@ -141,22 +125,13 @@ def claude_limit(path):
 
 def claude_cut(path):
     """The lost connection that cut a Claude transcript's last turn, else None."""
-    state = None
-    for d in tail_entries(path):
-        if d.get("isSidechain"):
-            continue
-        kind, msg = d.get("type"), d.get("message") or {}
-        if kind == "user":
-            if not d.get("isMeta") and S.prompt_text(msg.get("content")):
-                state = None
-        elif kind == "assistant":
-            text = text_of(msg.get("content"))
-            state = None
-            if d.get("isApiErrorMessage") and (d.get("apiError") in CUT_ERRORS or S.CLAUDE_CUT.search(text)):
-                m = ERROR_CODE.search(text)
-                state = {"cause": "connection", "kind": "lost connection" + (f" ({m.group(1)})" if m else ""),
-                         "auto": None, "reset": None, "at": epoch(d.get("timestamp"))}
-    return state
+    reply = next((d for d in reversed(after_last_turn(path)) if d.get("type") == "assistant"), {})
+    text = text_of((reply.get("message") or {}).get("content"))
+    if not reply.get("isApiErrorMessage") or (reply.get("apiError") not in CUT_ERRORS and not S.CLAUDE_CUT.search(text)):
+        return None
+    m = ERROR_CODE.search(text)
+    return {"cause": "connection", "kind": "lost connection" + (f" ({m.group(1)})" if m else ""), "auto": None,
+            "reset": None, "at": epoch(reply.get("timestamp"))}
 
 
 def claude_stop(path):
@@ -177,24 +152,18 @@ def codex_reset(message):
 
 def codex_limit(path):
     """The limit that ended a Codex rollout's last turn, else None."""
-    state = None
-    for d in tail_entries(path):
+    for d in newest_entries(path):
         kind, p = d.get("type"), d.get("payload") or {}
-        if kind == "turn_context":
-            state = None
-        elif kind == "response_item" and p.get("type") == "message" and p.get("role") == "user":
-            state = None
-        elif kind == "event_msg":
-            pt = p.get("type")
-            if pt in ("task_started", "user_message"):
-                state = None
-            elif pt == "task_complete":
-                err = p.get("error") or {}
-                state = None
-                if err.get("codex_error_info") == "usage_limit_exceeded":
-                    state = {"cause": "limit", "auto": None, "kind": "usage limit", "at": epoch(d.get("timestamp")),
-                             "reset": codex_reset(err.get("message"))}
-    return state
+        if kind == "event_msg" and p.get("type") == "task_complete":
+            err = p.get("error") or {}
+            if err.get("codex_error_info") != "usage_limit_exceeded":
+                return None
+            return {"cause": "limit", "auto": None, "kind": "usage limit", "at": epoch(d.get("timestamp")),
+                    "reset": codex_reset(err.get("message"))}
+        if (kind == "turn_context" or (kind == "event_msg" and p.get("type") in ("task_started", "user_message"))
+                or (kind == "response_item" and p.get("type") == "message" and p.get("role") == "user")):
+            return None
+    return None
 
 
 def screen_limit(screen):
@@ -210,14 +179,7 @@ def screen_limit(screen):
 
 
 def harness(g):
-    exe = S.exe_of(g)
-    if not exe:
-        return None
-    app = (g.get("status") or {}).get("app") or ""
-    for kind, app_name in (("claude", "claude-code"), ("codex", "codex")):
-        if exe == kind or (app == app_name and exe not in S.SHELLS):
-            return kind
-    return None
+    return S.agent_exe(g) if S.exe_of(g) else None
 
 
 def read_screen(addr):
@@ -325,10 +287,11 @@ def scan(only=None, cuts=False):
         addrs = [a for a in addrs if a in only or next((t.get("name") for t in live if t.get("address") == a), None) in only]
 
     unread = []
+    [found] = S.hc_ask(addrs, "terminal.get")
 
     def one(addr):
         try:
-            g = S.hc_get(addr)
+            g = found.get(addr) or S.hc_get(addr)
             if not g:
                 unread.append(addr)
                 return None

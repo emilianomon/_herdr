@@ -6,28 +6,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const { integration } = require("../integration-fixture.cjs");
+const { integration, element, nodes } = require("../integration-fixture.cjs");
 
 const strip = (file) => fs.readFileSync(path.join(__dirname, file), "utf8")
   .replace(/^import .*;.*$/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
-
-function element() {
-  const node = { key: null, items: [], handlers: {}, style: {} };
-  const proxy = new Proxy(node, { get(target, key) {
-    if (key in target) return target[key];
-    return (...args) => {
-      if (key === "when") { if (args[0]) args[1](proxy); }
-      else if (key === "child") node.items.push(args[0]);
-      else if (key === "children") node.items.push(...args[0]);
-      else if (key === "id") node.key = args[0];
-      else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
-      else node.style[key] = args;
-      return proxy;
-    };
-  } });
-  return proxy;
-}
-const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? []).flatMap(nodes)];
 
 const m = { size: null, closed: [], input: {}, value: "" };
 const ctx = vm.createContext({
@@ -189,6 +171,70 @@ test("New Orchestrator runs the Cmd+Shift+O command and keeps the default agent 
     ctx.setDefaultAgent = setDefault;
     m.value = "";
   }
+});
+
+test("every row that can be picked has its id and look, lights up when selected and goes where it says", () => {
+  const spaces = ctx.spaces, theme = ctx.theme;
+  ctx.spaces = () => [...spaces(), { id: "s2", name: "quiet", status: null, active: false, tabs: [{ id: "c2", name: "shell", active: false }] }];
+  ctx.theme = () => ({ hover: "hover", muted: "muted", foreground: "front", dim: "dim" });
+  try {
+    const search = picker();
+    search.machines = ["m1"];
+    search.showEarlier = true;
+    const look = {};
+    for (const p of [search, picker("actions")]) {
+      const went = [];
+      p.go = (r) => went.push(r);
+      for (const [i, r] of picks(p).entries()) {
+        p.at = i;
+        const list = nodes(p.render()).find((n) => n.key === "pk-list");
+        const lit = list.items.filter((n) => n.key && n.style.bg);
+        assert.equal(lit.length, 1);
+        const { key, style, handlers } = lit[0];
+        if (key === "pk-earlier") continue;
+        assert.deepEqual([style.bg, style.mx, style.px, style.h, style.rounded, style.items_center, style.cursor_pointer], [["hover"], [4], [10], [32], [7], [], []], key);
+        const over = [];
+        style.hover[0]({ bg: (color) => over.push(color) });
+        assert.deepEqual(over, ["hover"]);
+        handlers.on_click();
+        assert.deepEqual(went.pop(), r, key);
+        look[r.kind === "action" ? "pk-act" : key] = [style.gap[0], style.text_color?.[0], style.mt?.[0]];
+      }
+    }
+    assert.deepEqual(look, {
+      "pk-go-s1": [10, undefined, undefined], "pk-go-s2": [10, undefined, undefined], "pk-c1": [10, undefined, undefined], "pk-c2": [10, undefined, undefined],
+      "pk-new": [8, "muted", 4], "pk-space-here": [8, "muted", undefined], "pk-space-m1": [8, "muted", undefined], "pk-act": [10, "front", undefined],
+    });
+  } finally { Object.assign(ctx, { spaces, theme }); }
+});
+
+async function opened(mode) {
+  const jobs = [], asked = [], saved = { hc: ctx.hc, knownAgents: ctx.knownAgents };
+  let draws = 0;
+  ctx.hc = async (args) => (asked.push(args.join(" ")), { code: 0, stdout: JSON.stringify({ machines: [
+    { name: "m1", state: "connected" }, { name: "m2", state: "offline" }, { name: "m3", state: "connected", temporary: true }] }) });
+  ctx.knownAgents = async ({ on }) => (asked.push(`agents of ${on}`), [{ key: "claude", installed: true, run: ["claude", "--fast"], icon: "claude.svg" }]);
+  try {
+    const p = picker(mode, (fn) => jobs.push(fn({ notify() { draws++; } })));
+    await Promise.all(jobs);
+    return { p, asked, draws };
+  } finally { Object.assign(ctx, saved); }
+}
+
+test("Cmd+P offers a new space on each connected machine; Cmd+Shift+P starts an agent the way the app knows it", async () => {
+  const { p, ...search } = await opened("search");
+  assert.deepEqual(search, { asked: ["machine ls --json"], draws: 1 });
+  assert.deepEqual([...p.rows().filter((r) => r.kind === "space").map((r) => r.machine)], [null, "m1"]);
+  const { p: acts, ...actions } = await opened("actions");
+  assert.deepEqual(actions, { asked: ["agents of null"], draws: 1 });
+  const ran = [];
+  ctx.run = (...args) => ran.push(args);
+  try { acts.act({ agent: "claude", fallback: ["herdr-claude"] }); } finally { ctx.run = () => {}; }
+  assert.deepEqual(JSON.parse(JSON.stringify(ran)), [["tab.new", { argv: ["herdr-claude", "--fast"] }]]);
+  assert.equal(acts.actIcon({}, { agent: "claude" }).asset, "claude.svg");
+  const spaces = ctx.spaces;
+  ctx.spaces = () => spaces().map((s) => ({ ...s, machine: "m1" }));
+  try { assert.ok((await opened("actions")).asked.includes("agents of m1")); } finally { ctx.spaces = spaces; }
 });
 
 // REVIEW DIALOG / PANEL VIEWS: "Review changes", "Answer questions", "Open feedbacks" and "Open notes" run

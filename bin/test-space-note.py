@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -102,11 +103,33 @@ class OneNote(Base):
     def test_crlf_and_mode_kept(self):
         self.folder.mkdir(parents=True)
         note = self.folder / "note.md"
-        note.write_bytes(b"keep\r\nme\r\n")
+        note.write_bytes("keep\r\nJó ✓\r\n".encode("utf-8"))
         os.chmod(note, 0o600)
-        self.run_cli("append", "new")
-        self.assertEqual(note.read_bytes(), b"keep\r\nme\r\n\nnew\n")
+        self.run_cli("append", "ação 🔧")
+        self.assertEqual(note.read_bytes(), "keep\r\nJó ✓\r\n\nação 🔧\n".encode("utf-8"))
         self.assertEqual(os.stat(note).st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(f.name for f in self.folder.iterdir()), [".lock", "note.md"])
+
+    def test_a_new_note_can_be_read_by_others_and_a_failed_write_keeps_the_text(self):
+        self.run_cli("append", "one")
+        note = self.folder / "note.md"
+        self.assertEqual(os.stat(note).st_mode & 0o777, 0o644)
+        self.assertEqual(self.run_cli("append", "broken \ud800")[0], 1)
+        os.chmod(note, 0o400)
+        with patch("os.replace", side_effect=OSError("disk full")):
+            code, _, err = self.run_cli("append", "two")
+        self.assertEqual((code, err, self.note()), (1, "space-note: disk full\n", "one\n"))
+        self.assertEqual(sorted(f.name for f in self.folder.iterdir()), [".lock", "note.md"])
+        self.run_cli("append", "three")
+        self.assertEqual(self.note(), "one\n\nthree\n")
+
+    def test_the_language_settings_do_not_matter(self):
+        code = ("import importlib.util, sys\nspec = importlib.util.spec_from_file_location('note', sys.argv[1])\n"
+                "note = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(note)\n"
+                "with note.writer():\n    note.write_note(lambda current: 'a\\u00e7\\u00e3o \\u2713\\n')\n")
+        env = {**os.environ, "HERDR_APP_HOME": N.S.APP_HOME, "LC_ALL": "en_US.ISO8859-1"}
+        subprocess.run([sys.executable, "-B", "-c", code, spec.origin], env=env, check=True)
+        self.assertEqual((self.folder / "note.md").read_bytes(), "ação ✓\n".encode("utf-8"))
 
 
 class Migrate(Base):

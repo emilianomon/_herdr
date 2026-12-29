@@ -166,24 +166,9 @@ def adopt(found):
             mark_started(card, found[card["id"]])
 
 
-def fields_of(data, some=False):
-    if not isinstance(data, dict):
-        raise ValueError("a card is a JSON object")
-    unknown = set(data) - set(LIMITS) - {"links"}
-    if unknown:
-        raise ValueError(f"unknown field: {', '.join(sorted(unknown))}")
-    out = {k: C.clean(k, data.get(k), n, k in REQUIRED) for k, n in LIMITS.items() if k in data or not some}
-    out.update({k: " ".join(out[k].split()) for k in ONE_LINE if k in out})
-    if "links" in data or not some:
-        out["links"] = C.clean_links(data.get("links"))
-    if not out:
-        raise ValueError("nothing to change")
-    return out
-
-
 def post(data):
     """(card, True when new)."""
-    fields = fields_of(data)
+    fields = C.clean_fields(data, LIMITS, REQUIRED, ONE_LINE)
     caller()
     with lock():
         there = [c for c in cards() if c["state"] != "declined"]
@@ -199,7 +184,7 @@ def post(data):
 
 
 def update(cid, data):
-    fields = fields_of(data, some=True)
+    fields = C.clean_fields(data, LIMITS, REQUIRED, ONE_LINE, some=True)
     caller()
     with lock():
         card = load(cid)
@@ -357,10 +342,6 @@ def retry(cid):
 
 # ---------------------------------------------------------------- the worker
 
-def worker_lock():
-    return C.worker_lock(DIR)
-
-
 def start_worker():
     C.start_worker(__file__)
 
@@ -426,38 +407,13 @@ def attempt(cid, addr, live):
 
 def deliver():
     """Send the waiting answers, oldest first, until none is left or the permanent Orchestrator is missing (its return
-    starts a scan, which starts a worker). One held just as the worker ends is picked up by the next look (`again`)."""
-    again = True
-    while again:
-        with worker_lock() as mine:
-            if not mine:
-                return
-            work()
-        try:
-            again = bool(waiting()) and bool(overseer_of(live_rows()))
-        except HcDown:
-            return
+    starts a scan, which starts a worker)."""
+    C.deliver(DIR, waiting, step, overseer_of)
 
 
-def work():
-    began = answered = time.time()
-    while True:
-        held = waiting()
-        if not held:
-            return
-        try:
-            live = live_rows()
-            answered = time.time()
-        except HcDown:
-            if time.time() - answered > C.HC_DOWN_FOR:
-                return
-            time.sleep(C.POLL)
-            continue
-        addr = overseer_of(live)
-        if not addr:
-            return
-        if attempt(held[0]["id"], addr, live) not in ("sent", None):
-            time.sleep(C.POLL if time.time() - began < C.SLOW_AFTER else C.POLL_SLOW)
+def step(held, live):
+    addr = overseer_of(live)
+    return [attempt(held[0]["id"], addr, live) if addr else "gone"]
 
 
 # ---------------------------------------------------------------- the panel
@@ -486,7 +442,7 @@ def scan():
         held = waiting()
         unsure = any(unsettled(c, addr) for c in cards())
     if held and addr:
-        with worker_lock() as free:
+        with C.worker_lock(DIR) as free:
             pass
         if free:
             start_worker()
@@ -509,13 +465,6 @@ def shown(card, there):
 
 
 # ---------------------------------------------------------------- cli
-
-def read_card(path):
-    if not path:
-        return json.load(sys.stdin)
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="suggestions.py")
@@ -550,11 +499,11 @@ def main(argv=None):
         if a.cmd in panel:
             print(json.dumps(panel[a.cmd](), ensure_ascii=False))
         elif a.cmd == "post":
-            card, new = post(read_card(a.file))
+            card, new = post(C.read_card(a.file))
             print(json.dumps({"id": card["id"], "new": new, "state": card["state"]}) if a.json else
                   f"suggestion {card['id']} {'posted' if new else 'is there already'} ({card['state']})")
         elif a.cmd == "update":
-            card = update(a.id, read_card(a.file))
+            card = update(a.id, C.read_card(a.file))
             print(json.dumps({"id": card["id"], "rev": card["rev"]}) if a.json else f"suggestion {a.id} updated")
         elif a.cmd == "list":
             items = listed()

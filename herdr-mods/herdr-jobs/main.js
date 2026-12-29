@@ -43,8 +43,8 @@ export default class Jobs extends View {
     this.filter = InputState.new({ placeholder: "Search jobs…" });
     this.filter.on("change", (_e, cx) => cx.notify());
     if (this.mode === "controller") {
-      setShared("herdr-jobs.prompt", false);
-      this.refresh(cx, true);
+      this.starting = true;
+      this.refresh(cx);
       cx.timer.every(5000, cx => {
         const visible = panelShows("jobs"); // PANEL OVERLAY: the layout panel or the overlay
         const now = Date.now();
@@ -99,13 +99,16 @@ export default class Jobs extends View {
     };
   }
 
-  refresh(cx, startup = false) {
+  refresh(cx) {
     if (this.busy) return;
+    const startup = Boolean(this.starting);
     this.busy = true;
     cx.spawn(async cx => {
       try {
         const at = Date.now(), due = startup || at - (this.lastTick ?? 0) >= TICK_MS;
-        const data = await api(startup ? "bootstrap" : due ? "tick" : "poll", {}, due ? TICK_TIMEOUT : undefined);
+        const { app_started: appStarted, ...data } = await api(startup ? "bootstrap" : due ? "tick" : "poll", {}, due ? TICK_TIMEOUT : undefined);
+        this.starting = false;
+        if (startup && appStarted !== false) setShared("herdr-jobs.prompt", false);
         if (due) this.lastTick = at; // the tick's start: jobs.py measures continuity between starts
         const current = shared(DATA);
         if (data.revision < current?.revision && this.retryRevision !== current.revision) {

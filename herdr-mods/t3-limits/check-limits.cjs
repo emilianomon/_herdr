@@ -2,41 +2,14 @@
 // node check-limits.cjs: the mod's parsers, picks and rows against small fixtures and a fake machine.
 // No real program runs and nothing reaches the network; every key below is a made-up string.
 const assert = require("node:assert/strict");
-const { integration } = require("../integration-fixture.cjs");
+const { integration, element, nodes, find } = require("../integration-fixture.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 
-function element() {
-  const node = { key: null, items: [], handlers: {}, style: {} };
-  const proxy = new Proxy(node, { get(target, key) {
-    if (key in target) return target[key];
-    return (...args) => {
-      if (key === "when") { if (args[0]) args[1](proxy); }
-      else if (["child", "content", "trigger"].includes(key)) node.items.push(args[0]);
-      else if (key === "children") node.items.push(...args[0]);
-      else if (key === "id") node.key = args[0];
-      else if (key.startsWith("on_")) node.handlers[key] = args[0];
-      else node.style[key] = args;
-      return proxy;
-    };
-  } });
-  return proxy;
-}
-const find = (node, id) => {
-  if (!node || typeof node !== "object") return null;
-  if (node.key === id) return node;
-  for (const c of node.items) { const hit = find(c, id); if (hit) return hit; }
-  return null;
-};
 const texts = (node) => (typeof node === "string" ? [node] : node && typeof node === "object" ? node.items.flatMap(texts) : []);
-const ids = (node, out = []) => {
-  if (!node || typeof node !== "object") return out;
-  if (node.key) out.push(node.key);
-  for (const c of node.items) ids(c, out);
-  return out;
-};
+const ids = (node) => nodes(node).map((n) => n.key).filter(Boolean);
 
 const NOW = Date.parse("2026-11-03T12:00:00Z");
 const HOME = "/Users/me";

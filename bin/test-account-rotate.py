@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
@@ -160,7 +162,7 @@ class Probes(unittest.TestCase):
     def test_probe_cadence(self):
         accts = [acct("a", live=True), acct("b")]
         ps = {"readings": {"a": {"checkedAt": NOW - 2 * M}, "b": {"checkedAt": NOW - 2 * M}}}
-        ids = lambda hot: [a["id"] for a in R.probe_targets("claude", accts, ps, NOW, hot)]
+        ids = lambda hot: [a["id"] for a in R.probe_targets(accts, ps, NOW, hot)]
         self.assertEqual(ids({}), [])
         self.assertEqual(ids({"a": R.HOT_GAP["short"]}), ["a"])
         self.assertEqual(ids({"a": R.HOT_GAP["long"], "b": R.HOT_GAP["pending"]}), ["b"])
@@ -168,7 +170,6 @@ class Probes(unittest.TestCase):
         self.assertEqual(ids({}), ["b"])
         ps["readings"]["b"]["nextAt"] = NOW + M
         self.assertEqual(ids({}), [])
-        self.assertEqual(R.probe_targets("other", accts, ps, NOW, {"a": 0}), [])
 
     def snapshot_cfg(self, now, account="u1", owner="u1", age=30_000):
         return {"account": account, "cache": {"fetchedAtMs": now - age, "accountUuid": owner, "utilization": {
@@ -220,7 +221,7 @@ class Probes(unittest.TestCase):
         r = ps["readings"]["a"]
         self.assertEqual((r["windows"], r["failures"], r["nextAt"]), ([{"id": "five_hour", "used": 40}], 0, 0))
         self.assertIn("without its limits", r["error"])
-        self.assertEqual(R.probe_targets("claude", [acct("a", live=True)], ps, now + M, {}), [])  # not every round
+        self.assertEqual(R.probe_targets([acct("a", live=True)], ps, now + M, {}), [])  # not every round
         snap = R.claude_snapshot_windows(self.snapshot_cfg(now, age=2 * M), now)
         with patch.dict(R.PROBES, {"claude": lambda folder=None: snap}):
             R.probe_all("claude", [acct("a", live=True)], ps)
@@ -234,8 +235,8 @@ class Probes(unittest.TestCase):
         self.assertEqual(ps["readings"]["a"]["failures"], 0)
         # Dated 8 min back but probed now: not probed again before SNAP_FRESH.
         ps["readings"]["a"]["checkedAt"] = now - 8 * M
-        self.assertEqual(R.probe_targets("claude", [acct("a", live=True)], ps, now + M, {}), [])
-        self.assertEqual([a["id"] for a in R.probe_targets("claude", [acct("a", live=True)], ps, now + R.SNAP_FRESH + M, {})], ["a"])
+        self.assertEqual(R.probe_targets([acct("a", live=True)], ps, now + M, {}), [])
+        self.assertEqual([a["id"] for a in R.probe_targets([acct("a", live=True)], ps, now + R.SNAP_FRESH + M, {})], ["a"])
 
 
 class Snapshot(unittest.TestCase):
@@ -640,7 +641,7 @@ class Tick(unittest.TestCase):
         ps = json.loads(R.STATE.read_text())["providers"]["claude"]
         self.assertEqual((ps["lastSwitch"]["to"], ps["lastLive"], ps["pending"]["terminals"]), ("b", "b", ["t1"]))
         self.assertEqual(res["providers"][0]["decision"]["action"], "switch")
-        self.assertIsInstance(R.runner()["lastTick"], int)  # the Usage block's heartbeat (NO OS BACKGROUND JOBS)
+        self.assertIsInstance(R.status()["runner"]["lastTick"], int)  # the Usage block's heartbeat (NO OS BACKGROUND JOBS)
 
     def test_spaced_tick_runs_once_a_minute_across_copies(self):
         self.assertIn("providers", R.tick(spaced=True))
@@ -654,11 +655,24 @@ class Tick(unittest.TestCase):
     def test_dry_run_and_disabled_provider_do_not_switch(self):
         R.tick(dry=True)
         self.assertEqual(self.switched, [])
-        self.assertIsNone(R.runner()["lastTick"])
+        self.assertIsNone(R.status()["runner"]["lastTick"])
         for config in ({"claude": {"enabled": False}}, {}):  # off, and off by default
             R.CONFIG.write_text(json.dumps(config))
             res = R.tick()
             self.assertEqual((self.switched, res["providers"][0]["decision"]["reason"]), ([], "off"))
+
+    def test_a_live_account_near_its_limit_is_read_every_round(self):
+        read = []
+        for used, reads in ((79, []), (80, ["a"])):
+            now = R.now_ms()
+            ahead = now - NOW
+            ws = {aid: windows(five, 5, ahead + 3 * H, ahead + days * D) for aid, five, days in (("a", used, 2), ("b", 5, 6))}
+            R.STATE.write_text(json.dumps({"providers": {"claude": {"lastLive": "a", "readings": {
+                aid: {"windows": w, "checkedAt": now - 2 * M} for aid, w in ws.items()}}}}))
+            read.clear()
+            with patch.dict(R.PROBES, {"claude": lambda folder=None: read.append("a" if folder is None else folder[-1]) or ws["a"]}):
+                R.tick()
+            self.assertEqual((read, self.switched), (reads, []))
 
     def soon(self, a_week, b_week):
         """a (live) and b with weekly resets that many days ahead of the real clock."""
@@ -900,6 +914,11 @@ class Resume(unittest.TestCase):
         R.resume_round({}, self.snap(login="key-b"), False)
         self.assertEqual(self.sent, ["t1"])
 
+    def test_a_harness_with_no_login_is_never_read(self):
+        self.list = ([], None)
+        rows = R.resume_round({}, {}, False)
+        self.assertEqual((self.sent, self.probes, rows[0]["action"]), ([], [], "wait"))
+
     def test_reset_time_frees_it_unless_claude_continues_by_itself(self):
         self.rows = {"claude": [limit_row(reset=NOW / 1000 - 120)]}
         R.resume_round({}, self.snap(five=100), False)
@@ -1005,6 +1024,23 @@ class Resume(unittest.TestCase):
         self.assertEqual(self.probes, [], "probed 2 s ago: not again")
         R.resume_round(state, old, False, since=NOW - 1000)
         self.assertEqual(self.probes, [None], "a reset after that probe reads the live account again")
+
+    def test_the_command_passes_the_time_of_a_reset_on(self):
+        calls = []
+        with patch.object(R, "resume_now", lambda provider, dry, since: calls.append((provider, dry, since)) or {}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            for args in (["claude", "--since", str(NOW)], ["--since", "12.5", "--dry-run"], ["claude", "--since", "soon"],
+                         ["claude", "--since"], ["claude"]):
+                self.assertEqual(R.main(["account-rotate.py", "resume", *args]), 0)
+        self.assertEqual(calls, [("claude", False, NOW), (None, True, 12.5), *[("claude", False, None)] * 3])
+
+    def test_the_next_reset_is_the_first_one_waited_for(self):
+        state, soon = {}, NOW / 1000 + 600
+        for resets, wanted in (((soon + 300, soon, None), soon * 1000), ((None,), None)):
+            self.rows = {"claude": [{**limit_row(reset=at), "address": f"t{i}"} for i, at in enumerate(resets)]}
+            R.resume_round(state, self.snap(five=100), False)
+            info = state["resume"]["providers"]["claude"]
+            self.assertEqual((info["waiting"], info["nextReset"]), (len(resets), wanted))
 
     def test_status_shows_the_switch_and_the_last_resume(self):
         R.STATE.write_text(json.dumps({"resume": {"providers": {"claude": {"last": {"at": NOW - M, "count": 1,

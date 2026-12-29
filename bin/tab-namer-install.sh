@@ -77,15 +77,15 @@ set -euo pipefail
 source "$(dirname "$0")/_lib.sh"
 
 APP_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
-for mod in tab-namer app-link herdr-picker herdr-spaces herdr-tabs herdr-menu herdr-new-menu t3-limits pr-flow git-graph tab-switcher herdr-jobs quiet-toast herdr-notices herdr-help herdr-chrome space-notes herdr-responsive herdr-questions herdr-feedbacks herdr-settings; do
+for mod in tab-namer app-link herdr-picker herdr-spaces herdr-tabs herdr-menu herdr-new-menu t3-limits pr-flow git-graph tab-switcher herdr-jobs quiet-toast herdr-notices herdr-help herdr-chrome space-notes herdr-responsive herdr-questions herdr-feedbacks herdr-settings mem-guard; do
   src="$HERDR_DIR/herdr-mods/$mod"
   dst="$APP_HOME/mods/$mod"
   [ -L "$dst" ] && rm "$dst"
   mkdir -p "$dst"
-  cp "$src"/mod.json "$dst"/  # first: a new folder docks by its mod.json place
-  cp "$src"/*.js "$dst"/
-  for a in "$src"/*.svg "$src"/*.png; do [ -e "$a" ] && cp "$a" "$dst"/; done
-  if [ -d "$src/icons" ]; then mkdir -p "$dst/icons"; cp "$src"/icons/* "$dst/icons/"; fi  # git-graph keeps its icons there
+  put "$src"/mod.json "$dst"/  # first: a new folder docks by its mod.json place
+  put "$src"/*.js "$dst"/
+  for a in "$src"/*.svg "$src"/*.png; do [ -e "$a" ] && put "$a" "$dst"/; done
+  if [ -d "$src/icons" ]; then mkdir -p "$dst/icons"; put "$src"/icons/* "$dst/icons/"; fi  # git-graph keeps its icons there
   echo "mod copied to $dst"
 done
 rm -rf "$APP_HOME/mods/browser-tabs"  # the Browser panel (added and removed)
@@ -104,7 +104,7 @@ if [ -d "$APP_HOME/data/git-graph/prompt" ]; then
 fi
 # The Git panel (removed): its graph, menus, actions, update check, settings, Manygit and their icons; the
 # Review header's Fetch icon (Fetch is a footer button).
-for f in graph menu act dialog execute update settings repos lanes; do rm -f "$APP_HOME/mods/git-graph/$f.js"; done
+for f in graph menu act dialog execute update repos lanes; do rm -f "$APP_HOME/mods/git-graph/$f.js"; done
 for f in back branch check cherry cloud commit copy folder merge plus push rebase refresh rename reset revert settings stash tag trash fetch; do
   rm -f "$APP_HOME/mods/git-graph/icons/$f.svg"
 done
@@ -125,47 +125,47 @@ print(f"export const HERDR_STATE = {json.dumps(v['herdrState'])};")
 PY
 )"
 for mod in app-link herdr-picker herdr-spaces herdr-tabs herdr-menu tab-namer t3-limits tab-switcher git-graph pr-flow herdr-jobs herdr-notices herdr-chrome space-notes herdr-new-menu herdr-questions herdr-feedbacks herdr-settings; do
-  printf '%s\n' "$config" > "$APP_HOME/mods/$mod/config.js"
+  printf '%s\n' "$config" | cmp -s - "$APP_HOME/mods/$mod/config.js" || printf '%s\n' "$config" > "$APP_HOME/mods/$mod/config.js"
 done
 for mod in app-link herdr-picker herdr-spaces herdr-tabs herdr-menu tab-namer tab-switcher git-graph pr-flow herdr-jobs herdr-notices herdr-new-menu herdr-questions herdr-settings space-notes; do
-  cp "$HERDR_DIR/herdr-mods/settings.js" "$APP_HOME/mods/$mod/"  # INTEGRATION CONTRACT: the Orchestrator folder
+  put "$HERDR_DIR/herdr-mods/settings.js" "$APP_HOME/mods/$mod/"  # INTEGRATION CONTRACT: the Orchestrator folder
 done
-for mod in herdr-settings t3-limits herdr-chrome herdr-picker; do cp "$HERDR_DIR/herdr-mods/settings-frame.js" "$APP_HOME/mods/$mod/"; done  # SETTINGS DIALOG
-for mod in herdr-picker herdr-spaces tab-switcher herdr-questions herdr-tabs; do cp "$HERDR_DIR/herdr-mods/space-icon.js" "$APP_HOME/mods/$mod/"; done
-for mod in herdr-spaces herdr-tabs herdr-menu herdr-questions; do cp "$HERDR_DIR/herdr-mods/hover-summary.js" "$APP_HOME/mods/$mod/"; done
-for mod in herdr-tabs herdr-menu git-graph; do cp "$HERDR_DIR/herdr-mods/review-chat.js" "$APP_HOME/mods/$mod/"; done  # REVIEW CHAT
-cp "$HERDR_DIR/herdr-mods/crown.svg" "$APP_HOME/mods/herdr-tabs/"
+for mod in herdr-settings t3-limits herdr-chrome herdr-picker; do put "$HERDR_DIR/herdr-mods/settings-frame.js" "$APP_HOME/mods/$mod/"; done  # SETTINGS DIALOG
+for mod in herdr-picker herdr-spaces tab-switcher herdr-questions herdr-tabs; do put "$HERDR_DIR/herdr-mods/space-icon.js" "$APP_HOME/mods/$mod/"; done
+for mod in herdr-spaces herdr-tabs herdr-menu herdr-questions; do put "$HERDR_DIR/herdr-mods/hover-summary.js" "$APP_HOME/mods/$mod/"; done
+for mod in herdr-tabs herdr-menu git-graph; do put "$HERDR_DIR/herdr-mods/review-chat.js" "$APP_HOME/mods/$mod/"; done  # REVIEW CHAT
+put "$HERDR_DIR/herdr-mods/crown.svg" "$APP_HOME/mods/herdr-tabs/"
 rm -f "$APP_HOME/mods/herdr-tabs/notion.svg"  # the Notion menu icon (removed with the task registry links)
 # The Orchestrator space avatar (space-icon.js): under mods/ so Herdr reloads it live; image() does not tint, so a gold copy.
-cp "$HERDR_DIR/herdr-mods/orchestrator-space.svg" "$APP_HOME/mods/herdr-spaces/"
-for mod in app-link herdr-spaces herdr-tabs herdr-menu tab-switcher tab-namer herdr-notices herdr-picker pr-flow git-graph herdr-jobs herdr-new-menu herdr-questions space-notes; do cp "$HERDR_DIR/herdr-mods/terminal-icon.js" "$APP_HOME/mods/$mod/"; done
-for mod in herdr-tabs space-notes; do cp "$HERDR_DIR/herdr-mods/notes-view.js" "$APP_HOME/mods/$mod/"; done  # NOTES VIEW
+put "$HERDR_DIR/herdr-mods/orchestrator-space.svg" "$APP_HOME/mods/herdr-spaces/"
+for mod in app-link herdr-spaces herdr-tabs herdr-menu tab-switcher tab-namer herdr-notices herdr-picker pr-flow git-graph herdr-jobs herdr-new-menu herdr-questions space-notes; do put "$HERDR_DIR/herdr-mods/terminal-icon.js" "$APP_HOME/mods/$mod/"; done
+for mod in herdr-tabs space-notes; do put "$HERDR_DIR/herdr-mods/notes-view.js" "$APP_HOME/mods/$mod/"; done  # NOTES VIEW
 rm -f "$APP_HOME/mods/space-notes/store.js"  # the notes index (one note: removed)
-for mod in herdr-spaces; do cp "$HERDR_DIR/herdr-mods/fade-scrollbar.js" "$APP_HOME/mods/$mod/"; done
-for mod in herdr-spaces herdr-tabs; do cp "$HERDR_DIR/herdr-mods/agent-rows.js" "$APP_HOME/mods/$mod/"; done  # terminal rows, badges (herdr-tabs: agent name badge, hover card badges)
-for mod in herdr-spaces herdr-tabs; do cp "$HERDR_DIR/herdr-mods/follow-scroll.js" "$APP_HOME/mods/$mod/"; done
-cp "$HERDR_DIR/herdr-mods/uncommitted.js" "$APP_HOME/mods/herdr-spaces/"  # uncommitted counts (UNCOMMITTED COUNT, SPACE GIT BADGE)
+for mod in herdr-spaces; do put "$HERDR_DIR/herdr-mods/fade-scrollbar.js" "$APP_HOME/mods/$mod/"; done
+for mod in herdr-spaces herdr-tabs; do put "$HERDR_DIR/herdr-mods/agent-rows.js" "$APP_HOME/mods/$mod/"; done  # terminal rows, badges (herdr-tabs: agent name badge, hover card badges)
+for mod in herdr-spaces herdr-tabs; do put "$HERDR_DIR/herdr-mods/follow-scroll.js" "$APP_HOME/mods/$mod/"; done
+put "$HERDR_DIR/herdr-mods/uncommitted.js" "$APP_HOME/mods/herdr-spaces/"  # uncommitted counts (UNCOMMITTED COUNT, SPACE GIT BADGE)
 rm -f "$APP_HOME/mods/herdr-tabs/uncommitted.js"  # herdr-tabs' Git button badge (removed with the Git panel)
-for mod in herdr-spaces t3-limits herdr-notices; do cp "$HERDR_DIR/herdr-mods/fold-section.js" "$APP_HOME/mods/$mod/"; done
-for mod in herdr-responsive herdr-chrome herdr-spaces herdr-tabs herdr-notices t3-limits app-link git-graph pr-flow herdr-jobs space-notes herdr-picker herdr-help tab-switcher herdr-menu herdr-new-menu tab-namer herdr-questions herdr-settings; do cp "$HERDR_DIR/herdr-mods/responsive.js" "$APP_HOME/mods/$mod/"; done  # RESPONSIVE MODES (window modes, sidebar toggle, fit)
-for mod in pr-flow; do cp "$HERDR_DIR/herdr-mods/fuzzy.js" "$APP_HOME/mods/$mod/"; done
-for mod in herdr-tabs tab-namer herdr-spaces app-link herdr-menu herdr-picker herdr-questions; do cp "$HERDR_DIR/herdr-mods/tab-pins.js" "$APP_HOME/mods/$mod/"; done
-for mod in tab-namer herdr-notices herdr-questions space-notes; do cp "$HERDR_DIR/herdr-mods/notices.js" "$APP_HOME/mods/$mod/"; done  # Notifications list
-for mod in herdr-questions herdr-tabs; do cp "$HERDR_DIR/herdr-mods/questions.js" "$APP_HOME/mods/$mod/"; done  # QUESTIONS FEED
-for mod in herdr-feedbacks herdr-tabs; do cp "$HERDR_DIR/herdr-mods/feedbacks.js" "$APP_HOME/mods/$mod/"; done  # ORCHESTRATOR FEEDBACKS
-for f in settings.js terminal-icon.js space-icon.js responsive.js tab-pins.js notices.js questions.js spinner.js spin-ring.svg; do cp "$HERDR_DIR/herdr-mods/$f" "$APP_HOME/mods/herdr-feedbacks/"; done
+for mod in herdr-spaces t3-limits herdr-notices; do put "$HERDR_DIR/herdr-mods/fold-section.js" "$APP_HOME/mods/$mod/"; done
+for mod in herdr-responsive herdr-chrome herdr-spaces herdr-tabs herdr-notices t3-limits app-link git-graph pr-flow herdr-jobs space-notes herdr-picker herdr-help tab-switcher herdr-menu herdr-new-menu tab-namer herdr-questions herdr-settings; do put "$HERDR_DIR/herdr-mods/responsive.js" "$APP_HOME/mods/$mod/"; done  # RESPONSIVE MODES (window modes, sidebar toggle, fit)
+for mod in pr-flow; do put "$HERDR_DIR/herdr-mods/fuzzy.js" "$APP_HOME/mods/$mod/"; done
+for mod in herdr-tabs tab-namer herdr-spaces app-link herdr-menu herdr-picker herdr-questions; do put "$HERDR_DIR/herdr-mods/tab-pins.js" "$APP_HOME/mods/$mod/"; done
+for mod in tab-namer herdr-notices herdr-questions space-notes; do put "$HERDR_DIR/herdr-mods/notices.js" "$APP_HOME/mods/$mod/"; done  # Notifications list
+for mod in herdr-questions herdr-tabs; do put "$HERDR_DIR/herdr-mods/questions.js" "$APP_HOME/mods/$mod/"; done  # QUESTIONS FEED
+for mod in herdr-feedbacks herdr-tabs; do put "$HERDR_DIR/herdr-mods/feedbacks.js" "$APP_HOME/mods/$mod/"; done  # ORCHESTRATOR FEEDBACKS
+for f in settings.js terminal-icon.js space-icon.js responsive.js tab-pins.js notices.js questions.js spinner.js spin-ring.svg; do put "$HERDR_DIR/herdr-mods/$f" "$APP_HOME/mods/herdr-feedbacks/"; done
 rm -f "$APP_HOME/mods/tab-namer/questions.js" "$APP_HOME/mods/herdr-picker/questions.js"  # PANEL VIEWS: Cmd+Shift+E goes through herdr-tabs
-for mod in tab-namer herdr-picker pr-flow; do cp "$HERDR_DIR/herdr-mods/default-agent.js" "$APP_HOME/mods/$mod/"; done
+for mod in tab-namer herdr-picker pr-flow; do put "$HERDR_DIR/herdr-mods/default-agent.js" "$APP_HOME/mods/$mod/"; done
 rm -f "$APP_HOME/mods/git-graph/default-agent.js"  # the Review's Prompt used it (removed)
-for mod in tab-namer git-graph pr-flow; do cp "$HERDR_DIR/herdr-mods/models.js" "$APP_HOME/mods/$mod/"; done  # models.json reader
-for mod in app-link herdr-spaces herdr-tabs herdr-menu herdr-questions; do cp "$HERDR_DIR/herdr-mods/git-head.js" "$APP_HOME/mods/$mod/"; done
-for mod in git-graph pr-flow; do cp "$HERDR_DIR/herdr-mods/git-operation.js" "$APP_HOME/mods/$mod/"; done
-for mod in git-graph pr-flow; do cp "$HERDR_DIR/herdr-mods/open-vscode.js" "$APP_HOME/mods/$mod/"; rm -f "$APP_HOME/mods/$mod/open-cursor.js"; done  # Open in VS Code (open-cursor.js: its old name)
-for mod in git-graph pr-flow herdr-picker; do cp "$HERDR_DIR/herdr-mods/vscode.svg" "$APP_HOME/mods/$mod/"; done  # VS Code icon
-for mod in git-graph space-notes; do cp "$HERDR_DIR/herdr-mods/code-editor.js" "$APP_HOME/mods/$mod/"; done  # file editor + save
-for mod in git-graph pr-flow space-notes; do cp "$HERDR_DIR/herdr-mods/syntax.js" "$APP_HOME/mods/$mod/"; done  # syntax colors
-for mod in git-graph pr-flow; do cp "$HERDR_DIR/herdr-mods/diff-view.js" "$APP_HOME/mods/$mod/"; done  # shared diff view
-for mod in herdr-spaces herdr-tabs app-link herdr-picker tab-switcher pr-flow git-graph herdr-chrome herdr-questions space-notes; do cp "$HERDR_DIR/herdr-mods/spinner.js" "$HERDR_DIR/herdr-mods/spin-ring.svg" "$APP_HOME/mods/$mod/"; done
+for mod in tab-namer git-graph pr-flow; do put "$HERDR_DIR/herdr-mods/models.js" "$APP_HOME/mods/$mod/"; done  # models.json reader
+for mod in app-link herdr-spaces herdr-tabs herdr-menu herdr-questions; do put "$HERDR_DIR/herdr-mods/git-head.js" "$APP_HOME/mods/$mod/"; done
+for mod in git-graph pr-flow mem-guard; do put "$HERDR_DIR/herdr-mods/git-operation.js" "$APP_HOME/mods/$mod/"; done
+for mod in git-graph pr-flow; do put "$HERDR_DIR/herdr-mods/open-vscode.js" "$APP_HOME/mods/$mod/"; rm -f "$APP_HOME/mods/$mod/open-cursor.js"; done  # Open in VS Code (open-cursor.js: its old name)
+for mod in git-graph pr-flow herdr-picker; do put "$HERDR_DIR/herdr-mods/vscode.svg" "$APP_HOME/mods/$mod/"; done  # VS Code icon
+for mod in git-graph space-notes; do put "$HERDR_DIR/herdr-mods/code-editor.js" "$APP_HOME/mods/$mod/"; done  # file editor + save
+for mod in git-graph pr-flow space-notes; do put "$HERDR_DIR/herdr-mods/syntax.js" "$APP_HOME/mods/$mod/"; done  # syntax colors
+for mod in git-graph pr-flow; do put "$HERDR_DIR/herdr-mods/diff-view.js" "$APP_HOME/mods/$mod/"; done  # shared diff view
+for mod in herdr-spaces herdr-tabs app-link herdr-picker tab-switcher pr-flow git-graph herdr-chrome herdr-questions space-notes; do put "$HERDR_DIR/herdr-mods/spinner.js" "$HERDR_DIR/herdr-mods/spin-ring.svg" "$APP_HOME/mods/$mod/"; done
 # spinner frames: the ring with its arc turned 360/8 degrees a frame (spinner.js STEPS); frames of an older, longer set are removed
 python3 - "$APP_HOME/mods" herdr-spaces herdr-tabs app-link herdr-picker tab-switcher pr-flow git-graph herdr-chrome herdr-questions herdr-feedbacks space-notes <<'PY'
 import os, sys
@@ -303,6 +303,8 @@ PY
 
 if herdr-app status >/dev/null 2>&1; then
   herdr-app do layout.switch --name herdr >/dev/null && echo "window switched to layout herdr"
+  herdr-app status | python3 -c 'import json, re, sys; print("\n".join(sorted({m[1] for e in json.load(sys.stdin).get("errors") or [] if (m := re.match(r"mod ([\w.-]+): ", str(e)))})))' \
+    | while read -r mod; do if [ -f "$APP_HOME/mods/$mod/main.js" ]; then touch -c "$APP_HOME/mods/$mod/main.js"; echo "mod $mod in error: loaded again"; fi; done
 else
   echo "Herdr window not running: open it, then run this script again (or pick layout herdr)"
 fi
@@ -328,6 +330,7 @@ herdr-app check "$APP_HOME/mods/herdr-responsive"
 herdr-app check "$APP_HOME/mods/herdr-questions"
 herdr-app check "$APP_HOME/mods/herdr-feedbacks"
 herdr-app check "$APP_HOME/mods/herdr-settings"
+herdr-app check "$APP_HOME/mods/mem-guard"
 
 if [ -d "$APP_HOME/mods/herdr-changes" ]; then rm -r "$APP_HOME/mods/herdr-changes"; fi
 if [ -d "$APP_HOME/mods/herdr-agents" ]; then rm -r "$APP_HOME/mods/herdr-agents"; fi  # the Orchestrators list (removed)

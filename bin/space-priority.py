@@ -77,15 +77,6 @@ def parse_priority(value):
     raise PriorityError(f"priority must be 1 to 5 or none, not {value!r}")
 
 
-def request(space_id, p):
-    folder = requests_dir()
-    os.makedirs(folder, exist_ok=True)
-    tmp = os.path.join(folder, f".tmp{os.getpid()}-{space_id}")
-    with open(tmp, "w") as f:
-        f.write(f"{p if p else 'none'}\n")
-    os.replace(tmp, os.path.join(folder, space_id))
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -111,7 +102,7 @@ def main(argv=None):
         p = parse_priority(args.priority)
         local = [x for x in spaces if args.space in (x.get("id"), x.get("name"))]
         space = find_space(spaces if local else every, args.space)  # a local space wins over a remote one of that name
-        request(space["id"], p)
+        S.tab_namer_request(requests_dir(), space["id"], p or "none")
         label = f"P{p}" if p else "no priority"
         if args.no_wait:
             print(f"requested: {space.get('name')} -> {label}")

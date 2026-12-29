@@ -4,4 +4,5 @@
 #   snapshot.sh [--reason auto|shutdown|manual] [--print] [--starting]
 # The tab-namer mod runs it at app start (--starting: once the window is ready) and every 30 s
 # (--reason auto); a caller that closes everything runs it first (--reason shutdown).
-exec python3 "$(dirname "$0")/session.py" snapshot "$@"
+exec python3 -c 'import sys; sys.path[0] = sys.argv.pop(1); import session; sys.exit(session.main(sys.argv[1:]))' \
+  "$(dirname "$0")" snapshot "$@"

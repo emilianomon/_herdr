@@ -38,13 +38,13 @@ Codex, first match wins:
      time among root sessions (sub-agent and guardian rollouts skipped).
   3. `-c model_reasoning_effort=...` on the command line, else ~/.codex/config.toml.
 needs_input, every harness: Herdr reports `done` or `idle` and a plan approval dialog is the last thing on screen
-  (session.claude_plan_dialog / codex_plan_dialog, the check the Questions panel uses; a plan phrase in reply text does
+  (agent_facts.plan_dialog, the check the Questions panel uses; a plan phrase in reply text does
   not count). A question asked only in reply text is no proposed question and sets nothing
   (QUESTIONS ONLY IN THE QUESTION TOOL, AGENTS.md): the badge shows what the Questions panel shows.
 
 ONE CONNECTION: this runs every 5 s for every agent terminal, so all questions to hc go over one `hc connect` (JSON-RPC,
-one line each way) and one `ps` lists every process start. Without a working connection each question is its own `hc`
-command, and a process missing from the list gets its own `ps`."""
+one line each way). Without a working connection each question is its own `hc` command."""
+import functools
 import glob
 import json
 import os
@@ -56,12 +56,12 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
-import session as S  # bin/session.py: codex_plan_dialog, reply_kind
+import agent_facts
+from integration import read_json
 
 HOME = os.path.expanduser("~")
 DATA = f"{HOME}/.config/herdr-app/data/agent-effort"
 SEEN = f"{DATA}/seen.json"
-CHUNK = 256 * 1024
 LEVELS = r"(low|medium|high|xhigh|max)"
 SCREEN_EFFORT = re.compile(rf"with {LEVELS} effort|[Ee]ffort(?: level)?(?: set)? to {LEVELS}\b")
 ULTRACODE = re.compile(r"Ultracode on\b")
@@ -123,7 +123,7 @@ class HcConnection:
         while not line.endswith(b"\n"):
             if not select.select([self.process.stdout], [], [], max(0, until - time.monotonic()))[0]:
                 return None
-            part = self.process.stdout.read(CHUNK)
+            part = self.process.stdout.read(agent_facts.CHUNK)
             if not part:
                 raise EOFError("hc connect ended")
             line += part
@@ -192,14 +192,14 @@ def screen_mode(screen, program):
     return "plan" if re.search(plan, footer[-2]) else "exec"
 
 
-codex_needs_input = S.codex_plan_dialog
+codex_needs_input = agent_facts.codex_plan_dialog
 
 
 def asks(status, screen):
     """A finished turn (`done`, or `idle` once seen) with a plan approval dialog on screen, the check the Questions
     panel uses (a plan phrase written in reply text is no dialog): the `needs you` badge. Herdr's own `blocked` (a question tool dialog, a permission) already shows it. A question
     in reply text is not a proposed question: no badge (QUESTIONS ONLY IN THE QUESTION TOOL)."""
-    return status in ("done", "idle") and bool(S.codex_plan_dialog(screen) or S.claude_plan_dialog(screen))
+    return status in ("done", "idle") and bool(agent_facts.plan_dialog(screen))
 
 
 def flag(argv, name):
@@ -211,37 +211,11 @@ def flag(argv, name):
     return None
 
 
-def read_json(path, default=None):
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return default
-
-
-_listed = {}  # pid (text) -> its `lstart`, of every process when the run began
-_starts = {}
-
-
-def ps(*args):
-    return sh(["env", "LC_ALL=C", "ps", *args])  # lstart in the form proc_start reads, in any locale
-
-
-def list_processes():
-    for line in ps("-A", "-o", "pid=", "-o", "lstart=").splitlines():
-        pid, _, lstart = line.strip().partition(" ")
-        _listed[pid] = lstart
-
-
+@functools.lru_cache(maxsize=None)
 def proc_start(pid):
-    """Start time of a process (epoch s), None when gone."""
-    if pid not in _starts:
-        lstart = _listed.get(str(pid)) or ps("-o", "lstart=", "-p", str(pid))
-        try:
-            _starts[pid] = datetime.strptime(" ".join(lstart.split()), "%a %b %d %H:%M:%S %Y").timestamp()
-        except ValueError:
-            _starts[pid] = None
-    return _starts[pid]
+    """Start time of a process in whole seconds (epoch s), None when gone."""
+    start = agent_facts.proc_start(pid)
+    return start and float(int(start))
 
 
 def iso_time(s):
@@ -265,26 +239,17 @@ def first_time(path, key=rb'"timestamp":"([^"]+)"'):
 
 
 def last_line(path, match, needle=b"effort"):
-    """The last JSON line for which match(dict) gives a value, reading the file backwards in chunks."""
+    """The last JSON line for which match(dict) gives a value."""
     try:
-        with open(path, "rb") as f:
-            end = f.seek(0, 2)
-            tail = b""
-            while end > 0:
-                start = max(0, end - CHUNK)
-                f.seek(start)
-                lines = (f.read(end - start) + tail).split(b"\n")
-                tail = lines.pop(0) if start > 0 else b""  # maybe cut; joined with the next chunk
-                for line in reversed(lines):
-                    if needle not in line:
-                        continue
-                    try:
-                        v = match(json.loads(line))
-                    except (ValueError, AttributeError):
-                        continue
-                    if v:
-                        return v
-                end = start
+        for line in agent_facts.newest_lines(path):
+            if needle not in line:
+                continue
+            try:
+                v = match(json.loads(line))
+            except (ValueError, AttributeError):
+                continue
+            if v:
+                return v
     except OSError:
         pass
     return None
@@ -584,10 +549,6 @@ def main():
     claude, codex, state = [], [], {}
     args = sys.argv[1:]
     screens = "--screens" in args
-    # Live records of Claude processes (and their left-over .tmp files), listed before the processes: a Claude that starts
-    # in between keeps its new file.
-    records = glob.glob(f"{DATA}/live/*.json") + glob.glob(f"{DATA}/live/*.json.tmp")
-    list_processes()
     for address in (a for a in args if a != "--screens"):
         info = hc_get(address)
         fg, title = info.get("foreground") or {}, info.get("title")
@@ -644,13 +605,14 @@ def main():
         except OSError:
             pass
     hc.close()
-    for path in records:
+    # Live records of ended Claude processes (and their left-over .tmp files).
+    for path in glob.glob(f"{DATA}/live/*.json") + glob.glob(f"{DATA}/live/*.json.tmp"):
         pid = os.path.basename(path).split(".")[0]
-        if _listed and pid.isdigit() and pid not in _listed:
-            try:
+        try:
+            if pid.isdigit() and not agent_facts.alive(int(pid)):
                 os.remove(path)
-            except OSError:
-                pass
+        except (OSError, ValueError, OverflowError):
+            pass
     print(json.dumps(out))
 
 

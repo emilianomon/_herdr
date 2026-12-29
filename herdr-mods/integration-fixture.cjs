@@ -38,3 +38,24 @@ exports.unregistered = (herdrDir, over = {}) => exports.integration(herdrDir, {
   ORCHESTRATOR_DIR: "", ORC_HOMES: [], ORC_SPACES: [], PROVIDER: "", WORKSPACE: "",
   PROJECT_ICONS: {}, APP_SPACE_PREFIXES: [], PROTECTED_BRANCHES: ["main", "master"], INTEGRATION_BRANCHES: [], ...over,
 });
+
+exports.element = (asset = null) => {
+  const node = { key: null, asset, items: [], handlers: {}, style: {} };
+  const proxy = new Proxy(node, { get(target, key) {
+    if (key in target) return target[key];
+    if (typeof key !== "string") return undefined;
+    return (...args) => {
+      if (key === "when") { if (args[0]) args[1](proxy); }
+      else if (key === "id") node.key = args[0];
+      else if (["child", "trigger", "content"].includes(key)) node.items.push(args[0]);
+      else if (key === "children") node.items.push(...args[0]);
+      else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
+      else node.style[key] = args;
+      return proxy;
+    };
+  } });
+  return proxy;
+};
+const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? []).flatMap(nodes)];
+exports.nodes = nodes;
+exports.find = (root, key) => nodes(root).find((node) => node.key === key) ?? null;

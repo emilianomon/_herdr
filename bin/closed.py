@@ -13,8 +13,6 @@ Files in _herdr/.session/ (git-ignored): closed.json (the entries, newest first,
 (saved shell screens), closed/pending/<id>.json (a record in progress), closed/last.log (the last reopen),
 closed/record.log (failed records).
 """
-import concurrent.futures
-import fcntl
 import json
 import os
 import signal
@@ -40,26 +38,13 @@ RESTORE_WAIT = 60
 RECORD_WAIT = 15
 
 
-class StackLock:
-    def __enter__(self):
-        os.makedirs(DIR, exist_ok=True)
-        self.f = open(LOCK, "w")
-        fcntl.flock(self.f, fcntl.LOCK_EX)
-        return self
-
-    def __exit__(self, *exc):
-        fcntl.flock(self.f, fcntl.LOCK_UN)
-        self.f.close()
-        return False
-
-
 def entries():
     data = S.read_json(STACK)
     return [e for e in data if isinstance(e, dict) and e.get("tabs")] if isinstance(data, list) else []
 
 
 def push(entry):
-    with StackLock():
+    with S.file_lock(LOCK):
         stack = [entry] + entries()
         S.write_json(STACK, stack[:KEEP])
         for old in stack[KEEP:]:
@@ -67,7 +52,7 @@ def push(entry):
 
 
 def pop():
-    with StackLock():
+    with S.file_lock(LOCK):
         stack = entries()
         if not stack:
             return None
@@ -122,22 +107,12 @@ def tree_pids(roots, rows):
     return found
 
 
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-
 def end_terminals(addrs, pids):
     """hc kill (hangup), then TERM what is left of their process trees, KILL after GRACE s; hc rm frees the names."""
     for a in addrs:
         S.sh([S.HC, "kill", a], timeout=15)
     time.sleep(0.5)
-    left = [p for p in pids if alive(p)]
+    left = [p for p in pids if S.alive(p)]
     for p in left:
         try:
             os.kill(p, signal.SIGTERM)
@@ -146,7 +121,7 @@ def end_terminals(addrs, pids):
     end = time.time() + GRACE
     while left and time.time() < end:
         time.sleep(0.2)
-        left = [p for p in left if alive(p)]
+        left = [p for p in left if S.alive(p)]
     for p in left:
         try:
             os.kill(p, signal.SIGKILL)
@@ -233,8 +208,7 @@ def record(raw):
     pids = set()
     try:
         park(entry, addrs)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            details = dict(zip(addrs, pool.map(S.hc_get, addrs)))
+        details = S.hc_records(addrs)
         pids = tree_pids([(g or {}).get("pid") for g in details.values()], process_table())
         tabs = classify_entry(entry, details)
         if tabs:
@@ -256,7 +230,7 @@ def sweep():
     for name in os.listdir(PENDING) if os.path.isdir(PENDING) else []:
         path = os.path.join(PENDING, name)
         data = S.read_json(path) or {}
-        if now - S.mtime(path) < STALE_PENDING or (data.get("pid") and data["pid"] != os.getpid() and alive(data["pid"])):
+        if now - S.mtime(path) < STALE_PENDING or (data.get("pid") and data["pid"] != os.getpid() and S.alive(data["pid"])):
             continue
         parked = {}
         for a in data.get("terminals", []):

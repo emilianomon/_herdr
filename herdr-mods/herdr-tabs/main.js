@@ -21,6 +21,7 @@ import { hasOrchestrator, refreshSettings } from "./settings.js"; // _herdr: ORC
 import { openReviewWithChat, orphanChats, pruneChats } from "./review-chat.js"; // _herdr: REVIEW CHAT
 import { spaceIcon } from "./space-icon.js"; // _herdr: SPACE LOGO
 import { NOTES_DIALOG, TERMINAL_KEYS, openNotesDialog, closeNotesDialog, syncNotesPanel } from "./notes-view.js"; // _herdr: NOTES VIEW
+const APP = "herdr-tabs.app";
 const QUESTIONS = "herdr-questions.open"; // questions.js OPEN (no `as` alias: check-tabs.cjs concatenates the sources): { overlay, seen }
 
 // _herdr: REVIEW DIALOG (git-graph review.js, same names): its open flag { overlay, space, seen } (refreshed every 15 s,
@@ -107,9 +108,9 @@ export default class Tabs extends View {
     }
     this.spin = new SpinPool(cx); // _herdr: stepped spinners
     this.follow = new FollowScroll();
-    this.alias = null;
-    this.dismissAlias();
-    if (shared(NOTES_DIALOG)) setShared(NOTES_DIALOG, null); // PANEL VIEWS: a Notes dialog of an earlier run is gone
+    this.alias = props()?.panelMenu ? null : shared("herdr-tabs.alias") ?? null;
+    if (!this.alias) this.dismissAlias();
+    this.dropEarlierRun(cx);
     this.checkGit(cx); // _herdr: REVIEW BUTTON: at once, then every second (cached 30 s per cwd)
     cx.timer?.every?.(1000, (cx) => this.checkGit(cx));
     // _herdr: REVIEW CHAT: a chat whose space is gone (closed, its task finished) ends; one bin/review-chat.py prune run,
@@ -179,6 +180,18 @@ export default class Tabs extends View {
         }
         cx.notify();
       }
+    });
+  }
+
+  dropEarlierRun(cx) {
+    const alias = this.alias, dialog = shared(NOTES_DIALOG);
+    cx.spawn(async () => {
+      const result = await exec("sh", ["-c", "echo $PPID"]).catch(() => null);
+      const app = result?.stdout?.trim();
+      if (app && shared(APP) === app) return;
+      if (app) setShared(APP, app);
+      if (alias && this.alias === alias) this.dismissAlias();
+      if (dialog && shared(NOTES_DIALOG)?.overlay === dialog.overlay) setShared(NOTES_DIALOG, null); // PANEL VIEWS: a Notes dialog of an earlier run is gone
     });
   }
 

@@ -6,27 +6,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
+const { element, nodes } = require("../integration-fixture.cjs");
 
 const strip = (file) => fs.readFileSync(path.join(__dirname, file), "utf8")
   .replace(/^import .*;.*$/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
-
-function element() {
-  const node = { key: null, items: [], handlers: {}, style: {} };
-  const proxy = new Proxy(node, { get(target, key) {
-    if (key in target) return target[key];
-    return (...args) => {
-      if (key === "when") { if (args[0]) args[1](proxy); }
-      else if (key === "child") node.items.push(args[0]);
-      else if (key === "children") node.items.push(...args[0]);
-      else if (key === "id") node.key = args[0];
-      else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
-      else node.style[key] = args;
-      return proxy;
-    };
-  } });
-  return proxy;
-}
-const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? []).flatMap(nodes)];
 
 const m = { size: null, closed: [], shared: {}, runs: [] };
 const ctx = vm.createContext({

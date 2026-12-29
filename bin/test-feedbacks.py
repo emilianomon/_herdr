@@ -41,7 +41,7 @@ class Base(unittest.TestCase):
                   patch.object(F.S, "send_submitted", side_effect=self.typed),
                   patch.object(self.chat, "dialog_open", side_effect=lambda a: a in self.dialogs),
                   patch.object(self.chat, "queue_dir", side_effect=lambda a: os.path.join(self.tmp.name, "queue", a)),
-                  patch.object(F, "start_worker"), patch.object(F.time, "sleep", side_effect=self.sleep)):
+                  patch.object(F, "start_worker"), patch.object(F.C.time, "sleep", side_effect=self.sleep)):
             p.start()
             self.addCleanup(p.stop)
         self.worker = F.start_worker
@@ -288,6 +288,24 @@ class SendTests(Base):
         self.naps = [lambda: self.rows["tO2"].update(status="idle"), lambda: self.rows["tO"].update(status="idle")]
         F.deliver()
         self.assertEqual([addr for addr, _ in self.sent], ["tO2", "tO"])
+
+    def test_a_silent_hc_is_waited_for_and_then_left_to_the_next_scan(self):
+        cid = self.post()
+        self.rows["tO"]["status"] = "blocked"
+        F.send(cid, "stop")
+        self.down, now = True, [time.time()]
+
+        def later():
+            now[0] += F.C.HC_DOWN_FOR
+        answers = lambda: setattr(self, "down", False)
+        silent = lambda: setattr(self, "down", True)
+        self.naps = [later, answers, silent, later, later]
+        with patch.object(F.C.time, "time", side_effect=lambda: now[0]):
+            F.deliver()
+            self.assertEqual((self.naps, self.sent), ([], []))
+            self.naps = [answers, lambda: self.rows["tO"].update(status="idle")]
+            F.deliver()
+        self.assertEqual(len(self.sent), 1)
 
     def test_a_sender_that_died_is_never_repeated(self):
         cid = self.post()

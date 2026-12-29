@@ -474,7 +474,7 @@ test("uncommitted files are sorted by full path, untracked files included", () =
 function runnerModule(env = {}) {
   return load("push-runner.js", "makeJob, pushJob, queueJob, runJob, watchJob, unwatchJob, failJob, PushRunner", {
     div: element, exec: async () => ({ code: 1, stdout: "", stderr: "" }), notify() {}, generateMessage: async () => "m", READ: [], HERDR_DIR: "/h",
-    runPush: async () => { throw new Error("runPush not stubbed"); }, pipelineFor: async () => null,
+    runPush: async () => { throw new Error("runPush not stubbed"); }, pipelineFor: async () => null, acquireOperation: () => ({ release() {} }),
     operationId: ({ root, on }) => JSON.stringify([on ?? null, root]), ...env });
 }
 
@@ -1054,6 +1054,26 @@ test("REVIEW COMMIT NOTE: a job that made a commit tells its Review space's Orch
   assert.deepEqual(JSON.parse(recut[6]).recut, { from: "feature/w", target: "release" });
   assert.deepEqual(await bench({ commit: false, space: "sp1" }), [], "a push with no commit: no note");
   assert.deepEqual(await bench({ commit: true }), [], "a job with no Review space: no note");
+});
+
+test("MOD MEMORY GUARD: a Push job holds its own lock until its commit note is sent, and never the repo's", async () => {
+  const stored = {}, spawned = [];
+  const lock = load("../git-operation.js", "acquireOperation, anyOperationBusy, operationBusy, operationId", { shared: (k) => stored[k], setShared: (k, v) => { stored[k] = v; } });
+  let sent;
+  const runner = runnerModule({ acquireOperation: lock.acquireOperation, operationId: lock.operationId,
+    exec: () => new Promise((resolve) => { sent = () => resolve({ code: 0, stdout: "", stderr: "" }); }),
+    runPush: async (ctx, o) => { o.made.push({ sha: "a", branch: "b", subject: "s" }); return ctx; } });
+  const cx = { notify() {}, timer: { every: () => ({ cancel() {} }) } };
+  cx.spawn = (fn) => spawned.push(fn(cx));
+  const job = runner.makeJob({ root: "/repo", on: null, space: "sp1" });
+  runner.runJob(job, cx, () => {});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([job.pushed, job.state.busy], [true, false]);
+  assert.equal(lock.anyOperationBusy(Date.now()), true, "the note is still on its way");
+  assert.equal(lock.operationBusy(job.ctx), false, "the repo is free for the next action");
+  sent();
+  await Promise.all(spawned);
+  assert.equal(lock.anyOperationBusy(Date.now()), false);
 });
 
 test("Edit shows only for a file in a local repo that is not deleted", () => {

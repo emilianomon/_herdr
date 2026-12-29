@@ -24,11 +24,9 @@ Log: .session/held-notes.log.
 """
 import argparse
 import contextlib
-import fcntl
 import json
 import os
 import shlex
-import subprocess
 import sys
 import time
 
@@ -41,7 +39,6 @@ PENDING = os.path.join(S.SESSION_DIR, "held-notes")
 QUESTIONS = os.path.join(S.HERDR_DIR, "bin", "questions.py")
 AGENTS = ("claude-code", "codex")
 STOPPED = ("done", "idle", "blocked", "error")
-SEND_ENV = {k: v for k, v in S.CLEAN_ENV.items() if k != "HC_TERMINAL_ID"}
 
 
 def log(msg):
@@ -54,13 +51,9 @@ def pending_path(orc):
     return os.path.join(PENDING, f"{orc.replace('/', '_')}.json")
 
 
-@contextlib.contextmanager
 def state_lock():
     """One writer at a time for the pending spans and the told records: several adopted agents can stop at once."""
-    os.makedirs(PENDING, exist_ok=True)
-    with open(os.path.join(PENDING, ".lock"), "a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
+    return S.file_lock(os.path.join(PENDING, ".lock"))
 
 
 def pending(orc):
@@ -156,11 +149,8 @@ def adopted_note(child):
 
 def send(orc, text):
     """(exit code, error) of one line typed into the Orchestrator."""
-    try:
-        p = subprocess.run([S.HC, "send", orc, text], capture_output=True, text=True, env=SEND_ENV, timeout=90)
-        return p.returncode, (p.stderr or p.stdout).strip()
-    except (subprocess.TimeoutExpired, OSError) as e:
-        return 1, str(e)
+    code, out, err = S.shell_send(orc, text, 90)
+    return code, (err or out).strip()
 
 
 def told_path(addr):

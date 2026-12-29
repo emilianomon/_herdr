@@ -280,7 +280,7 @@ test("panel overlay: a new window size closes it, the same size keeps it, a rest
   work.started = true; work.lastInput = "stale"; work.sidebarHidden = true; work.hiddenTicks = 0;
   work.tick();
   assert.ok(m.shared["herdr.responsive.panel"], "kept");
-  // A copy made after the panel opened (a start, a mod reload) drops it: a past run's state.
+  // A copy on a script engine made after the panel opened (an app start) drops it: a past run's state.
   const workStart = new m.context.Controller("work");
   workStart.booted = true; workStart.sidebarHidden = true; workStart.hiddenTicks = 0;
   m.shared["herdr.responsive.panel"] = { ...m.shared["herdr.responsive.panel"], at: workStart.born - 1 };
@@ -356,6 +356,34 @@ test("panel overlay: the card sits right below the tab bar; a press on the dimme
   assert.equal(m.shared["herdr.responsive.panel"], null, "the overlay copy's close clears the state");
   m.props = {};
   assert.equal(m.context.panelRoot("x"), "x", "layout copies are not wrapped");
+});
+
+test("MOD MEMORY GUARD: a panel card loaded again in the same overlay takes its state back, another overlay does not", () => {
+  for (const framed of [false, true]) {
+    const m = fixture();
+    m.tick(); m.tick(1500);
+    m.context.openPanel("pr");
+    const state = m.shared["herdr.responsive.panel"];
+    m.props = { ...m.overlays[0].props, framed, overlay: "ov1" };
+    m.context.panelCopyClose();
+    assert.equal(m.shared["herdr.responsive.panel"], null);
+    m.props = { ...m.props, overlay: "ov2" };
+    m.context.panelRoot("inner");
+    assert.equal(m.shared["herdr.responsive.panel"], null);
+    m.props = { ...m.props, overlay: "ov1" };
+    m.context.panelRoot("inner");
+    assert.deepEqual({ ...m.shared["herdr.responsive.panel"], at: state.at }, { ...state });
+    m.props = {};
+    m.tick();
+    m.context.__herdrResponsiveAt = Date.now() - 20;
+    m.shared["herdr.responsive.panel"] = { ...state, at: Date.now() - 10 };
+    new m.context.Controller().tick();
+    assert.equal(m.closed, undefined, "a controller made later on the same engine keeps it");
+    m.context.openPanel("pr");
+    assert.equal(m.overlays.length, 1, "no second card");
+    m.tick(900);
+    assert.deepEqual(m.closed, ["ov1"], "a new size closes it");
+  }
 });
 
 test("panel overlay: an overlay the state no longer names (a mod reload) closes itself on a margin press", () => {
@@ -655,6 +683,48 @@ test("SIDEBAR BLOCKS START: no flash in phone, nor when the sidebar showed at st
   m.node("sidebar").hidden = true;
   for (let i = 0; i < 12; i++) { m.tick(); work.tick(); }
   assert.equal(m.node("sidebar").hidden, true);
+});
+
+test("MOD MEMORY GUARD: a hidden or covered window still starts the sidebar blocks of a hidden sidebar", () => {
+  const m = fixture({ visible: false, shared: { "herdr.responsive": { mode: "wide", short: false, region: "terminal", width: 2237, height: 1349 } } });
+  m.node("sidebar").hidden = true;
+  const work = new m.context.Controller("work");
+  assert.deepEqual(JSON.parse(JSON.stringify(work.tick())), [["layout.show", { id: "sidebar" }]]);
+  m.tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(work.tick())), [["layout.hide", { id: "sidebar" }]]);
+  for (let i = 0; i < 12; i++) { m.tick(); assert.deepEqual(JSON.parse(JSON.stringify(work.tick())), []); }
+  m.visible = true;
+  for (let i = 0; i < 12; i++) { m.tick(); work.tick(); }
+  assert.equal(m.node("sidebar").hidden, true);
+  assert.equal(m.state().mode, "wide");
+  assert.equal(m.shared["herdr.responsive.desktop"], null);
+});
+
+test("MOD MEMORY GUARD: in phone only a replaced script engine flashes the sidebar, once, and the region comes back", () => {
+  for (const visible of [true, false]) {
+    const m = fixture({ width: 390, height: 844, visible, shared: { "herdr.responsive": { mode: "phone", short: false, region: "terminal", width: 390, height: 844 },
+      "herdr.responsive.desktop": { sidebarPx: 386, sidebarHidden: false, panelPx: 707, rightMargin: true, bottomMargin: true } } });
+    m.node("sidebar").hidden = true;
+    m.node("panel").hidden = true;
+    const work = new m.context.Controller("work");
+    work.tick();
+    m.shared["mem-guard.engine"] = { replacedAt: work.born - 1 };
+    work.tick();
+    assert.equal(m.node("sidebar").hidden, true, "an engine of before");
+    m.shared["mem-guard.engine"] = { replacedAt: Date.now() };
+    work.tick();
+    assert.equal(m.node("sidebar").hidden, false);
+    m.runs = [];
+    for (let i = 0; i < 5; i++) work.tick();
+    assert.equal(m.node("sidebar").hidden, true);
+    assert.equal(m.runs.some(([command, args]) => command === "layout.show" && args.id === "sidebar"), false);
+    assert.equal(m.state().mode, "phone");
+    m.tick();
+    const later = new m.context.Controller("work");
+    m.shared["mem-guard.engine"] = { replacedAt: Date.now() };
+    later.tick();
+    assert.equal(m.node("sidebar").hidden, true, "the sidebar blocks already ran on this engine");
+  }
 });
 
 test("SIDEBAR BLOCKS START: the flash never saves the sidebar as shown; a sidebar hidden in wide stays hidden after a medium start", () => {

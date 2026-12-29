@@ -23,9 +23,13 @@ CHAT_LABEL = "review.chat"  # bin/review-chat.py: a Review chat is never an Orch
 CHAT_FOLDER = ".review-chat"
 
 
+def harness_of(row):
+    return models.harness_of_app(str(row.get("agent") or "").removeprefix("herdr-"))
+
+
 def is_agent(row):
     """A Claude or Codex row, also while its launcher (bin/herdr-*) still starts."""
-    return bool(row) and bool(models.harness_of_app(str(row.get("agent") or "").removeprefix("herdr-")))
+    return bool(row) and bool(harness_of(row))
 
 
 def is_review_chat(row):
@@ -36,6 +40,11 @@ def is_review_chat(row):
 def is_orchestrator(row):
     """A live agent in the Orchestrator folder (INTEGRATION CONTRACT)."""
     return is_agent(row) and integration.in_orchestrator_home(row.get("cwd")) and not is_review_chat(row)
+
+
+def place(row):
+    """"<space> / <tab>" of a live terminal; the permanent Orchestrator has neither: the app calls it the Overseer."""
+    return "overseer / overseer" if row.get("name") == OVERSEER else row.get("where") or ""
 
 
 def space_terminals(sp):

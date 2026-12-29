@@ -47,38 +47,12 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import features as F  # noqa: E402  (bin/features.py: ACCOUNT FEATURES)
+from account_store import Fail, Store, StorePaths, option, read_json, write_json_atomic  # noqa: E402
 
-ID_RE = re.compile(r"^[0-9a-f]{12}$")
 CODEX_STORE = re.compile(r"""^\s*cli_auth_credentials_store\s*=\s*["']?(\w+)""", re.M)
 
 
-class Fail(Exception):
-    pass
-
-
 # --- Files ---------------------------------------------------------------------------------------------------------
-
-def read_json(path):
-    try:
-        data = json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def write_json_atomic(path, data, mode=0o600):
-    path = Path(os.path.realpath(path))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
 
 def read_text(path):
     try:
@@ -168,14 +142,6 @@ class Codex:
         return str((doc or {}).get("last_refresh") or "")
 
     @staticmethod
-    def merge(base, part):
-        return dict(part)
-
-    @staticmethod
-    def strip(doc):
-        return {}
-
-    @staticmethod
     def blocked(home):
         m = CODEX_STORE.search(read_text(home / "config.toml"))
         if m and m.group(1).lower() != "file":
@@ -191,7 +157,7 @@ class Codex:
 PROVIDERS = {"codex": Codex}
 
 
-class Paths:
+class Paths(StorePaths):
     def __init__(self, provider, home=None, cli_home=None, root=None):
         self.home = Path(home or Path.home())
         env_home = os.environ.get(provider.env) if cli_home is None and home is None else None
@@ -205,11 +171,6 @@ class Paths:
     @property
     def auth_lock(self):
         return self.cli / "auth.json.lock"
-
-    def account_dir(self, account_id):
-        if not ID_RE.match(account_id or ""):
-            raise Fail(f"invalid account id: {account_id!r}")
-        return self.root / account_id
 
 
 def sessions(process):
@@ -227,30 +188,14 @@ def sessions(process):
 
 # --- The store -------------------------------------------------------------------------------------------------------
 
-class Accounts:
+class Accounts(Store):
     def __init__(self, provider, paths, running=None):
         self.pv, self.p = provider, paths
         self.file = paths.root / "accounts.json"
         self.running = running or (lambda: sessions(provider.process))
 
-    def load(self):
-        data = read_json(self.file) or {}
-        return [a for a in data.get("accounts", []) if isinstance(a, dict) and ID_RE.match(str(a.get("id")))]
-
-    def save(self, accounts):
-        write_json_atomic(self.file, {"version": 1, "accounts": accounts}, 0o644)
-
     def edit(self):
         return FileLock(self.p.root / ".store.lock", 30)
-
-    def find(self, accounts, account_id):
-        for a in accounts:
-            if a["id"] == account_id:
-                return a
-        raise Fail(f"no account {account_id}")
-
-    def dir(self, a):
-        return self.p.account_dir(a["id"])
 
     def live_doc(self):
         return read_json(self.p.auth)
@@ -339,12 +284,11 @@ class Accounts:
     def replace_live(self, key, d, doc):
         """A new login of the live account replaces the home's login; its folder's copy goes."""
         with FileLock(self.p.auth_lock):
-            live = self.live_doc()
-            found = self.pv.identity(live)
+            found = self.pv.identity(self.live_doc())
             if not found or found[0] != key:
                 return False
-            write_json_atomic(self.p.auth, self.pv.merge(live, self.pv.login_part(doc)))
-            self.drop_login(d)
+            write_json_atomic(self.p.auth, self.pv.login_part(doc))
+            (d / "auth.json").unlink(missing_ok=True)
         return True
 
     def capture(self, label):
@@ -358,15 +302,6 @@ class Accounts:
             a = self.adopt(accounts, live[0], live[1], label)
             self.save(accounts)
         return {"id": a["id"]}
-
-    def drop_login(self, d):
-        """Deletes a folder's copy of its login."""
-        f = d / "auth.json"
-        rest = self.pv.strip(read_json(f))
-        if rest:
-            write_json_atomic(f, rest)
-        else:
-            f.unlink(missing_ok=True)
 
     def switch(self, account_id):
         self.check()
@@ -406,12 +341,12 @@ class Accounts:
                     o = self.adopt(accounts, owner[0], owner[1])
                     self.save(accounts)
                 self.park(live, owner[0], self.dir(o))
-            # 2. The home gets the target's login; its other entries stay.
+            # 2. The home gets the target's login.
             if fingerprint(self.live_doc()) != fingerprint(live):
                 raise Fail(f"{self.pv.label} changed its login meanwhile; nothing was switched, try again")
-            write_json_atomic(self.p.auth, self.pv.merge(live, self.pv.login_part(target)))
+            write_json_atomic(self.p.auth, self.pv.login_part(target))
             # 3. The target's own copy goes: from now on the CLI refreshes the one in its home.
-            self.drop_login(d)
+            (d / "auth.json").unlink(missing_ok=True)
         return {"id": account_id, "switched": True, "from": owner[0] if owner else None}
 
     def park(self, live, owner, d):
@@ -421,27 +356,7 @@ class Accounts:
         found = self.pv.identity(existing)
         if found and found[0] == owner and self.pv.fresh(existing) > self.pv.fresh(live):
             return
-        write_json_atomic(d / "auth.json", self.pv.merge(existing, self.pv.login_part(live)))
-
-    def rename(self, account_id, label):
-        label = (label or "").strip()
-        if not label:
-            raise Fail("empty label")
-        with self.edit():
-            accounts = self.load()
-            self.find(accounts, account_id)["label"] = label[:60]
-            self.save(accounts)
-        return {"id": account_id}
-
-    def move(self, account_id, way):
-        with self.edit():
-            accounts = self.load()
-            i = accounts.index(self.find(accounts, account_id))
-            j = i - 1 if way == "up" else i + 1
-            if 0 <= j < len(accounts):
-                accounts[i], accounts[j] = accounts[j], accounts[i]
-                self.save(accounts)
-        return {"id": account_id}
+        write_json_atomic(d / "auth.json", self.pv.login_part(live))
 
     def remove(self, account_id):
         """A parked account: its folder goes. The live one: retire_live."""
@@ -507,11 +422,7 @@ class Accounts:
                                "sign out of it in the CLI")
                 return
             write_json_atomic(self.p.root / ".backup-auth.json", live)
-            rest = self.pv.strip(live)
-            if rest:
-                write_json_atomic(self.p.auth, rest)
-            else:
-                self.p.auth.unlink(missing_ok=True)
+            self.p.auth.unlink(missing_ok=True)
 
     def drop(self, accounts, a, keep_backup=False):
         """Deletes a parked account's folder, and the store's backup when it holds that login."""
@@ -703,7 +614,7 @@ def self_test():
                 assert "Already added: Two" in str(e)
             assert not paths.account_dir(dup).exists() and len(acc.load()) == 2
 
-            # Switch: one copy of each login; the home's other entries stay.
+            # Switch: one copy of each login.
             busy[0] = True
             out = acc.switch(second)
             assert out["switched"] and "warning" in out, out
@@ -871,21 +782,15 @@ def main(argv):
     acc = Accounts(pv, Paths(pv))
     cmd, rest = (argv[1], argv[2:]) if len(argv) > 1 else ("", [])
 
-    def opt(name):
-        if name in rest:
-            i = rest.index(name)
-            return rest[i + 1] if i + 1 < len(rest) else ""
-        return None
-
     try:
         if cmd == "list":
             out = acc.list()
         elif cmd == "add":
-            out = acc.add(opt("--label"))
+            out = acc.add(option(rest, "--label"))
         elif cmd == "register" and rest:
             out = acc.register(rest[0])
         elif cmd == "capture":
-            out = acc.capture(opt("--label"))
+            out = acc.capture(option(rest, "--label"))
         elif cmd == "switch" and rest:
             out = acc.switch(rest[0])
         elif cmd == "rename" and len(rest) >= 2:
@@ -894,7 +799,7 @@ def main(argv):
             out = acc.move(rest[0], rest[1])
         elif cmd == "remove" and rest:
             out = acc.remove(rest[0])
-        elif cmd == "reset" and rest and argv[0] == "codex":
+        elif cmd == "reset" and rest:
             if not F.on("codex", "resetCredits"):  # ACCOUNT FEATURES: off until the user turns it on
                 raise Fail("reset credits are off (Settings > Subscriptions)")
             out = reset(acc, rest[0])

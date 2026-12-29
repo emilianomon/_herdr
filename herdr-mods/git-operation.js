@@ -3,6 +3,7 @@ import { shared, setShared } from "herdr";
 const KEY = "herdr-git.busy", LEASE = 30_000, BEAT = 10_000;
 export const operationId = ({ root, on }) => JSON.stringify([on ?? null, root]);
 export const operationBusy = (ctx) => (shared(KEY) ?? {})[operationId(ctx)]?.expiresAt > Date.now();
+export const anyOperationBusy = (now) => Object.values(shared(KEY) ?? {}).some((lock) => lock?.expiresAt > now);
 
 export function acquireOperation(ctx, timer) {
   const id = operationId(ctx), now = Date.now();

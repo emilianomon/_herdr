@@ -43,7 +43,6 @@ import time
 os.environ.pop("HC_TERMINAL_ID", None)  # sends carry no <hc from=...> wrapper (the line names the chat)
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import integration  # noqa: E402  (the Settings Orchestrator folder: where a new Orchestrator starts, its provider)
-import models  # noqa: E402
 import owners  # noqa: E402
 import session as S  # noqa: E402
 from owners import is_orchestrator, space_terminals  # noqa: E402
@@ -231,10 +230,7 @@ def ensure(space, prefer=None, start=True):
         return {"terminal": have[0], "started": False}
     if not start:
         raise NoChat(f"no live chat in {space}")
-    folder = chat_dir(space)
-    os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, "ensure.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with S.file_lock(os.path.join(chat_dir(space), "ensure.lock")):
         return start_chat(space, prefer)
 
 
@@ -425,15 +421,6 @@ def write_report(space, sp, task, chat, text, summary, ctx):
     raise Fail("could not write the report file")
 
 
-def harness_of(g):
-    fg = g.get("foreground") or {}
-    exe = os.path.basename((fg.get("argv") or [""])[0])
-    app = (g.get("status") or {}).get("app") or ""
-    if models.harness_of_app(exe):
-        return models.harness_of_app(exe)
-    return models.harness_of_app(app) if exe not in S.SHELLS else None
-
-
 def plan_for(status, harness, dialog=False):
     """send now, queue (Claude Code queues a message typed while it works) or wait (a worker delivers it later)."""
     if status == "blocked" or dialog:
@@ -457,14 +444,12 @@ def queue_dir(addr):
 
 
 def try_send(addr, msg, g=None):
-    os.makedirs(queue_dir(addr), exist_ok=True)
-    with open(os.path.join(queue_dir(addr), "send.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with S.file_lock(os.path.join(queue_dir(addr), "send.lock")):
         g = g or S.hc_get(addr)
         if not g or g.get("state") != "live":
             return None
         status = (g.get("status") or {}).get("state")
-        harness = harness_of(g)
+        harness = S.harness_of_terminal(g)
         plan = plan_for(status, harness, status in ("idle", "done") and dialog_open(addr))
         if plan == "wait":
             return None

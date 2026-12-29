@@ -183,6 +183,9 @@ def build(source, workspace=None, previous=None):
         work["children"] = [c for c in work["children"] if c.get("id") != "notes-controller"]
         work["children"].insert(len(work["children"]) - 3, {"id": "notes-controller", "type": "block", "size": {"px": 1},
                                  "content": {"mod": "space-notes", "props": {"mode": "controller"}}})
+        work["children"] = [c for c in work["children"] if c.get("id") != "mem-guard"]
+        work["children"].insert(len(work["children"]) - 4, {"id": "mem-guard", "type": "block", "size": {"px": 1},
+                                 "content": {"mod": "mem-guard"}})
     if isinstance(side.get("max"), (int, float)):
         side["max"] = SIDEBAR_MAX
     # SIDEBAR OPEN OR HIDDEN: a fixed `min`, so Herdr never squeezes it under 336 px (the toggle hides it instead).

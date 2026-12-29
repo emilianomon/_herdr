@@ -5,7 +5,7 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 
 const source = fs.readFileSync(path.join(__dirname, "notices.js"), "utf8").replace(/^export /gm, "");
-const n = vm.runInNewContext(`${source.replace(/^import .*;$/gm, "")}\nconst overseerTerminal = () => "t99";\n({ noticeList, parseNotice, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, planOffRequests, addNotice, dropNotices, dropNotice, seenNotice, shownNotices, noticePlace, sortMode, openNotice })`);
+const n = vm.runInNewContext(`${source.replace(/^import .*;$/gm, "")}\nconst overseerTerminal = () => "t99";\n({ noticeList, parseNotice, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, PLAN_OFF_ADDRESS, addNotice, dropNotices, dropNotice, seenNotice, shownNotices, noticePlace, sortMode, openNotice })`);
 const item = (terminal, tab = `tab-${terminal}`, title = "Finished") => ({ terminal, tab, title, where: `s / ${terminal}`, at: 1 });
 const ids = (list) => Array.from(list, (x) => x.terminal);
 
@@ -26,8 +26,7 @@ test("the pane header button writes the opt-out key tab-namer reads; the list ke
   assert.match(link, new RegExp(`const AUTO_PLANS_OFF = "${n.AUTO_PLANS_OFF.replace(".", "\\.")}"`));
   for (const bad of [undefined, null, "t1", {}, 3]) assert.equal(n.planOffSet(bad).size, 0);
   assert.deepEqual([...n.planOffSet(["t1", "", null, 4, "t2", "t1"])], ["t1", "t2"]);
-  assert.deepEqual(Array.from(n.planOffRequests("t1\n.tmp12-t2\nt3b5\n../x\nt1\n\nT4\n")), ["t1", "t3b5"]);
-  for (const bad of [undefined, null, ""]) assert.equal(n.planOffRequests(bad).length, 0);
+  assert.deepEqual(["t1", ".tmp12-t2", "t3b5", "../x", "", "T4"].filter((name) => n.PLAN_OFF_ADDRESS.test(name)), ["t1", "t3b5"]);
 });
 
 test("agent-notify lines parse; skip, cleared and other text do not", () => {

@@ -220,7 +220,7 @@ function noteCopy(text, { dialog = false, active = true } = {}) {
   Object.assign(view, { cx, dialog, keysAt: null, own: dialog ? "o1" : null, note: { state: null, disk: null, dirty: false, saving: false, status: "loading", error: "", timer: null, task: null } });
   const nodes = (el) => (el?.node ? [el.node, ...el.node.kids.flatMap(nodes)] : []);
   const get = (id) => nodes(view.render()).find((n) => n.styles.id?.[0] === id);
-  return { view, calls, cx, box, get, on, write: (value) => { text = value; }, elapse: () => { for (const t of timers.splice(0)) t.fn?.(cx); },
+  return { view, values, context, calls, cx, box, get, on, write: (value) => { text = value; }, elapse: () => { for (const t of timers.splice(0)) t.fn?.(cx); },
     load: async () => { view.render(); await new Promise((r) => setImmediate(r)); },
     pencil: () => { const b = get("note-edit"); b.handlers.on_mouse_down({}, cx); b.handlers.on_click({}, cx); } };
 }
@@ -298,6 +298,38 @@ test("a note emptied outside (space-note.py set --rev) shows the empty line", as
   assert.equal(m.get("note-markdown"), undefined);
   assert.match(m.get("note-text").kids[0].node.kids[0], /Double-click here/);
   assert.equal(m.view.note.disk, "");
+});
+
+test("MOD MEMORY GUARD: the expanded Notes loaded again in the same dialog stays open; another dialog's flag is not taken", async () => {
+  for (const [overlay, kept] of [["o1", true], ["o2", false]]) {
+    const m = noteCopy("text", { dialog: true }), flag = { overlay: "o1", terminal: "t9", arrange: "row" }, closed = [];
+    Object.assign(m.context, { closeOverlay: (id) => closed.push(id) });
+    m.values["space-notes.dialog"] = flag;
+    await m.view.close();
+    assert.equal(m.values["space-notes.dialog"], null);
+    m.context.props = () => ({ view: "dialog", overlay, framed: true });
+    const copy = vm.runInContext("Object.create(SpaceNotes.prototype)", m.context);
+    copy.watchNotes = () => {};
+    m.cx.new = () => null;
+    m.cx.timer.every = () => ({ cancel() {} });
+    copy.init({}, m.cx);
+    assert.deepEqual(m.values["space-notes.dialog"] ?? null, kept ? flag : null);
+    copy.closeStale();
+    assert.deepEqual(closed, kept ? [] : ["o2"]);
+  }
+});
+
+test("MOD MEMORY GUARD: the Notes card beside the terminal, loaded again, still closes on Esc", async () => {
+  const m = noteCopy("text"), state = { id: "ov1", child: "notes", at: 1 }, closed = [];
+  m.context.closeOverlay = (id) => closed.push(id);
+  m.context.props = () => ({ panelOverlay: true, panelChild: "notes", framed: true, overlay: "ov1" });
+  Object.assign(m.values, { "herdr.responsive": { mode: "medium" }, "herdr.responsive.panel": state });
+  await m.view.close();
+  assert.equal(m.values["herdr.responsive.panel"], null);
+  await m.load();
+  assert.equal(m.values["herdr.responsive.panel"].id, "ov1");
+  m.get("notes-framed").handlers.on_key_down({ key: "escape" }, m.cx);
+  assert.deepEqual(closed, ["ov1"]);
 });
 
 test("PANEL VIEWS: the panel header has the expand button, the dialog the collapse button; a dropped dialog closes itself", () => {

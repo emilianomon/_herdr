@@ -27,11 +27,8 @@ export function planOffSet(value) {
 }
 
 // REVIEW THE PLAN FIRST (AGENTS.md): bin/session.py plans-off leaves one request file per terminal, named after its
-// address, in data/tab-namer/plans-off; the addresses an `ls` of that dir lists (anything else ignored).
+// address, in data/tab-namer/plans-off (any other name is ignored).
 export const PLAN_OFF_ADDRESS = /^t[0-9a-z]{1,16}$/;
-export function planOffRequests(stdout) {
-  return [...new Set(String(stdout ?? "").split("\n").map((n) => n.trim()).filter((n) => PLAN_OFF_ADDRESS.test(n)))];
-}
 
 export function noticeList(value) {
   return Array.isArray(value) ? value.filter((n) => typeof n?.terminal === "string") : [];

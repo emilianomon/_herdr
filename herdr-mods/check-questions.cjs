@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
+const { element, nodes, find } = require("./integration-fixture.cjs");
 
 const strip = (file) => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^import .*;.*$/gm, "").replace(/^export /gm, "");
 const context = vm.createContext({ JSON, Date, Math, Map, Set, Object, Number, String, Boolean, Array, Infinity });
@@ -378,25 +379,9 @@ test("free text area: Enter over a selection keeps the selected text", () => {
 // CARD SUMMARIES: the view itself (herdr-questions/main.js) over stub elements, with the summaries it asks for recorded.
 function view({ panel = true, summaries = {} } = {}) {
   const m = { shown: true, visible: true, filled: [], sent: [], shared: {}, summaries, jobs: [] };
-  const node = () => {
-    const n = { items: [], props: {}, on: {} };
-    const proxy = new Proxy(n, { get(target, key) {
-      if (key in target) return target[key];
-      return (...args) => {
-        if (key === "when") { if (args[0]) args[1](proxy); }
-        else if (key === "id") n.key = args[0];
-        else if (key === "children") n.items.push(...args[0]);
-        else if (key === "child") n.items.push(args[0]);
-        else if (key.startsWith("on_")) n.on[key] = args.at(-1);
-        else n.props[key] = args[0];
-        return proxy;
-      };
-    } });
-    return proxy;
-  };
   const input = new Proxy({}, { get: (_t, key) => () => (key === "value" ? "" : null) });
   const ctx = vm.createContext({ JSON, Date, Math, Map, Set, Object, Number, String, Boolean, Array, Infinity,
-    View: class {}, div: node, image: node, v_flex: node, h_flex: node, Textarea: { new: node }, TextareaState: { new: () => input },
+    View: class {}, div: element, image: element, v_flex: element, h_flex: element, Textarea: { new: element }, TextareaState: { new: () => input },
     ScrollHandle: { new: () => input }, HERDR_DIR: "/w/herdr",
     spaces: () => [{ id: "s1", name: "[acme1] one", tabs: [] }, { id: "s2", name: "[acme2] two", tabs: [] }], panes: () => [],
     terminals: () => [{ address: "t1" }, { address: "t2" }], theme: () => ({}), run() {},
@@ -404,8 +389,8 @@ function view({ panel = true, summaries = {} } = {}) {
     props: () => ({ view: panel ? "panel" : "dialog" }), closeOverlay() {}, window: () => ({ visible: m.visible }),
     exec: async (_command, args) => { m.sent.push(args); return { code: 0, stdout: JSON.stringify(args[1] === "scan" ? { items: m.items } : { ok: true }) }; },
     terminalIcon: () => null, displayProgram: () => null, spacePriorities: () => new Map([["s1", 1]]), openNotice() {}, spaceIcon: () => null,
-    spinner: node, SpinPool: class { stop() {} }, beginSpinners() {}, copyShown: () => m.shown, panelRoot: (x) => x, panelCopyClose() {},
-    panelCloseButton: node, closePanel() {}, wantsFocus: () => null, focusLater() {},
+    spinner: element, SpinPool: class { stop() {} }, beginSpinners() {}, copyShown: () => m.shown, panelRoot: (x) => x, panelCopyClose() {},
+    panelCloseButton: element, closePanel() {}, wantsFocus: () => null, focusLater() {},
     HoverSummaries: class {
       fill(addresses, _cx, done) { m.filled.push([...addresses]); m.done = done; }
       terminalSummary(address) { return m.summaries[address] ?? { text: "", error: "" }; }
@@ -424,25 +409,24 @@ function view({ panel = true, summaries = {} } = {}) {
   m.scan = async () => { m.view.scan(m.cx); await m.flush(); };
   return m;
 }
-const all = (n) => (!n || typeof n !== "object" ? [] : [n, ...n.items.flatMap(all)]);
 const words = (n) => (typeof n === "string" ? n : (n?.items ?? []).map(words).filter(Boolean).join(" "));
 
 test("CARD SUMMARIES: the summary sits between the tab title and the question; pending and failed keep its place", async () => {
   const m = view({ summaries: { t1: { text: "Let existing users join.", error: "" } } });
   await m.scan();
-  const card = () => all(m.view.render()).find((n) => n.key === "qitem-t1:a");
-  const line = () => all(card()).find((n) => n.key === "qsummary-t1:a");
+  const card = () => find(m.view.render(), "qitem-t1:a");
+  const line = () => find(card(), "qsummary-t1:a");
   assert.match(words(card()), /invite users.*Later Open Let existing users join\. Pick\?/);
-  const height = line().props.min_h;
+  const height = line().style.min_h[0];
   assert.ok(height > 0);
   m.summaries.t1 = { text: "", error: "" };
   assert.equal(words(line()), "Summarizing…");
-  assert.equal(line().props.tooltip, undefined);
+  assert.equal(line().style.tooltip, undefined);
   m.summaries.t1 = { text: "", error: "not signed in" };
   assert.equal(words(line()), "No summary");
-  assert.equal(line().props.tooltip, "not signed in");
-  assert.equal(line().props.min_h, height);
-  assert.match(words(all(m.view.render()).find((n) => n.key === "qitem-t2:a")), /tidy menus.*Open Summarizing… Plan text/);
+  assert.equal(line().style.tooltip[0], "not signed in");
+  assert.equal(line().style.min_h[0], height);
+  assert.match(words(find(m.view.render(), "qitem-t2:a")), /tidy menus.*Open Summarizing… Plan text/);
 });
 
 test("CARD SUMMARIES: asked for the shown cards in feed order, after a scan, a filter change and each run", async () => {
@@ -479,8 +463,8 @@ test("CARD SUMMARIES: a card with a pending or failed summary is answered as bef
   for (const summaries of [{}, { t1: { text: "", error: "not signed in" } }]) {
     const m = view({ summaries });
     await m.scan();
-    const row = all(m.view.render()).find((n) => n.key === "qrow-t1:a-0-1");
-    row.on.on_click({}, m.cx);
+    const row = find(m.view.render(), "qrow-t1:a-0-1");
+    row.handlers.on_click({}, m.cx);
     await m.flush();
     const answer = m.sent.find((args) => args[1] === "answer");
     assert.deepEqual(plain(answer.slice(2, 6)), ["--terminal", "t1", "--id", "t1:a"]);

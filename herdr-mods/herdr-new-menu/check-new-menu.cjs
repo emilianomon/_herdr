@@ -6,29 +6,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const { integration } = require("../integration-fixture.cjs");
+const { integration, element, nodes, find } = require("../integration-fixture.cjs");
 
 const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8")
   .replace(/^import .*;.*$/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
 
-function element(arg) {
-  const node = { key: null, items: [], handlers: {}, style: {}, asset: arg };
-  const proxy = new Proxy(node, { get(target, key) {
-    if (key in target) return target[key];
-    return (...args) => {
-      if (key === "when") { if (args[0]) args[1](proxy); }
-      else if (key === "child") node.items.push(args[0]);
-      else if (key === "children") node.items.push(...args[0]);
-      else if (key === "id") node.key = args[0];
-      else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
-      else node.style[key] = args;
-      return proxy;
-    };
-  } });
-  return proxy;
-}
-const nodes = (n) => !n || typeof n !== "object" ? [] : [n, ...(n.items ?? []).flatMap(nodes)];
-const find = (root, key) => nodes(root).find((n) => n.key === key) ?? null;
 const text = (n) => nodes(n).flatMap((x) => (x.items ?? []).filter((i) => typeof i === "string")).join(" ");
 
 const m = { runs: [], closed: [], overlays: [] };

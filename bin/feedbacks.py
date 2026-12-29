@@ -32,7 +32,6 @@ import json
 import os
 import re
 import sys
-import time
 
 CALLER = os.environ.pop("HC_TERMINAL_ID", None)  # before session.py reads the env: a send carries no <hc from=...> wrapper
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -40,12 +39,12 @@ import card_store as C  # noqa: E402
 import integration  # noqa: E402
 import owners  # noqa: E402
 import session as S  # noqa: E402
-from card_store import (HC_DOWN_FOR, LINE_MAX, POLL, POLL_SLOW, SENDING_FOR, SLOW_AFTER, HcDown, Refused, clean,  # noqa: E402
-                        live_rows, now_ms)
+from card_store import LINE_MAX, SENDING_FOR, HcDown, Refused, clean, live_rows, now_ms  # noqa: E402
 
 DIR = os.path.join(S.SESSION_DIR, "feedbacks")
 LIMITS = {"decision": 200, "why": 600, "undo": 600, "agent": 80}
 REQUIRED = ("decision", "why", "undo")
+ONE_LINE = ("decision", "agent")
 OPEN_MAX = 20            # open cards of one Orchestrator
 TEXT_MAX = 20_000        # the user's feedback
 KEEP_CLOSED = 30 * 86400
@@ -111,13 +110,8 @@ def identity(addr, row):
     if not g:
         raise HcDown("hc does not answer")
     return {"address": addr, "session": session_of(g), "created_ms": g.get("created_ms"),
-            "overseer": row.get("name") == owners.OVERSEER, "where": place(row),
+            "overseer": row.get("name") == owners.OVERSEER, "where": owners.place(row),
             "space": (g.get("labels") or {}).get("herdr.space")}
-
-
-def place(row):
-    """"<space> / <tab>" of a live terminal; the permanent Orchestrator has neither: the app calls it the Overseer."""
-    return "overseer / overseer" if row.get("name") == owners.OVERSEER else row.get("where") or ""
 
 
 def caller(live):
@@ -177,7 +171,7 @@ def adopt(card, finder):
         row, orc = finder.live[addr], dict(card["orc"])
         orc["address"], orc["created_ms"] = addr, finder.get(addr).get("created_ms") or orc.get("created_ms")
         orc["session"] = finder.session(addr) or orc.get("session")
-        orc["where"] = place(row) or orc.get("where")
+        orc["where"] = owners.place(row) or orc.get("where")
         if orc != card["orc"]:
             card["orc"] = orc
             save(card)
@@ -186,18 +180,6 @@ def adopt(card, finder):
 
 # ---------------------------------------------------------------- an Orchestrator's own commands
 
-def normalize(data):
-    if not isinstance(data, dict):
-        raise ValueError("a card is a JSON object")
-    unknown = set(data) - set(LIMITS) - {"links"}
-    if unknown:
-        raise ValueError(f"unknown field: {', '.join(sorted(unknown))}")
-    out = {k: clean(k, data.get(k), n, k in REQUIRED) for k, n in LIMITS.items()}
-    out["decision"], out["agent"] = " ".join(out["decision"].split()), " ".join(out["agent"].split())
-    out["links"] = C.clean_links(data.get("links"))
-    return out
-
-
 def own_cards(finder):
     """Under the lock: the caller's open cards, those it took back left out."""
     return [c for c in cards() if not c.get("withdrawn") and adopt(c, finder) == CALLER]
@@ -205,7 +187,7 @@ def own_cards(finder):
 
 def post(data):
     """(card, True when new)."""
-    fields = normalize(data)
+    fields = C.clean_fields(data, LIMITS, REQUIRED, ONE_LINE)
     live = live_rows()
     me = identity(CALLER, caller(live))
     finder = Finder(live).warm()
@@ -351,10 +333,6 @@ def dismiss(cid):
 
 # ---------------------------------------------------------------- the worker
 
-def worker_lock():
-    return C.worker_lock(DIR)
-
-
 def start_worker():
     C.start_worker(__file__)
 
@@ -365,55 +343,29 @@ def waiting():
 
 
 def deliver():
-    """Send the held feedbacks, oldest first, until none is left whose Orchestrator is live. A feedback held just as the
-    worker ends is picked up by the next look (`again`)."""
-    again = True
-    while again:
-        with worker_lock() as mine:
-            if not mine:
-                return
-            work()
-        again = bool(waiting()) and reachable()
+    """Send the held feedbacks, oldest first, until none is left whose Orchestrator is live."""
+    C.deliver(DIR, waiting, step, reachable)
 
 
-def reachable():
-    try:
-        finder = Finder(live_rows())
-    except HcDown:
-        return False
+def reachable(live):
+    finder = Finder(live)
     return any(finder.find(c["orc"]) for c in waiting())
 
 
-def work():
-    started = answered = time.time()
-    while True:
-        held = waiting()
-        if not held:
-            return
-        try:
-            live = live_rows()
-            answered = time.time()
-        except HcDown:
-            if time.time() - answered > HC_DOWN_FOR:
-                return
-            time.sleep(POLL)
+def step(held, live):
+    finder, results, stuck = Finder(live), [], set()
+    for card in held:
+        addr = card["orc"]["address"]
+        if addr in stuck:  # one at a time to an Orchestrator, in order
             continue
-        finder, results, stuck = Finder(live), [], set()
-        for card in held:
-            addr = card["orc"]["address"]
-            if addr in stuck:  # one at a time to an Orchestrator, in order
-                continue
-            if (live.get(addr) or {}).get("status") == "blocked":
-                why = "dialog"
-            else:
-                why = attempt(card["id"], finder)
-            results.append(why)
-            if why not in ("sent", None):
-                stuck.add(addr)
-        if all(why == "gone" for why in results):
-            return
-        if stuck:
-            time.sleep(POLL if time.time() - started < SLOW_AFTER else POLL_SLOW)
+        if (live.get(addr) or {}).get("status") == "blocked":
+            why = "dialog"
+        else:
+            why = attempt(card["id"], finder)
+        results.append(why)
+        if why not in ("sent", None):
+            stuck.add(addr)
+    return results
 
 
 # ---------------------------------------------------------------- the panel
@@ -438,7 +390,7 @@ def scan(keep=()):
                           "withdrawn": bool(card.get("withdrawn")),
                           "feedback": {"text": fb["text"], "state": feedback_state(fb), "why": fb.get("why")} if fb else None})
     if held:
-        with worker_lock() as free:
+        with C.worker_lock(DIR) as free:
             pass
         if free:
             start_worker()
@@ -469,12 +421,7 @@ def main(argv=None):
     panel = a.cmd in ("send", "unhold", "dismiss")
     try:
         if a.cmd == "post":
-            if a.file:
-                with open(a.file, encoding="utf-8") as f:
-                    data = json.load(f)
-            else:
-                data = json.load(sys.stdin)
-            card, new = post(data)
+            card, new = post(C.read_card(a.file))
             print(json.dumps({"id": card["id"], "new": new}) if a.json else
                   f"warning {card['id']} {'posted' if new else 'is open already'}: the user sees it in the Feedbacks panel")
         elif a.cmd == "list":

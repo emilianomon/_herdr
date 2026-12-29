@@ -527,10 +527,8 @@ def harness_terminals(provider):
     if live is None:
         return None
     me = os.environ.get("HC_TERMINAL_ID")
-    addrs = [t.get("address") for t in live if t.get("address") and t.get("address") != me]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        gets = list(pool.map(S.hc_get, addrs))
-    return [(a, g) for a, g in zip(addrs, gets) if g and S.harness_of_terminal(g) == provider]
+    gets = S.hc_records([t.get("address") for t in live if t.get("address") and t.get("address") != me])
+    return [(a, g) for a, g in gets.items() if g and S.harness_of_terminal(g) == provider]
 
 
 def agents_now(provider):
@@ -754,11 +752,9 @@ def enabled(provider):
     return F.on(provider, "enabled", CONFIG)  # ACCOUNT FEATURES: off until the user turns it on
 
 
-def probe_targets(provider, accounts, ps, now, hot):
+def probe_targets(accounts, ps, now, hot):
     """Accounts to probe now: the live one when stale, parked ones when old, a hot one (hot: {id: gap}) once its
     reading is older than its gap; failures back off."""
-    if provider not in PROBES:
-        return []
     out = []
     for a in accounts:
         if a.get("pending") or (not a.get("live") and not a.get("readDir")):
@@ -849,7 +845,7 @@ def tick_provider(provider, state, snap, dry, force_read=False, persist=None):
         if a["id"] in leaving and (pend.get("escalated") or moves(provider) == "relaunch"
                                             or now - pend.get("at", 0) >= FOLLOW_SETTLE):
             hot[a["id"]] = min(hot.get(a["id"], INF), HOT_GAP["pending"])
-    targets = accounts if force_read else probe_targets(provider, accounts, ps, now, hot)
+    targets = accounts if force_read else probe_targets(accounts, ps, now, hot)
     if targets:
         before = json.loads(json.dumps((ps.get("readings") or {}).get(live["id"])))
         probe_all(provider, [a for a in targets if not a.get("pending") and (a.get("live") or a.get("readDir"))], ps)
@@ -952,10 +948,11 @@ def resume_candidates(cache, providers):
     L = limit_resume()
     # Every terminal is read: hc ls's `agent` can name the shell an agent was started from.
     addrs = [t["address"] for t in live if t.get("address") and t["address"] != me]
+    [found] = S.hc_ask(addrs, "terminal.get")
 
     def one(addr):
         try:
-            g = S.hc_get(addr)
+            g = found.get(addr) or S.hc_get(addr)
             if not g or g.get("state") != "live" or S.harness_of_terminal(g) not in providers:
                 return None
             return L.row_of(g, cache, sendable_only=True)
@@ -1038,7 +1035,7 @@ def resume_round(state, snap, dry, only=None, since=None):
         home = next((a["id"] for a in accounts if a.get("live")), None)
         reading = live_reading(p, ps, snap, accounts, login, since)
         last = ps.get("resumeProbedAt") or 0  # a probe from before a reset (`since`) never holds back a new one
-        if p in PROBES and login and (not reading or now - reading["checkedAt"] > RESUME_FRESH) \
+        if login and (not reading or now - reading["checkedAt"] > RESUME_FRESH) \
                 and (now - last > RESUME_FRESH or (since and last < since)):
             ps["resumeProbedAt"] = now_ms()  # every attempt: a failing probe is not repeated every round
             try:
@@ -1103,8 +1100,6 @@ def resume_round(state, snap, dry, only=None, since=None):
                 sent[addr] = {"at": time.time()}
             rows.append({"terminal": addr, "action": "resumed" if out["action"] in ("continued", "sent") else
                          out["action"], "why": out.get("why") or why})
-        if info["nextReset"] == INF:
-            info["nextReset"] = None
         if done:
             info["last"] = {"at": now_ms(), "count": len(done), "names": done}
             notify(f"Auto resume · {PROVIDERS[p]['label']}", f"{len(done)} resumed: {', '.join(done)}",
@@ -1122,14 +1117,6 @@ def locked():
 
 
 SPACING_MS = 55000  # tick --spaced: one round per minute across the mod copies that run it (NO OS BACKGROUND JOBS)
-
-
-def num_text(s):
-    try:
-        float(s)
-        return True
-    except ValueError:
-        return False
 
 
 def resume_now(provider, dry=False, wait=90, since=None):
@@ -1212,12 +1199,6 @@ def tick(dry=False, only=None, force_read=False, save=False, spaced=False):
         lock.__exit__(None, None, None)
 
 
-# ---------------------------------------------------------------- runner (the Usage block, while Herdr is open)
-
-def runner():
-    return {"lastTick": read(STATE, {}).get("lastTick")}
-
-
 def uninstall():
     """Removes the legacy LaunchAgent of older installs; nothing to do when it is gone."""
     target = f"gui/{os.getuid()}/{LABEL}"
@@ -1241,7 +1222,7 @@ def when(ms):
 
 def status():
     state = read(STATE, {})
-    out = {"runner": runner(), "providers": {}}
+    out = {"runner": {"lastTick": state.get("lastTick")}, "providers": {}}
     for p, ps in (state.get("providers") or {}).items():
         if p in PROVIDERS:
             out["providers"][p] = {"enabled": enabled(p), "decision": ps.get("decision"),
@@ -1278,7 +1259,8 @@ def main(argv):
     since = None
     if "--since" in argv:  # resume --since <ms>: readings taken before it do not count (a reset was used then)
         i = argv.index("--since")
-        since = float(argv[i + 1]) if i + 1 < len(argv) and num_text(argv[i + 1]) else None
+        with contextlib.suppress(IndexError, ValueError):
+            since = float(argv[i + 1])
         argv = argv[:i] + argv[i + 2:]
     args = [a for a in argv[1:] if not a.startswith("--")]
     flags = {a for a in argv[1:] if a.startswith("--")}

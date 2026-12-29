@@ -77,13 +77,14 @@ class Main(Spans):
         sent = []
 
         def fake_run(args, **kw):
+            self.assertEqual(kw["timeout"], 90)
             sent.append(args)
             return mock.Mock(returncode=send_code, stdout="", stderr="blocked" if send_code else "")
         argv = ["held-notes.py", "--terminal", "t1", "--since", str(since), "--until", str(until)]
         with mock.patch.object(H.S, "hc_get", side_effect=lambda t: gets.get(t)), \
                 mock.patch.object(H.S, "hc_live", return_value=[row(a) for a in kids]), \
                 mock.patch.object(H.S, "herdr_ls", return_value=None), \
-                mock.patch.object(H.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(H.S.subprocess, "run", side_effect=fake_run), \
                 mock.patch.object(sys, "argv", argv), mock.patch("builtins.print"):
             code = H.main()
         return code, sent
@@ -129,6 +130,7 @@ class Adopted(Spans):
         sent = []
 
         def fake_run(args, **kw):
+            self.assertEqual(kw["timeout"], 90)
             sent.append(args)
             return mock.Mock(returncode=send_code, stdout="", stderr="blocked" if send_code else "")
         flag = os.path.join(self.tmp.name, "frozen")
@@ -138,7 +140,7 @@ class Adopted(Spans):
                 mock.patch.object(H.S, "herdr_ls", return_value=None), mock.patch.object(H.S, "FROZEN", flag), \
                 mock.patch.object(H.owners.integration, "ORCHESTRATOR_DIR", home), \
                 mock.patch.object(H.owners.integration, "in_orchestrator_home", lambda p: bool(home) and p == home), \
-                mock.patch.object(H.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(H.S.subprocess, "run", side_effect=fake_run), \
                 mock.patch.object(sys, "argv", ["held-notes.py", "--adopted", "c", "--since", str(T0 + 50)]), \
                 mock.patch("builtins.print"):
             H.main()

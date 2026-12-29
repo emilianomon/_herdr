@@ -3,7 +3,7 @@
 #   setup-check.sh         report only (exit 1 when something is missing)
 #   setup-check.sh --fix   run bin/install.sh when something is missing, then check again
 # Checks: hc / herdr-app, the Herdr window,
-# the herdr-claude / herdr-codex launchers, the mods tab-namer + app-link + herdr-picker + herdr-spaces + herdr-tabs + herdr-new-menu + t3-limits + pr-flow + git-graph + tab-switcher + quiet-toast + herdr-notices + herdr-help + herdr-chrome + space-notes + herdr-questions + herdr-feedbacks + herdr-settings (copies up to date; notices.js in tab-namer + herdr-notices + herdr-questions + herdr-feedbacks + space-notes, git-graph icons/ too),
+# the herdr-claude / herdr-codex launchers, the mods tab-namer + app-link + herdr-picker + herdr-spaces + herdr-tabs + herdr-new-menu + t3-limits + pr-flow + git-graph + tab-switcher + quiet-toast + herdr-notices + herdr-help + herdr-chrome + space-notes + herdr-questions + herdr-feedbacks + herdr-settings + mem-guard (copies up to date; notices.js in tab-namer + herdr-notices + herdr-questions + herdr-feedbacks + space-notes, git-graph icons/ too),
 # space-icon.js + config.js in the favicon mods, tab-pins.js in herdr-tabs + tab-namer + herdr-spaces + app-link, default-agent.js in tab-namer + herdr-picker + pr-flow, terminal-icon.js (the harness list) in every mod that reads it, open-vscode.js in git-graph + pr-flow, vscode.svg in git-graph + pr-flow + herdr-picker, syntax.js in git-graph + pr-flow, diff-view.js in git-graph + pr-flow, the favicon collection copied,
 # the Herdr.app Dock icon (bin/app-icon.sh), the agent notifiers, no legacy LaunchAgents (NO OS BACKGROUND JOBS), tab-namer config.js (session autosave), the env guard (warning only)
 # and a clean hc holder env (warning only), cmd-p -> herdr-picker, cmd-/ -> herdr-help, ctrl-tab / ctrl-shift-tab -> tab switcher, cmd-w -> tab-namer.close-tab, cmd-shift-w -> tab-namer.close-pane, cmd-shift-n -> tab-namer.next-notice, cmd-shift-g -> herdr-tabs.toggle-overseer, cmd-shift-e / r / f -> herdr-tabs.toggle-questions / review / feedbacks, cmd-b -> herdr-responsive.toggle-sidebar, cmd-1..9 -> the strip (herdr-tabs), layout "herdr" (tab bar herdr-tabs) active with no mod errors, the Claude prompt-title hook, the Claude status line wrapper, the user CLI default models and the reviewer models of the role files (models.json);
@@ -29,7 +29,7 @@ check() {
     [ "$(readlink "$HOME/.local/bin/$w" 2>/dev/null)" = "$HERDR_DIR/bin/$w" ] && ok "launcher $w" || bad "launcher $w"
   done
 
-  for mod in tab-namer app-link herdr-picker herdr-spaces herdr-tabs herdr-menu herdr-new-menu t3-limits pr-flow git-graph tab-switcher herdr-jobs quiet-toast herdr-notices herdr-help herdr-chrome space-notes herdr-responsive herdr-questions herdr-feedbacks herdr-settings; do
+  for mod in tab-namer app-link herdr-picker herdr-spaces herdr-tabs herdr-menu herdr-new-menu t3-limits pr-flow git-graph tab-switcher herdr-jobs quiet-toast herdr-notices herdr-help herdr-chrome space-notes herdr-responsive herdr-questions herdr-feedbacks herdr-settings mem-guard; do
     local same=1
     for f in "$HERDR_DIR/herdr-mods/$mod"/*.js "$HERDR_DIR/herdr-mods/$mod/mod.json" "$HERDR_DIR/herdr-mods/$mod"/*.svg "$HERDR_DIR/herdr-mods/$mod"/*.png "$HERDR_DIR/herdr-mods/$mod"/icons/*; do
       [ -e "$f" ] || continue
@@ -106,7 +106,7 @@ check() {
   for mod in tab-namer herdr-picker pr-flow; do
     cmp -s "$HERDR_DIR/herdr-mods/default-agent.js" "$APP_HOME/mods/$mod/default-agent.js" && ok "$mod default-agent.js" || bad "$mod default-agent.js missing or outdated"
   done
-  for mod in git-graph pr-flow; do
+  for mod in git-graph pr-flow mem-guard; do
     cmp -s "$HERDR_DIR/herdr-mods/git-operation.js" "$APP_HOME/mods/$mod/git-operation.js" && ok "$mod git-operation.js" || bad "$mod git-operation.js missing or outdated"
   done
   cmp -s "$HERDR_DIR/herdr-mods/models.js" "$APP_HOME/mods/git-graph/models.js" && ok "git-graph models.js" || bad "git-graph models.js missing or outdated"
@@ -138,6 +138,7 @@ check() {
   [ -e "$APP_HOME/mods/browser-tabs" ] && bad "mod browser-tabs left (removed; bin/install.sh deletes it)" || ok "no browser-tabs mod left"
   [ -e "$APP_HOME/mods/herdr-board" ] && bad "mod herdr-board left (the Board, removed; bin/install.sh deletes it)" || ok "no herdr-board mod left"
   grep -q '"mod": "herdr-notices"' "$APP_HOME/layouts/herdr.json" 2>/dev/null && ok "layout herdr: Notifications list in sidebar" || bad "layout herdr: no herdr-notices block"
+  grep -q '"mod": "mem-guard"' "$APP_HOME/layouts/herdr.json" 2>/dev/null && ok "layout herdr: mem-guard (MOD MEMORY GUARD)" || bad "layout herdr: mem-guard block missing"
   grep -q '"toast": "quiet-toast"' "$APP_HOME/layouts/herdr.json" 2>/dev/null && ok "layout herdr: no in-app toasts (quiet-toast)" || bad "layout herdr: toast is not quiet-toast"
   [ -f "$APP_HOME/mods/herdr-jobs/config.js" ] && ok "jobs config.js" || bad "jobs config.js missing"
   for node in jobs job-controller; do

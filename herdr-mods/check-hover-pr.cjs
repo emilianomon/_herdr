@@ -1,36 +1,9 @@
 const assert = require("node:assert/strict");
-const { integration } = require("./integration-fixture.cjs");
+const { integration, element, find } = require("./integration-fixture.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-
-function element(id = null) {
-  const node = { key: id, items: [], handlers: {}, styles: {} };
-  const proxy = new Proxy(node, { get(target, key) {
-    if (key in target) return target[key];
-    return (...args) => {
-      if (key === "when") { if (args[0]) args[1](proxy); }
-      else if (key === "id") node.key = args[0];
-      else if (key === "children") node.items.push(...args[0]);
-      else if (["child", "trigger", "content"].includes(key)) node.items.push(args[0]);
-      else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
-      else node.styles[key] = args;
-      return proxy;
-    };
-  } });
-  return proxy;
-}
-
-function find(node, id) {
-  if (!node || typeof node !== "object") return null;
-  if (node.key === id) return node;
-  for (const child of node.items ?? []) {
-    const hit = find(child, id);
-    if (hit) return hit;
-  }
-  return null;
-}
 
 function source(file) {
   return fs.readFileSync(path.join(__dirname, file), "utf8")
@@ -49,7 +22,7 @@ function fixture() {
   m.flush = () => new Promise((resolve) => setImmediate(resolve));
   const env = {
     div: element, svg: element, image: element, v_flex: element, h_flex: element,
-    HoverCard: { new: element }, Popup: { new: (id, trigger) => element(id).child(trigger) },
+    HoverCard: { new: (id) => element().id(id) }, Popup: { new: (id, trigger) => element().id(id).child(trigger) },
     View: class {}, SpinPool: class {}, beginSpinners() {},
     ...integration("/workspace/_herdr"), terminals: () => [], panes: () => m.panes ?? [], spaces: () => m.spaces ?? [],
     agents: () => [], focused: () => m.focus ?? null,
@@ -94,7 +67,7 @@ function fixture() {
   vm.runInContext(source("hover-summary.js") + "\nglobalThis.HoverSummaries = HoverSummaries;", context);
   m.summaries = new context.HoverSummaries();
   m.summaries.want = () => {};
-  m.card = (anchor = "left_center", id = "row") => m.summaries.wrap(id, element("original"), "agent:t1", "Terminal", {}, anchor);
+  m.card = (anchor = "left_center", id = "row") => m.summaries.wrap(id, element().id("original"), "agent:t1", "Terminal", {}, anchor);
   m.enter = (anchor = "left_center", id = "row", position = { x: 50, y: 15 }) => {
     const trigger = find(m.card(anchor, id), `${id}-trigger`);
     trigger.handlers.on_hover(true, m.cx);
@@ -122,9 +95,9 @@ function fixture() {
   });
   m.pr.useLang = () => {};
   m.pr.shown = () => m.tracker.cards();
-  m.pr.list = () => element("list");
+  m.pr.list = () => element().id("list");
   m.detail = m.pr.detail.bind(m.pr);
-  m.pr.detail = (card) => { const node = element("detail"); node.card = card; return node; };
+  m.pr.detail = (card) => { const node = element().id("detail"); node.card = card; return node; };
   m.request = (url, at = Date.now()) => { m.shared["pr-flow.show"] = { url, at }; };
   m.render = () => m.pr.render(m.cx);
   m.resolve = async (url, state = "OPEN") => {

@@ -5,28 +5,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
+const { element, nodes } = require("../integration-fixture.cjs");
 
 const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8")
   .replace(/^import .*;.*$/gm, "").replace(/^export default /gm, "").replace("class Help extends View", "class Help");
 // RESPONSIVE MODES: responsive.js loaded for real; `view.size` is the window's drawable area (null: no window).
 const strip = (file) => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^import .*;.*$/gm, "").replace(/^export /gm, "");
 const view = { size: null, closed: [] };
-function element() {
-  const node = { key: null, items: [], handlers: {}, style: {} };
-  const proxy = new Proxy(node, { get(target, key) {
-    if (key in target) return target[key];
-    return (...args) => {
-      if (key === "when") { if (args[0]) args[1](proxy); }
-      else if (key === "child") node.items.push(args[0]);
-      else if (key === "children") node.items.push(...args[0]);
-      else if (key === "id") node.key = args[0];
-      else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
-      else node.style[key] = args;
-      return proxy;
-    };
-  } });
-  return proxy;
-}
 const ctx = vm.createContext({
   View: class {}, div: element, v_flex: element, h_flex: element,
   InputState: { new: () => ({ on() {}, focus() {}, value: () => "" }) }, Input: { new: () => element() },
@@ -108,7 +93,6 @@ test("the list has a height (a popup is as tall as its content), capped at 560",
   assert.equal(listHeight([["all", Array(40).fill(0)]]), 560);
 });
 
-const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? []).flatMap(nodes)];
 function render(size) {
   view.size = size;
   const help = new Help();

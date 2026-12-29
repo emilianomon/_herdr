@@ -171,13 +171,12 @@ export default class Picker extends View {
     this.git = false;
     if (this.mode === "actions" && f?.cwd && !this.machine) cx.spawn(async (cx) => { this.git = await inGitRepo(f.cwd); cx.notify(); });
     cx.spawn(async (cx) => {
-      try { this.known = await knownAgents({ on: this.machine }); } catch {}
-      cx.notify();
-    });
-    cx.spawn(async (cx) => {
       try {
-        const r = await hc(["machine", "ls", "--json"]);
-        if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => m.state === "connected" && !m.temporary).map((m) => m.name);
+        if (this.mode === "actions") this.known = await knownAgents({ on: this.machine });
+        else {
+          const r = await hc(["machine", "ls", "--json"]);
+          if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => m.state === "connected" && !m.temporary).map((m) => m.name);
+        }
       } catch {}
       cx.notify();
     });
@@ -356,25 +355,15 @@ export default class Picker extends View {
     const avatar = (w) => icons.get(w.id)
       ? image(icons.get(w.id)).w(18).h(18).flex_none().rounded(5)
       : h_flex().size(18).flex_none().rounded(5).bg(spaceColor(t, w)).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...(w.name ?? "")][0]?.toUpperCase() ?? "?");
+    const pick = (r, id, gap = 10) => h_flex().id(id).mx(4).px(10).h(32).items_center().rounded(7).gap(gap)
+      .cursor_pointer().when(r === sel, (el) => el.bg(t.hover)).hover((s) => s.bg(t.hover)).on_click(() => this.go(r));
     const row = (r) => {
       if (r.kind === "spacehead") {
         return h_flex().px(10).pt(8).pb(3).items_center()
           .text_size(11).font_semibold().text_color(t.dim).child("Spaces");
       }
       if (r.kind === "goto") {
-        const on = r === sel;
-        return h_flex()
-          .id(`pk-go-${r.w.id}`)
-          .mx(4)
-          .px(10)
-          .h(32)
-          .items_center()
-          .rounded(7)
-          .gap(10)
-          .cursor_pointer()
-          .when(on, (el) => el.bg(t.hover))
-          .hover((s) => s.bg(t.hover))
-          .on_click(() => this.go(r))
+        return pick(r, `pk-go-${r.w.id}`)
           .child(avatar(r.w))
           .child(div().flex_1().truncate().text_color(t.foreground).when(r.w.active, (d) => d.font_semibold()).child(r.w.name))
           .when(r.w.active, (el) => el.child(div().text_size(11).text_color(t.dim).child("here")))
@@ -409,7 +398,6 @@ export default class Picker extends View {
           .on_click((_e, cx) => this.go(r, cx))
           .child(`earlier: ${r.count} quiet space${r.count > 1 ? "s" : ""} ${this.showEarlier ? "▴" : "▾"}`);
       }
-      const on = r === sel;
       if (r.kind === "acthead") {
         const where = this.cwd ? this.cwd.replace(/\/+$/, "").split("/").pop() : "";
         return h_flex().px(10).pt(4).pb(3).gap(8).items_center()
@@ -417,55 +405,21 @@ export default class Picker extends View {
           .child("Actions").when(Boolean(where), (el) => el.child(div().font_normal().truncate().child(`· ${where}`)));
       }
       if (r.kind === "action") {
-        return h_flex()
-          .id(`pk-act-${r.a.id}`)
-          .mx(4)
-          .px(10)
-          .h(32)
-          .items_center()
-          .rounded(7)
-          .gap(10)
-          .text_color(t.foreground)
-          .cursor_pointer()
-          .when(on, (el) => el.bg(t.hover))
-          .hover((s) => s.bg(t.hover))
-          .on_click(() => this.go(r))
+        return pick(r, `pk-act-${r.a.id}`).text_color(t.foreground)
           .child(this.actIcon(t, r.a))
           .child(div().flex_1().truncate().child(r.a.label));
       }
       if (r.kind === "new" || r.kind === "space") {
         const label = r.kind === "new" ? "new tab" : r.machine ? `new space on ${r.machine}` : "new space";
-        return h_flex()
-          .id(r.kind === "new" ? "pk-new" : `pk-space-${r.machine ?? "here"}`)
-          .mx(4)
+        return pick(r, r.kind === "new" ? "pk-new" : `pk-space-${r.machine ?? "here"}`, 8)
           .when(r.kind === "new", (el) => el.mt(4))
-          .px(10)
-          .h(32)
-          .items_center()
-          .rounded(7)
-          .gap(8)
           .text_color(t.muted)
-          .cursor_pointer()
-          .when(on, (el) => el.bg(t.hover))
-          .hover((s) => s.bg(t.hover))
-          .on_click(() => this.go(r))
           .child(div().w(12).child("+"))
           .child(label);
       }
       const who = r.mine.map((a) => displayProgram(a).name ?? "agent").join(" · ");
       const here = r.w.active && r.ctx.active;
-      return h_flex()
-        .id(`pk-${r.ctx.id}`)
-        .mx(4)
-        .px(10)
-.h(32)
-        .rounded(7)
-        .gap(10)
-        .items_center()
-        .cursor_pointer()
-        .when(on, (el) => el.bg(t.hover))
-        .hover((s) => s.bg(t.hover))
-        .on_click(() => this.go(r))
+      return pick(r, `pk-${r.ctx.id}`)
         .child(this.glyph(t, r.ctx.status))
         .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.ctx.name))
         .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.blocked).child("needs you")))

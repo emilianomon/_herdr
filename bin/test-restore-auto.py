@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -106,6 +110,32 @@ class RestoreAutoTests(unittest.TestCase):
         self.lock_with_pid(os.getpid())
         with patch.object(S, "boot_time", return_value=int(os.path.getmtime(self.paths["RESTORE_LOCK"])) + 60):
             self.assertTrue(S.take_restore_lock())
+
+    def released(self, owner, partner=None, error=None):
+        """What is left in restore.lock once this process ends its restore (None: no lock)."""
+        lock = Path(self.paths["RESTORE_LOCK"])
+        shutil.rmtree(lock, ignore_errors=True)
+        self.lock_with_pid(owner)
+        (lock / "mode").write_text("no-apps")
+        if partner:
+            (lock / "partner").write_text(partner)
+        with patch.object(S.os, "kill", side_effect=error):
+            S.release_restore_lock()
+        return {p.name: p.read_text() for p in lock.iterdir()} if lock.exists() else None
+
+    def test_the_owner_hands_the_lock_to_a_live_partner(self):
+        me = os.getpid()
+        for error, left in ((None, {"pid": "77", "mode": "apps-only"}), (PermissionError, {"pid": "77", "mode": "apps-only"}),
+                            (ProcessLookupError, None)):
+            with self.subTest(error=error):
+                self.assertEqual(self.released(me, "77 apps-only", error), left)
+        self.assertIsNone(self.released(me, f"{me} apps-only"))
+        self.assertIsNone(self.released(me, "broken"))
+        self.assertIsNone(self.released(me))
+
+    def test_a_partner_that_ends_leaves_the_lock(self):
+        self.assertEqual(self.released(77, f"{os.getpid()} apps-only"), {"pid": "77", "mode": "no-apps"})
+        self.assertEqual(self.released(77, "88 apps-only"), {"pid": "77", "mode": "no-apps", "partner": "88 apps-only"})
 
     def test_lost_runs_restore_notifies_and_releases_lock(self):
         self.write_latest(snap({"kind": "claude", "lost": True}, {"kind": "app", "lost": True}))
@@ -256,6 +286,103 @@ class SameTerminalTests(unittest.TestCase):
         now = S.carry_over(dict(snap(dict(app, tpid=2)), _live={"t5": 100}, _starting=["t5"]), snap(app))
         self.assertEqual([t for _, _, t in S.iter_terminals(now)], [dict(app, lost=True)])
         self.assertEqual(carried([dict(app, tpid=2)], [app]), [dict(app, tpid=2)], "an app that runs again is not lost")
+
+
+class Lock:
+    """A stand-in for the arrange lock that says whether it is held."""
+    held = 0
+
+    def __enter__(self):
+        self.held += 1
+
+    def __exit__(self, *_):
+        self.held -= 1
+
+
+class EnsureSpaceTests(unittest.TestCase):
+    def ensure(self, *shown, folder=None, dry=False):
+        """(space id or error, spaces made, looks) for space "s"; shown: the names of each look, the last ones again and again."""
+        left, made, lock = list(shown), [], Lock()
+
+        def new_space(command, name, folder, tab):
+            self.assertTrue(lock.held)
+            made.append((command, name, folder, tab))
+
+        def look():
+            names = left.pop(0) if len(left) > 1 else left[0]
+            return {"spaces": [{"name": n, "id": f"id-{n}"} for n in names]} if names is not None else None
+        with patch.object(S, "herdr_ls", side_effect=look) as looks, patch.object(S.time, "sleep"), \
+                patch.object(S, "do", side_effect=new_space), patch.object(S, "arrange", lock):
+            r = S.Restore(snap(), dry=dry)
+            try:
+                got = r.ensure_space({"name": "s", "folder": folder})
+                self.assertEqual(r.space_ids, {"s": got} if got else {})
+                self.assertEqual(r.ensure_space({"name": "s"}), got)
+            except RuntimeError as e:
+                got = str(e)
+        return got, made, looks.call_count
+
+    def test_a_space_that_is_there_is_used(self):
+        self.assertEqual(self.ensure(["a", "s"]), ("id-s", [], 1))
+        self.assertEqual(self.ensure(["a"], ["a", "s"]), ("id-s", [], 2))
+
+    def test_a_missing_space_is_made_in_its_folder(self):
+        made = lambda folder: [("space.new", "s", folder, S.PLACEHOLDER_TAB)]
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.ensure(["a"], None, ["a"], None, ["a", "s"], folder=folder), ("id-s", made(folder), 5))
+        self.assertEqual(self.ensure([], [], ["s"], folder=folder), ("id-s", made(S.WORKSPACE), 3))
+        self.assertEqual(self.ensure([]), ("space s not found after creating it", made(S.WORKSPACE), 32))
+
+    def test_a_dry_run_makes_nothing(self):
+        self.assertEqual(self.ensure(["a"], dry=True), (None, [], 2))
+
+    def test_spaces_and_tabs_get_their_order_under_the_lock(self):
+        done, lock = [], Lock()
+        tabs = [{"name": "one", "id": 1}, {"name": "two", "id": 2}]
+        data = {"spaces": [{"name": n, "tabs": [{"name": "two"}, {"name": "one"}]} for n in "ab"], "space_order": ["b"],
+                "focus": {"space": "a", "tab": "two"}}
+        r = S.Restore(data, apps=False, chrome=False)
+        with patch.object(S, "herdr_ls", return_value={"spaces": [{"name": n, "id": n, "tabs": tabs} for n in "ab"]}), \
+                patch.object(S, "do", side_effect=lambda command, **k: done.append((lock.held, command, *k.values()))), \
+                patch.object(S, "arrange", lock), patch.object(r, "live_index", return_value=({}, {}, {}, {})), \
+                patch.multiple(r, **{name: lambda *_: None for name in (
+                    "restore_space", "settle_agents", "drop_placeholders", "hand_order", "repin", "finish_agents")}):
+            r.run_all()
+        moves = [("space.move", "b", 1), ("space.move", "a", 2), *[("tab.move", 2, 1), ("tab.move", 1, 2)] * 2]
+        self.assertEqual(done, [(1, *move) for move in [*moves, ("space.select", "a"), ("tab.select", 2)]])
+
+
+class HelperTests(unittest.TestCase):
+    def test_a_file_lock_has_one_holder_at_a_time(self):
+        order = []
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "new", "lock")
+
+            def second():
+                with S.file_lock(path):
+                    order.append("second")
+            other = threading.Thread(target=second)
+            with S.file_lock(path):
+                other.start()
+                other.join(0.2)
+                order.append("first")
+            other.join(10)
+        self.assertEqual(order, ["first", "second"])
+
+    def test_one_failure_of_several_is_reported_and_the_rest_goes_on(self):
+        for items in (["bad"], ["a", "bad", "b"]):
+            done, r = [], S.Restore(snap())
+            with contextlib.redirect_stdout(io.StringIO()):
+                r.parallel(lambda i: done.append(i) if i != "bad" else 1 / 0, items, label=lambda i: f"item {i}")
+            self.assertEqual((sorted(done), r.rows), (sorted(set(items) - {"bad"}), [("❌", "item bad", "division by zero")]))
+
+    def test_a_line_for_a_shell_has_a_time_limit_and_no_sender(self):
+        with patch.dict(S.CLEAN_ENV, HC_TERMINAL_ID="me"), \
+                patch.object(S.subprocess, "run", side_effect=S.subprocess.TimeoutExpired("hc", 15)) as run:
+            self.assertEqual(S.shell_send("t1", "ls", 15), (1, "", "Command 'hc' timed out after 15 seconds"))
+            S.shell_send("t1", "ls")
+        self.assertEqual([c.kwargs["timeout"] for c in run.call_args_list], [15, 30])
+        self.assertNotIn("HC_TERMINAL_ID", run.call_args.kwargs["env"])
 
 
 class ResumeInPlaceTests(unittest.TestCase):

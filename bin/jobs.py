@@ -447,13 +447,18 @@ class Store:
         now = time.time()
         response = command([Path.home() / ".local/bin/herdr-app", "status"])
         online = response.returncode == 0
-        continuous = not bootstrap and bool(self.state.get("online")) and 0 <= now - self.state.get("checked", 0) <= 90
+        app = os.getppid()
+        app_started = bootstrap and self.state.get("app") != app
+        if app_started:
+            self.state["app"] = app
+        continuous = not app_started and bool(self.state.get("online")) and 0 <= now - self.state.get("checked", 0) <= 90
         self.reconcile()
         for job in self.registry["jobs"]:
             runtime = self.state["jobs"].setdefault(job["id"], {})
             process_due(job, runtime, now, online, continuous, self.start)
         self.state.update(checked=now, online=online)
         self.persist()
+        return app_started
 
     def action(self, name, identity):
         job, runtime = self.item(identity)
@@ -810,11 +815,13 @@ def main():
                     result = model_catalog(True)
                 elif args.action in ("list", "status", "poll", "tick", "bootstrap"):
                     if args.action in ("tick", "bootstrap"):
-                        store.tick(args.action == "bootstrap")
+                        app_started = store.tick(args.action == "bootstrap")
                     elif args.action == "poll":
                         store.reconcile()
                         store.persist()
                     result = store.list()
+                    if args.action == "bootstrap":
+                        result["app_started"] = app_started
                 else:
                     store.action(args.action, args.id)
                     result = store.list()

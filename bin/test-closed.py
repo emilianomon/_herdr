@@ -82,7 +82,7 @@ class ClosedTests(unittest.TestCase):
         calls = []
         with patch.object(S, "do", side_effect=lambda c, **a: calls.append((c, a))), \
                 patch.object(S, "herdr_ls", return_value={"spaces": [{"id": "sp", "tabs": [{"id": "tb"}]}]}), \
-                patch.object(S, "hc_get", side_effect=lambda a: live.get(a)), \
+                patch.object(S, "hc_ask", return_value=[{}]), patch.object(S, "hc_get", side_effect=lambda a: live.get(a)), \
                 patch.object(S, "app_records", return_value={}), \
                 patch.object(S, "classify", side_effect=lambda g, where, reg, orc, me: {"address": g["address"], "kind": "claude", "session": "s"}), \
                 patch.object(C, "process_table", return_value=[(100, 1, "ttys1"), (101, 100, "ttys1"), (200, 1, "ttys2")]), \
@@ -100,7 +100,8 @@ class ClosedTests(unittest.TestCase):
     def test_record_ends_terminals_even_when_classify_fails(self):
         ended = []
         raw = json.dumps({"kind": "pane", "space": {"name": "w"}, "tabs": [{"name": "x", "terminals": ["t9"]}]})
-        with patch.object(S, "do"), patch.object(S, "hc_get", side_effect=RuntimeError("hc down")), \
+        with patch.object(S, "do"), patch.object(S, "hc_ask", return_value=[{}]), \
+                patch.object(S, "hc_get", side_effect=RuntimeError("hc down")), \
                 patch.object(C, "end_terminals", side_effect=lambda a, p: ended.append(a)):
             with self.assertRaises(RuntimeError):
                 C.record(raw)

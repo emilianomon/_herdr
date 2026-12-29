@@ -16,7 +16,6 @@ The note is <app home>/data/space-notes/note.md; the panel picks a change up. Ex
 """
 import argparse
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -88,13 +87,9 @@ def joined(current, text):
     return current.rstrip("\n") + "\n\n" + text + "\n"
 
 
-@contextlib.contextmanager
 def writer():
     """One script writer at a time (the panel's own writes are compare-and-set)."""
-    os.makedirs(notes_dir(), exist_ok=True)
-    with open(os.path.join(notes_dir(), ".lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+    return S.file_lock(os.path.join(notes_dir(), ".lock"))
 
 
 def write_note(change):

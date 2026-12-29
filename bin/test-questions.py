@@ -268,15 +268,28 @@ class Screens(unittest.TestCase):
 
 class Sessions(unittest.TestCase):
     def test_pending_claude_question(self):
-        e = [use("a", "Bash", {}), result("a"), use("b", "AskUserQuestion", ASK_INPUT, "m2")]
+        e = [use("b", "AskUserQuestion", ASK_INPUT, "m2"), result("a"), use("a", "Bash", {})]
         self.assertEqual(Q.pending_claude(e)["name"], "AskUserQuestion")
 
     def test_old_open_call_never_counts(self):
-        e = [use("a", "Bash", {}), use("b", "Read", {}, "m2"), result("b")]
+        e = [result("b"), use("b", "Read", {}, "m2"), use("a", "Bash", {})]
         self.assertIsNone(Q.pending_claude(e))
 
     def test_answered_question(self):
-        self.assertIsNone(Q.pending_claude([use("b", "AskUserQuestion", ASK_INPUT), result("b")]))
+        self.assertIsNone(Q.pending_claude([result("b"), use("b", "AskUserQuestion", ASK_INPUT)]))
+
+    def test_calls_of_one_message_are_one_batch(self):
+        calls = [use("d", "Read", {}, "m2"), use("c", "Bash", {}, "m2"), use("b", "Grep", {}, "m2"), use("a", "Bash", {})]
+        self.assertEqual(Q.pending_claude(calls)["id"], "d")
+        self.assertEqual(Q.pending_claude([result("d"), *calls])["id"], "c")
+        self.assertIsNone(Q.pending_claude([result("b"), result("c"), result("d"), *calls]))
+        calls[1] = use("c", "AskUserQuestion", ASK_INPUT, "m2")
+        self.assertEqual(Q.pending_claude([result("b"), *calls])["id"], "c")
+
+    def test_only_the_messages_of_a_transcript_count(self):
+        copy = {**use("a", "Bash", {}), "type": "api-request-blob"}
+        self.assertIsNone(Q.pending_claude([copy, result("a"), use("a", "Bash", {})]))
+        self.assertEqual(Q.pending_claude([copy, use("b", "Read", {}, "m2"), result("a"), use("a", "Bash", {})])["id"], "b")
 
     def test_codex_pending(self):
         call = {"type": "response_item", "payload": {"type": "function_call", "name": "request_user_input", "call_id": "c1",
@@ -284,11 +297,12 @@ class Sessions(unittest.TestCase):
                              '"options":[{"label":"Red","description":"r"},{"label":"Blue","description":"b"}]}]}'}}
         out = {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "{}"}}
         p = Q.pending_codex([call])
-        self.assertEqual(Q.codex_questions(p["input"])[0]["id"], "color")
-        self.assertIsNone(Q.pending_codex([call, out]))
+        self.assertEqual(Q.tool_questions("codex", p["input"])[0]["id"], "color")
+        self.assertIsNone(Q.pending_codex([out, call]))
+        self.assertEqual(Q.pending_codex([call, out, {**call, "payload": {**call["payload"], "call_id": "c0"}}])["id"], "c1")
 
     def test_claude_questions_normalized(self):
-        qs = Q.claude_questions(ASK_INPUT)
+        qs = Q.tool_questions("claude", ASK_INPUT)
         self.assertEqual([q["multi"] for q in qs], [False, True])
         self.assertEqual(qs[1]["options"][2]["preview"], "<>")
 
@@ -562,7 +576,7 @@ class QuestionSets(unittest.TestCase):
 
     def test_the_permanent_orchestrator_is_called_overseer(self):
         own = dict(row(cwd=ORC), name=Q.owners.OVERSEER, where=None)
-        self.assertEqual([Q.place(own), Q.place(row())], ["overseer / overseer", "[acme1] task / [portal] ui"])
+        self.assertEqual([Q.owners.place(own), Q.owners.place(row())], ["overseer / overseer", "[acme1] task / [portal] ui"])
 
     def test_scan_shows_the_set_and_hides_the_text_item(self):
         self.publish()
@@ -592,7 +606,8 @@ class QuestionSets(unittest.TestCase):
         rows = [dict(row(addr="c1", parent_live=True), parent="t9"), dict(row(addr="c2"), parent="t8", owner="t8"),
                 dict(row(addr="c3"), parent="gone", owner="t9"), dict(row(addr="c4", cwd=ORC), parent="t9")]
         seen = []
-        with patch.dict(Q.os.environ, {"HC_TERMINAL_ID": "t9"}), patch.object(Q, "live_rows", return_value=rows), \
+        with patch.dict(Q.os.environ, {"HC_TERMINAL_ID": "t9"}), patch.dict(Q.S.CLEAN_ENV, {"HC_TERMINAL_ID": "t9"}), \
+                patch.object(Q, "live_rows", return_value=rows), \
                 patch.object(Q, "item_of", side_effect=lambda r, allow_child=False: seen.append((r["address"], allow_child)) or None):
             Q.scan(children=True)
         self.assertEqual(sorted(seen), [("c1", True), ("c3", True), ("c4", True)])
@@ -711,7 +726,7 @@ class Owned(unittest.TestCase):
                 patch.object(Q.S.integration, "ORC_SPACES", ("orchestrator",)), \
                 patch.object(Q.S.integration, "in_orchestrator_home", lambda p: bool(home) and (p or "").startswith(home)), \
                 patch.object(Q.S, "herdr_ls", return_value=None), patch.object(Q.S, "hc_get", return_value=g(kind="question")), \
-                patch.object(Q, "read_screen", return_value=CLAUDE_ASK_Q1), \
+                patch.object(Q.S, "hc_ask", return_value=({}, {})), patch.object(Q, "read_screen", return_value=CLAUDE_ASK_Q1), \
                 patch.object(Q, "session_entries", return_value=[use("b", "AskUserQuestion", ASK_INPUT)]), \
                 patch.dict(Q.os.environ, {"HC_TERMINAL_ID": ""}):
             return {i["terminal"]: i["orc"] for i in Q.scan()}

@@ -16,6 +16,7 @@ export const FORCE = "herdr.responsive.force";    // "auto" (default) | "wide" |
 export const DESKTOP = "herdr.responsive.desktop"; // the desktop sizes saved when the window left wide
 // PANEL OVERLAY (medium, tablet): the side panel opened over the dimmed terminals as a full-window dialog.
 export const PANEL_OVERLAY = "herdr.responsive.panel";            // {id, child, w, h, mode, at, terminal?} of the open panel overlay, else null
+const PANEL_CLOSED = "herdr.responsive.panel-closed";
 export const PANEL_CHILDREN = "herdr.responsive.panel-children";  // overlay ids the panel's mods opened over it (menus, dialogs)
 export const PANEL_VIEWS = "herdr.responsive.panel-views";        // {<child>: plain view state}: each panel's view, kept across opens
 export const TABLET = 1100; // below: tablet
@@ -285,7 +286,7 @@ export function panelCopyInit() {
 export function panelCopyClose() {
   const p = props() ?? {};
   if (p.panelOverlay) {
-    if (panelOverlay()?.id === p.overlay) { setShared(PANEL_OVERLAY, null); setShared(PANEL_CHILDREN, []); }
+    if (panelOverlay()?.id === p.overlay) { setShared(PANEL_CLOSED, panelOverlay()); setShared(PANEL_OVERLAY, null); setShared(PANEL_CHILDREN, []); }
   } else if (p.overlay) {
     const ids = shared(PANEL_CHILDREN) ?? [];
     if (ids.includes(p.overlay)) setShared(PANEL_CHILDREN, ids.filter((id) => id !== p.overlay));
@@ -311,7 +312,8 @@ export function panelViewSave(view) {
 // through) around the panel card at the right, in the dialog box (DIALOG MARGIN); a press on the margin closes the panel unless one of
 // its own overlays is open above it (DIALOGS CLOSE ON OUTSIDE CLICK: the top one first). Esc closes the dialog.
 // An overlay the shared state no longer names (a mod reload cleared it while Herdr kept the overlay) closes itself by
-// its own id: closePanelOverlay() would find no state and leave it open. The children hold applies to both.
+// its own id until its next render, which takes the state back (PANEL_CLOSED): closePanelOverlay() would find no state
+// and leave it open. The children hold applies to both.
 // PANEL VIEWS: a Push running in the contained Review (git-graph "review-panel" busy) keeps the panel card open: its ×
 // and a press beside it wait, as the Review dialog's do (closing the card would stop the push).
 // PANEL VIEWS: Herdr refuses FocusHandle.focus() during render or layout (the view fails: "This view could not be
@@ -324,7 +326,11 @@ export function focusLater(cx, focus) {
 export const reviewPanelBusy = () => Boolean(shared("git-graph.review-panel")?.busy) && panelShows("review");
 
 export function panelRoot(el) {
-  const p = props();
+  const p = props(), closed = shared(PANEL_CLOSED);
+  if (p?.panelOverlay && p.overlay && closed?.id === p.overlay && !panelOverlay()) {
+    setShared(PANEL_CLOSED, null);
+    setShared(PANEL_OVERLAY, { ...closed, at: Date.now() });
+  }
   if (!p?.panelOverlay || p.framed) return el;
   const box = p.panelBox ?? {}, t = theme() ?? {}, own = p.overlay;
   const outside = () => {
