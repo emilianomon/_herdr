@@ -150,6 +150,23 @@ test("medium hides only the panel; phone shows one region; wide restores the des
   assert.equal(m.shared["herdr.responsive.desktop"], null);
 });
 
+test("outside phone each mode places the same parts in the same order; only wide opens the panel; phone shows its region", () => {
+  const { context: c } = fixture();
+  const commands = (mode, desktop) => JSON.parse(JSON.stringify(c.modeCommands({ mode }, desktop)));
+  const parts = (panel, sidebar, right, bottom, [sidebarPx, panelPx]) => [[`layout.${sidebar}`, { id: "sidebar" }], ["layout.resize", { id: "sidebar", px: sidebarPx }],
+    ["layout.show", { id: "work" }], ["layout.show", { id: "main" }], ["layout.resize", { id: "panel", px: panelPx }], [`layout.${panel}`, { id: "panel" }],
+    [`layout.${right}`, { id: "sheet-right-margin" }], [`layout.${bottom}`, { id: "work-bottom" }]];
+  const width = [c.openWidth(), vm.runInContext("DEFAULT_PANEL", c)];
+  for (const [mode, panel] of [["wide", "show"], ["medium", "hide"], ["tablet", "hide"]]) {
+    assert.deepEqual(commands(mode, { sidebarPx: 415, panelPx: 640, rightMargin: false }), parts(panel, "show", "hide", "show", [415, 640]), mode);
+    assert.deepEqual(commands(mode, { sidebarPx: 415, sidebarHidden: true, panelPx: 640, bottomMargin: false }), parts(panel, "hide", "show", "hide", [415, 640]), mode);
+    assert.deepEqual(commands(mode), parts(panel, "show", "show", "show", width), mode);
+  }
+  for (const region of [undefined, "terminal", "sidebar", "panel"]) {
+    assert.deepEqual(c.modeCommands({ mode: "phone", region }, { sidebarPx: 415 }), c.regionCommands(region ?? "terminal"), region);
+  }
+});
+
 // CMD+B (references/responsive.md): the key's toggle (sidebarKey) is the button's outside phone, regions in phone.
 test("Cmd+B: hides and shows the sidebar, a hide in medium holds when the window turns wide, phone switches regions", () => {
   const m = fixture();
@@ -240,6 +257,21 @@ test("medium and tablet: the panel opens as an overlay over the terminals (PANEL
   assert.deepEqual(m.closed, ["ov1", "ov2"]);
   assert.equal(m.shared["herdr.responsive.panel"], null);
   assert.equal(m.node("panel").hidden, true);
+});
+
+test("copyShown: the overlay copy always shows, a layout copy only while the layout panel shows its child", () => {
+  const m = fixture();
+  const shows = () => ["pr", "graph"].map((child) => m.context.copyShown(child));
+  assert.deepEqual(shows(), [false, true]);
+  m.tick(); m.tick(1500);
+  m.context.openPanel("graph");
+  assert.equal(m.context.panelShows("graph"), true);
+  assert.deepEqual(shows(), [false, false], "the layout copy stays hidden under the panel overlay");
+  m.props = { panelOverlay: true };
+  assert.deepEqual(shows(), [true, true]);
+  m.props = null;
+  m.layout = node("root");
+  assert.deepEqual(shows(), [false, false], "a layout with no panel");
 });
 
 test("overlayTop: a full-window dialog's card (panel overlay, expanded views) starts right below the tab bar", () => {

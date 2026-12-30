@@ -45,46 +45,22 @@ const show = (id, on = true) => [on ? "layout.show" : "layout.hide", { id }];
 
 // The commands that put the layout in a mode (phone: in the region of `next`).
 export function modeCommands(next, desktop) {
+  if (next.mode === "phone") return regionCommands(next.region ?? "terminal");
   const d = desktop ?? {};
   // SIDEBAR OPEN OR HIDDEN: outside phone the sidebar is open at its width or hidden, as the user's button left it.
   // A rail saved before (under RAIL px) was the user's choice in wide (a tablet fold was never saved): hidden now.
   const oldRail = Number(d.sidebarPx) > 0 && d.sidebarPx < RAIL;
   const sidebarPx = d.sidebarPx >= RAIL ? Math.max(d.sidebarPx, sidebarMin()) : openWidth();
   const sidebarOff = !!d.sidebarHidden || oldRail;
-  if (next.mode === "wide") {
-    return [
-      show("sidebar", !sidebarOff),
-      ["layout.resize", { id: "sidebar", px: sidebarPx }],
-      show("work"), show("main"),
-      ["layout.resize", { id: "panel", px: d.panelPx ?? DEFAULT_PANEL }],
-      show("panel"), // PANEL ALWAYS OPEN
-      show("sheet-right-margin", d.rightMargin !== false),
-      show("work-bottom", d.bottomMargin !== false),
-    ];
-  }
-  if (next.mode === "medium") {
-    return [
-      show("sidebar", !sidebarOff),
-      ["layout.resize", { id: "sidebar", px: sidebarPx }],
-      show("work"), show("main"),
-      ["layout.resize", { id: "panel", px: d.panelPx ?? DEFAULT_PANEL }],
-      show("panel", false), // the terminal first: the panel opens on demand (PANEL ALWAYS OPEN exception)
-      show("sheet-right-margin", d.rightMargin !== false),
-      show("work-bottom", d.bottomMargin !== false),
-    ];
-  }
-  if (next.mode === "tablet") {
-    return [
-      show("sidebar", !sidebarOff),
-      ["layout.resize", { id: "sidebar", px: sidebarPx }],
-      show("work"), show("main"),
-      ["layout.resize", { id: "panel", px: d.panelPx ?? DEFAULT_PANEL }],
-      show("panel", false), // opens on demand below 1100 (references/panels.md, PANEL ALWAYS OPEN exception)
-      show("sheet-right-margin", d.rightMargin !== false),
-      show("work-bottom", d.bottomMargin !== false),
-    ];
-  }
-  return regionCommands(next.region ?? "terminal");
+  return [
+    show("sidebar", !sidebarOff),
+    ["layout.resize", { id: "sidebar", px: sidebarPx }],
+    show("work"), show("main"),
+    ["layout.resize", { id: "panel", px: d.panelPx ?? DEFAULT_PANEL }],
+    show("panel", next.mode === "wide"), // PANEL ALWAYS OPEN; medium and tablet: the terminal first, the panel opens on demand (references/panels.md)
+    show("sheet-right-margin", d.rightMargin !== false),
+    show("work-bottom", d.bottomMargin !== false),
+  ];
 }
 
 // Does the layout still show the phone region it should? A node the layout lacks counts as right (no endless re-apply).

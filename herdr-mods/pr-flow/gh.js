@@ -6,6 +6,7 @@ const PR_FIELDS = [
   'additions', 'deletions', 'changedFiles', 'files', 'createdAt', 'mergedAt', 'closedAt', 'updatedAt', 'mergeCommit',
   'author', 'assignees', // _herdr: who is responsible for the PR
 ].join(',');
+const FEW_PRS = 20, MOST_PRS = 100;
 
 const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
   reviewThreads(first:100){nodes{isResolved isOutdated path line comments(first:1){nodes{author{login} body}}}}
@@ -51,6 +52,16 @@ export function runIdFromUrl(url) {
 // _herdr: several gh accounts. Each owner's calls go to the account that can read it: the
 // active one first, else the others (the one that worked is remembered in `accounts`).
 const WITH_ACCOUNT = 't=$(gh auth token --user "$1") || exit 1; shift; GH_TOKEN="$t" exec gh "$@"';
+export const ghAs = (exec, login, args) => (login ? exec('sh', ['-c', WITH_ACCOUNT, 'sh', login, ...args]) : exec('gh', args));
+
+// [active, ...others]
+export async function ghLogins(exec) {
+  const r = await exec('gh', ['auth', 'status', '--json', 'hosts']).catch(() => null);
+  try {
+    return (JSON.parse(String(r?.stdout ?? '{}')).hosts?.['github.com'] ?? [])
+      .filter((a) => a.state === 'success').sort((a, b) => Number(b.active) - Number(a.active)).map((a) => a.login);
+  } catch { return []; }
+}
 
 export function ownerOf(args) {
   for (let i = 0; i < args.length; i += 1) {
@@ -68,19 +79,10 @@ export function memoryAccounts() {
 }
 
 export function createGh(exec, accounts = memoryAccounts()) {
-  let logins = null; // [active, ...others]
-  const loginList = async () => {
-    if (logins) return logins;
-    const r = await exec('gh', ['auth', 'status', '--json', 'hosts']).catch(() => null);
-    try {
-      const list = JSON.parse(String(r?.stdout ?? '{}')).hosts?.['github.com'] ?? [];
-      logins = list.filter((a) => a.state === 'success').sort((a, b) => Number(b.active) - Number(a.active)).map((a) => a.login);
-    } catch { logins = []; }
-    return logins;
-  };
-  const as = (login, args) => (login ? exec('sh', ['-c', WITH_ACCOUNT, 'sh', login, ...args]) : exec('gh', args));
+  let logins = null;
+  const loginList = async () => (logins ??= await ghLogins(exec));
   const attempt = async (login, args) => {
-    const r = await as(login, args);
+    const r = await ghAs(exec, login, args);
     if (r.code !== 0) throw new Error(String(r.stderr).trim() || `gh ${args[0]} failed`);
     return String(r.stdout);
   };
@@ -104,7 +106,7 @@ export function createGh(exec, accounts = memoryAccounts()) {
     mine: async () => {
       const urls = [];
       for (const login of await loginList()) {
-        const r = await as(login, ['search', 'prs', '--author', login, '--state', 'open', '--limit', '100', '--json', 'url']).catch(() => null);
+        const r = await ghAs(exec, login, ['search', 'prs', '--author', login, '--state', 'open', '--limit', '100', '--json', 'url']).catch(() => null);
         if (r?.code !== 0) continue;
         for (const { url } of JSON.parse(String(r.stdout))) {
           const p = parsePrUrl(url);
@@ -114,8 +116,13 @@ export function createGh(exec, accounts = memoryAccounts()) {
       }
       return urls;
     },
-    // _herdr: every open PR of one repo, whoever opened it, with the same fields as fetchPr.
-    repoPrs: (repo) => json(['pr', 'list', '-R', repo, '--state', 'open', '--limit', '100', '--json', PR_FIELDS]),
+    // _herdr: every open PR of one repo (100 at most), whoever opened it, with the same fields as fetchPr. Few first: the
+    // hourly limit counts the PRs asked for.
+    repoPrs: async (repo) => {
+      const newest = (limit) => json(['pr', 'list', '-R', repo, '--state', 'open', '--limit', String(limit), '--json', PR_FIELDS]);
+      const prs = await newest(FEW_PRS);
+      return prs.length < FEW_PRS ? prs : newest(MOST_PRS);
+    },
     // _herdr: fetchThreads for the `count` open PRs of one repo: { number: { threads, issues, headCommittedAt } }.
     repoThreads: async (repo, count) => {
       const [owner, name] = String(repo).split('/');

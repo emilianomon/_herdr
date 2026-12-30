@@ -12,7 +12,6 @@ Files: <HERDR_APP_HOME>/data/herdr-settings/settings.json and workflow.json (Her
 """
 import json
 import os
-import subprocess
 import sys
 import time
 
@@ -106,7 +105,7 @@ def main(argv):
     elif argv == ["status"]:
         print(json.dumps(status()))
     elif argv == ["json"]:
-        return subprocess.call([sys.executable, os.path.join(os.path.dirname(__file__), "integration.py"), "json"])
+        print(json.dumps(integration.as_json(), indent=2))
     else:
         print(__doc__.strip(), file=sys.stderr)
         return 2

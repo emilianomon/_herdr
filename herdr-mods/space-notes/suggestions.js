@@ -258,7 +258,7 @@ export class SuggestionCards {
   showTerminal(card) {
     if (props()?.view === "dialog") run("herdr-tabs.close-notes");
     else if (props()?.panelOverlay) closePanel(); // PANEL OVERLAY: the card goes with the terminal shown
-    openNotice(run, panes(), { terminal: card.terminal }, spaces(), setShared);
+    openNotice(run, panes(), { terminal: card.terminal });
   }
 
   // The cards, or null when there is none.

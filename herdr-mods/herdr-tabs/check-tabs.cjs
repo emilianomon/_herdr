@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { integration, unregistered } = require("../integration-fixture.cjs");
+const { integration, unregistered, element, nodes, find, spaceSquare, squares } = require("../integration-fixture.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -11,38 +11,9 @@ test("Jobs follows PR and uses a clock icon", () => {
   assert.match(source, /mods\/herdr-jobs\/clock\.svg/);
 });
 
-function element() {
-  const node = { key: null, items: [], handlers: {}, style: {}, asset: null };
-  const proxy = new Proxy(node, { get(target, key) {
-    if (key in target) return target[key];
-    return (...args) => {
-      if (key === "when") { if (args[0]) args[1](proxy); }
-      else if (["child", "trigger", "content"].includes(key)) node.items.push(args[0]);
-      else if (key === "children") node.items.push(...args[0]);
-      else if (key === "id") node.key = args[0];
-      else if (key.startsWith("on_")) node.handlers[typeof args[0] === "string" ? `${key}:${args[0]}` : key] = args.at(-1);
-      else node.style[key] = args;
-      return proxy;
-    };
-  } });
-  return proxy;
-}
-
-function find(node, key) {
-  if (!node || typeof node !== "object") return null;
-  if (node.key === key || node.id === key) return node;
-  for (const child of node.items ?? node.children ?? []) {
-    const hit = find(child, key);
-    if (hit) return hit;
-  }
-  return null;
-}
-
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const click = (node) => node.handlers.on_click({}, { stop_propagation() {}, notify() {} });
 const hover = (node, on = true) => node.handlers.on_hover(on, { notify() {} });
-const asset = (path) => { const node = element(); node.asset = path; return node; };
-const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? []).flatMap(nodes)];
 
 // The Spaces list state of most tests: the user opened the task space (a task space starts folded).
 const opened = () => ({ spaceOpens: JSON.stringify({ task: { name: "[acme10] release conflicts", seen: Date.now() } }) });
@@ -80,7 +51,7 @@ function fixture(storage = opened(), values = integration("/w/herdr", {}, "/w/or
     { id: "panel", hidden: true, children: [{ id: "panel-body", active: "pr" }] },
   ] };
   const env = {
-    View: class {}, div: element, svg: asset, image: asset, h_flex: element, v_flex: element,
+    View: class {}, div: element, svg: element, image: element, h_flex: element, v_flex: element,
     HoverCard: { new: (id) => element().id(id) },
     Popup: { new: (id, trigger) => element().id(id).child(trigger) },
     SpinPool: class {}, beginSpinners() {}, spinner: element,
@@ -89,9 +60,9 @@ function fixture(storage = opened(), values = integration("/w/herdr", {}, "/w/or
       on(event, handler) { this.handlers[event] = handler; }, release() { this.released = true; } }) },
     Slider: { new: element }, SliderTrack: { new: element }, SliderIndicator: { new: element }, SliderThumb: { new: element },
     Scrollbar: { horizontal: element, vertical: element },
-    ...values, branchOf: async () => null,
+    ...values, branchOf: async () => m.branch ?? null,
     spaces: () => m.spaces, panes: () => m.panes, terminals: () => m.terminals,
-    agents: () => m.agents ?? [], focused: () => m.focus, layout: () => m.layout,
+    agents: () => m.agents ?? [], focused: () => m.focus, layout: () => plain(m.layout),
     props: () => m.activeProps, keys: () => m.keys ?? [], settings: () => ({ zoom: 1 }),
     theme: () => ({ border: "border", chrome: "chrome", raised: "raised", selected: "selected", foreground: "foreground", accent: "accent" }),
     window: () => ({ platform: m.platform ?? "macos" }),
@@ -135,7 +106,7 @@ function fixture(storage = opened(), values = integration("/w/herdr", {}, "/w/or
       }
     },
   };
-  const context = vm.createContext(env);
+  const context = spaceSquare(vm.createContext(env));
   const source = (file) => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^import .*;.*$/gm, "").replace(/export default /g, "").replace(/export /g, "");
   vm.runInContext(source("../follow-scroll.js") + "\nglobalThis.FollowScroll = FollowScroll;", context);
   env.FollowScroll = context.FollowScroll;
@@ -145,6 +116,7 @@ function fixture(storage = opened(), values = integration("/w/herdr", {}, "/w/or
   const iconHelpers = () => vm.runInContext("({ terminalIcon, isOrchestratorTerminal, displayProgram, isAgentPane, agentLike, isReviewChat, isOverseer, overseerTerminal, HARNESSES, HARNESS_ORDER, AGENT_APPS, harnessOf, harnessOfApp })", context);
   vm.runInContext(source("../responsive.js"), context); // RESPONSIVE MODES helpers (wide unless a test sets the mode)
   vm.runInContext(source("../notes-view.js"), context); // NOTES VIEW
+  env.inGitRepo = vm.runInContext(`(() => { ${source("../git-head.js")}\nreturn inGitRepo; })()`, context);
   vm.runInContext(source("../hover-summary.js") + "\nglobalThis.lookup = orchestratorsOf; globalThis.primary = orchestratorOf;", context);
   vm.runInContext(source("../agent-rows.js"), context); // agentNameBadge, cardBadges
   vm.runInContext(source("../questions.js"), context); // QUESTIONS FEED (the Questions button)
@@ -178,7 +150,7 @@ function fixture(storage = opened(), values = integration("/w/herdr", {}, "/w/or
       machines: () => [],
       FadeScrollbar: class { area(_id, node) { return node; } },
       FoldSection: class { fit() {} view({ body }) { return body; } },
-      ...vm.runInContext("({ isTaskSpace })", iconContext), spaceIcon: () => null,
+      ...vm.runInContext("({ isTaskSpace })", iconContext),
     });
     vm.runInContext(source("../agent-rows.js"), spacesContext);
     vm.runInContext(source("../tab-pins.js"), spacesContext);
@@ -188,7 +160,8 @@ function fixture(storage = opened(), values = integration("/w/herdr", {}, "/w/or
     m.spacesList = new spacesContext.Spaces();
     m.spacesList.refreshMachines = () => {};
     m.spacesList.collectFavicons = () => {};
-    m.spacesList.init({}, { timer: { every() {} }, spawn: (fn) => m.jobs.push(fn({ notify() {} })) });
+    m.redraws = 0;
+    m.spacesList.init({}, { timer: { every() {} }, spawn: (fn) => m.jobs.push(fn({ notify() { m.redraws += 1; } })) });
   };
   return m;
 }
@@ -729,6 +702,11 @@ test("Cmd+1..9 select the strip items: aliases, then tabs", async () => {
   for (const t of m.terminals) t.parent = null; // no Orchestrator parent: no alias, Cmd+1 = the first tab
   await m.command("tab-1");
   assert.equal(m.focus.tab, "apps");
+  m.spaces[1].tabs = [];
+  m.runs = [];
+  m.tabs.step(1);
+  m.tabs.selectItem(0);
+  assert.deepEqual(m.runs, [], "a space with nothing in its strip");
 });
 
 test("Spaces lists every live local terminal with no pane as a root row after the spaces", () => {
@@ -1196,19 +1174,47 @@ test("uncommitted counts: an agent's cd inside the same repo keeps its count", a
   assert.equal(t.execs.filter(([k]) => k === "status").length, 1);
 });
 
-test("a Notifications click keeps the folded space of its terminal folded", () => {
+test("a Notifications click keeps a folded space folded, and the keys go on from the terminal it shows", async () => {
+  const m = fixture();
+  m.loadSpaces();
+  const list = m.spacesList;
+  list.follow.viewport = 10000;
+  list.spaceFolds = { task: Date.now() };
+  assert.equal(find(list.render(), "st-task-w"), null);
+  list.step(1);
+  assert.deepEqual(plain(m.runs.at(-1)), ["pane.focus", { pane: "orc-pane-a" }]);
+  m.focus = { space: "home", tab: "orc-b", pane: "orc-pane-b" };
+  await flush();
+  const redraws = m.redraws;
+  m.commands.at(-1)("reveal");
+  await flush();
+  assert.equal(m.redraws, redraws + 1);
+  assert.equal("herdr-spaces.reveal" in m.shared, false);
+  assert.ok("task" in list.spaceFolds);
+  const tree = list.render();
+  assert.equal(find(tree, "st-task-w"), null);
+  assert.ok(find(tree, "space-task"));
+  list.step(-1);
+  assert.deepEqual(plain(m.runs.at(-1)), ["pane.focus", { pane: "orc-pane-a" }]);
+});
+
+test("a space row shows its favicon, else its letter on its color; a space seen without a color gets the least used one, once", () => {
   const m = fixture();
   m.loadSpaces();
   m.spacesList.follow.viewport = 10000;
-  m.spacesList.spaceFolds = { task: Date.now() };
-  assert.equal(find(m.spacesList.render(), "st-task-w"), null);
-  m.shared["herdr-spaces.reveal"] = { space: "task" };
-  m.spacesList.reveal();
-  assert.equal(m.shared["herdr-spaces.reveal"], null);
-  assert.ok("task" in m.spacesList.spaceFolds);
-  const tree = m.spacesList.render();
-  assert.equal(find(tree, "st-task-w"), null);
-  assert.ok(find(tree, "space-task"));
+  m.shared["space.colors"] = { task: "#123456", gone: "ansi6" };
+  for (const [id, name] of [["third", "third"], ["tilde", "~"]]) { m.spaces.push({ id, name, tabs: [] }); m.spacesList.shown.add(id); }
+  const square = (id) => squares(find(m.spacesList.render(), `space-${id}`))[0];
+  assert.deepEqual(square("home"), ["#22a99a", "O"]);
+  assert.deepEqual(square("task"), ["#123456", "["]);
+  assert.deepEqual(square("third"), ["#e3814f", "T"]);
+  assert.deepEqual(square("tilde"), ["#22a99a", "~"]);
+  assert.deepEqual(plain(m.shared["space.colors"]), { task: "#123456", home: "ansi6", third: "ansi3" });
+  const kept = m.shared["space.colors"];
+  m.spacesList.render();
+  assert.equal(m.shared["space.colors"], kept, "nothing new: no write");
+  m.icons = { task: "acme.svg" };
+  assert.deepEqual(square("task"), ["acme.svg"]);
 });
 
 test("only pinned spaces sit above the divider (_ spaces too, only when pinned); the rest below it", () => {
@@ -1318,6 +1324,7 @@ test("Orchestrator crowns appear on aliases and original tabs but not workers", 
   const crowns = (root) => nodes(root).filter(n => n.asset === "mods/herdr-tabs/crown.svg");
   const task = m.tabs.render();
   assert.equal(crowns(find(task, "alias-orc-a")).length, 1);
+  assert.ok(nodes(find(task, "alias-orc-a")).some((n) => n.asset === "codex.svg"));
   assert.equal(find(task, "alias-orc-b"), null); // one Orchestrator per space
   assert.equal(crowns(find(task, "tab-worker")).length, 0);
   m.spaces[0].active = true;
@@ -1356,19 +1363,29 @@ test("PANEL ALWAYS OPEN: the shown panel's button does not close it; another but
   assert.deepEqual(m.runs, []);
   click(find(m.tabs.render(), "panel-jobs"));
   assert.deepEqual(plain(m.runs), [["layout.select", { stack: "panel-body", child: "jobs" }], ["layout.show", { id: "panel" }]]);
+  find(m.tabs.render(), "panel-jobs").handlers.on_click({}, { stop_propagation() {}, notify: () => assert.fail("Herdr redraws after the command") });
   find(m.layout, "panel").hidden = true;
   m.runs = [];
   m.tabs.render();
   assert.ok(m.runs.some(([command, args]) => command === "layout.show" && args.id === "panel"));
 });
 
-test("a window still showing a removed panel (Files, Git) moves to PR", () => {
-  const m = fixture();
-  find(m.layout, "panel").hidden = false;
-  find(m.layout, "panel-body").active = "files";
-  m.runs = [];
-  m.tabs.render();
-  assert.ok(m.runs.some(([command, args]) => command === "layout.select" && args.child === "pr"));
+test("a window still showing a removed panel (Files, Git) moves to PR; its button is lit in the same redraw", () => {
+  for (const mode of ["wide", "phone"]) {
+    const m = fixture();
+    if (mode === "phone") setMode(m, mode);
+    find(m.layout, "panel").hidden = false;
+    Object.assign(find(m.layout, "panel-body"), { active: "files", children: ["pr", "jobs"].map((id) => ({ id })) });
+    m.shared["pr-flow.open"] = 3;
+    m.runs = { push([command, args]) { if (command === "layout.select") find(m.layout, args.stack).active = args.child; } };
+    const bar = m.tabs.render();
+    assert.equal(find(m.layout, "panel-body").active, "pr", mode);
+    if (mode === "phone") continue;
+    assert.deepEqual(["panel-pr", "panel-jobs"].map((id) => find(bar, id).style.bg[0]), ["selected", "chrome"]);
+    assert.ok(labels(find(bar, "panel-pr")).includes("3"));
+    m.shared["pr-flow.open"] = 12;
+    assert.ok(labels(find(m.tabs.render(), "panel-pr")).includes("9+"));
+  }
 });
 
 test("panel order is PR Jobs with no Files, Diff or Git button", () => {
@@ -1406,6 +1423,71 @@ test("the X and menu Close on the shown tab close it through tab-namer (TAB CLOS
   assert.deepEqual(m.runs.at(-1), ["tab-namer.close-shown", undefined]);
   m.tabs.closeTab("other");
   assert.deepEqual(m.runs.at(-1), ["closeTab", "other"]);
+});
+
+const openMenu = (m, tabMenu) => {
+  const jobs = [], timers = [];
+  m.activeProps = { overlay: "menu", tabMenu };
+  const menu = new m.tabs.constructor(), cx = { notify: () => opened.redraws++ };
+  menu.init({}, { spawn: (fn) => jobs.push(fn(cx)), timer: { after: (ms, fn) => timers.push({ ms, fn: () => fn(cx) }) } });
+  const rows = () => nodes(menu.render()).filter((n) => n.key?.startsWith("tm-"));
+  const opened = { redraws: 0, jobs, timers, rows, keys: () => rows().map((n) => n.key.slice(3)), texts: () => labels(menu.render()).filter(Boolean) };
+  return opened;
+};
+
+test("TAB MENU: the row actions come first, then the tab's own items; each closes the menu and runs", async () => {
+  const m = fixture();
+  m.keys = [["cmd-r", "tab.rename"], ["cmd-t", "tab.new"], ["cmd-w", "tab-namer.close-tab"], ["cmd-f4", "tab.close"]]
+    .map(([keys, action]) => ({ section: "global", keys, action }));
+  m.exec = async (cmd, args) => ({ code: 0, stdout: cmd === "git" && args.includes("get-url") ? "git@github.com:acme/server.git\n" : "" });
+  m.branch = "fix-10";
+  m.shared["pr-flow.branches"] = [{ repo: "acme/server", branch: "fix-10", number: 7, url: "https://github.com/acme/server/pull/7" }];
+  find(m.tabs.render(), "tab-worker").handlers["on_mouse_down:right"]({}, { stop_propagation() {} });
+  const menu = openMenu(m, m.overlays.at(-1).props.tabMenu);
+  assert.deepEqual([menu.texts(), menu.redraws], [["…"], 0]);
+  await Promise.all(menu.jobs);
+  assert.deepEqual(menu.keys(), ["action-orc", "action-pr", "rename", "pin", "new", "close"]);
+  assert.deepEqual([menu.texts(), menu.redraws], [["Go to alpha", "Open PR #7", "Rename", "cmd-r", "Pin tab", "New tab", "cmd-t", "Close", "cmd-w"], 1]);
+  m.spaces[0].tabs[0].name = "gamma";
+  menu.timers[0].fn();
+  assert.deepEqual([menu.texts()[0], menu.redraws], ["Go to alpha", 1], "read in time: the 400 ms change nothing");
+  m.runs = [];
+  for (const row of menu.rows()) click(row);
+  assert.deepEqual(plain(m.runs), [["pane.focus", { pane: "orc-pane-a" }], ["pr-flow.show", null], ["layout.select", { stack: "panel-body", child: "pr" }], ["layout.show", { id: "panel" }],
+    ["tab.rename", { id: "worker" }], ["tab.new", { space: "task" }], ["closeTab", "worker"]]);
+  assert.deepEqual(m.closed, Array(6).fill("menu"));
+  const panes = m.panes;
+  Object.defineProperty(m, "panes", { configurable: true, get() { throw Error("Herdr reloads"); } });
+  const failed = openMenu(m, { id: "worker", space: "task", term: "w" });
+  await Promise.all(failed.jobs);
+  Object.defineProperty(m, "panes", { value: panes });
+  assert.deepEqual(failed.keys(), ["rename", "pin", "new", "close"], "failed reads: the tab's own items");
+  assert.deepEqual(openMenu(m, { id: "worker", space: "task", term: null }).keys(), ["rename", "pin", "new", "close"], "no terminal: nothing to read");
+});
+
+test("TAB MENU: slow actions show the Orchestrator item alone after 400 ms and drop the late answer; an actions-only menu waits", async () => {
+  const m = fixture();
+  const held = [];
+  m.exec = () => new Promise((resolve) => held.push(() => resolve({ code: 0, stdout: "" })));
+  const tab = { id: "worker", space: "task", term: "w" };
+  const slow = openMenu(m, tab), only = openMenu(m, { ...tab, id: null, actionsOnly: true });
+  assert.deepEqual([slow.timers.map((t) => t.ms), only.timers.length], [[400], 0]);
+  m.spaces[0].tabs[0].name = "gamma";
+  m.activeProps = { overlay: "menu", tabMenu: tab };
+  slow.timers[0].fn();
+  assert.deepEqual([slow.texts(), slow.redraws], [["Go to gamma", "Rename", "Pin tab", "New tab", "Close"], 1]);
+  m.activeProps = { overlay: "menu", tabMenu: { ...tab, id: null, actionsOnly: true } };
+  assert.deepEqual(only.texts(), ["…"]);
+  while (held.length) { held.shift()(); await flush(); }
+  await Promise.all([...slow.jobs, ...only.jobs]);
+  assert.deepEqual(only.texts(), ["Go to alpha"]);
+  m.activeProps = { overlay: "menu", tabMenu: tab };
+  assert.deepEqual([slow.texts(), slow.redraws], [["Go to gamma", "Rename", "Pin tab", "New tab", "Close"], 1], "no item moves under the pointer");
+  m.panes = m.panes.filter((p) => !p.pane.startsWith("orc-"));
+  const none = openMenu(m, { ...tab, id: null, actionsOnly: true });
+  while (held.length) { held.shift()(); await flush(); }
+  await Promise.all(none.jobs);
+  assert.deepEqual(none.texts(), ["No actions"]);
 });
 
 // RESPONSIVE MODES (references/responsive.md): the mode comes from shared "herdr.responsive" (herdr-responsive).
@@ -1465,6 +1547,9 @@ test("RESPONSIVE phone: the bar has no tab strip, only Spaces, +, Panels; Spaces
   const bar = m.tabs.render();
   assert.ok(find(bar, "phone-spaces") && find(bar, "tab-new") && find(bar, "phone-panels"));
   assert.equal(find(bar, "tab-apps"), null, "no tabs in the phone bar");
+  m.tabs.summaries.hover = { id: "tab-apps" };
+  m.tabs.render();
+  assert.equal(m.tabs.summaries.hover, null, "the card of a tab that is not drawn any more closes");
   assert.equal(find(bar, "panel-graph"), null);
   m.runs = [];
   click(find(bar, "phone-spaces"));
@@ -1606,6 +1691,28 @@ test("REVIEW BUTTON: right of Questions; off outside a git terminal; a click ope
   assert.ok(m.shared["git-graph.review"], "a Push in progress keeps it open");
 });
 
+test("REVIEW BUTTON: only a folder git calls a work tree counts; the shown tab's folder while the Overseer has the keyboard", async () => {
+  const m = fixture();
+  const read = async (cwd, exec) => {
+    m.focus = { ...m.focus, cwd };
+    m.exec = exec;
+    m.tabs.gitCwd.clear();
+    const reads = [];
+    m.tabs.checkGit({ spawn: (fn) => reads.push(fn({ notify() {} })), notify() {} });
+    await Promise.all(reads);
+    return find(m.tabs.render(), "tab-review").style.tooltip[0];
+  };
+  const on = "Review", off = "Review: the shown terminal is not in a git repo";
+  assert.equal(await read("/w/server-10", async () => ({ code: 0, stdout: "true\n" })), on);
+  assert.equal(await read("/w/server-10/.git", async () => ({ code: 0, stdout: "false\n" })), off);
+  assert.equal(await read("/w/server-10", async () => ({ code: 1, stdout: "true\n" })), off);
+  assert.equal(await read("/w/server-10", async () => { throw Error("no git here"); }), off);
+  assert.equal(await read(null, () => assert.fail("no folder, no git")), off);
+  m.terminals.push({ address: "boss", state: "live", labels: { "herdr.overseer": "1" } });
+  m.focus = { ...m.focus, terminal: "boss", pane: null };
+  assert.equal(await read("/w/orchestrator", async (_cmd, _args, { cwd }) => ({ code: 0, stdout: String(cwd === "/w/server-10") })), on);
+});
+
 test("REVIEW BUTTON: opens the Review; none on a remote space", async () => {
   const m = fixture();
   withChat(m);
@@ -1694,16 +1801,39 @@ test("ORCHESTRATOR FEEDBACKS: the button counts the open warnings, names its key
 });
 
 test("PANEL BUTTONS: a tooltip names the button's key, as glyphs on macOS only", () => {
-  const tip = (combo, platform, action = "herdr-tabs.toggle-feedbacks") => {
+  const tip = (combo, platform, action = "herdr-tabs.toggle-feedbacks", section = "global") => {
     const m = fixture();
     viewLayout(m);
-    Object.assign(m, { platform, keys: [{ section: "global", keys: combo, action }] });
+    Object.assign(m, { platform, keys: [{ section, keys: combo, action }] });
     return find(m.tabs.render(), "tab-feedbacks").style.tooltip[0];
   };
   assert.equal(tip("cmd-shift-f", "macos"), "Feedbacks (⇧⌘F)");
   assert.equal(tip("cmd-shift-f", "linux"), "Feedbacks (cmd-shift-f)");
   assert.equal(tip("cmd-enter", "macos"), "Feedbacks (cmd-enter)");
+  assert.equal(tip("cmd-shift-f", "macos", undefined, "picker"), "Feedbacks");
   assert.equal(tip("cmd-shift-f", "macos", "tab-namer.feedbacks"), "Feedbacks (⇧⌘F)"); // PANEL KEYS: an older keys.json
+});
+
+test("one redraw reads the layout and the focus twice and everything else once, also while the Overseer has the keyboard", () => {
+  const m = fixture();
+  viewLayout(m);
+  m.keys = ["review", "questions", "feedbacks", "overseer"].map((item) => ({ section: "global", keys: "cmd-shift-x", action: `herdr-tabs.toggle-${item}` }));
+  m.focus = { ...m.focus, terminal: "app", cwd: "/w/server-10" };
+  m.terminals.push({ address: "boss", state: "live", labels: { "herdr.overseer": "1" } });
+  m.tabs.render();
+  const reads = {};
+  for (const key of ["spaces", "panes", "terminals", "focus", "layout", "keys", "platform"]) {
+    let value = m[key];
+    Object.defineProperty(m, key, { get() { reads[key] = (reads[key] ?? 0) + 1; return value; }, set(next) { value = next; } });
+  }
+  m.platform = "macos";
+  const once = { spaces: 1, panes: 1, terminals: 1, focus: 2, layout: 2, keys: 1, platform: 1 };
+  assert.ok(find(m.tabs.render(), "alias-orc-a"));
+  assert.deepEqual(reads, once);
+  m.focus = { ...m.focus, terminal: "boss", pane: null };
+  for (const key of Object.keys(reads)) delete reads[key];
+  m.tabs.render();
+  assert.deepEqual(reads, once);
 });
 
 test("PANEL KEYS: each key's own herdr-tabs command opens its panel and closes it again; the tooltips name the keys", async () => {

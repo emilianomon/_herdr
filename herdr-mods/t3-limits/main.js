@@ -323,14 +323,10 @@ function costSum(data) {
   const parts = PROVIDERS.map((p) => [p.label, costOf(data, p.key)?.total]).filter(([, total]) => num(total));
   return parts.length ? { total: parts.reduce((s, [, total]) => s + total, 0), parts } : null;
 }
-const COST_WINDOWS = [["24h", "Last 24 hours"], ["7d", "Last 7 days"], ["30d", "Last 30 days"]];
-// Local change: one period of agent-costs.py's answer; an answer without windows counts as its 30 days.
-function costWindow(data, key) {
-  return data?.windows?.[key] ?? (key === "30d" && (!data?.days || data.days === 30) ? data : null);
-}
+const COST_WINDOWS = [["24h", "Last 24 hours", 1], ["7d", "Last 7 days", 7], ["30d", "Last 30 days", 30]];
 function periodCosts(data, provider = null) {
   return COST_WINDOWS.map(([key, label]) => {
-    const window = costWindow(data, key);
+    const window = data?.windows?.[key];
     return { label, cost: provider ? costOf(window, provider) : costSum(window) };
   });
 }
@@ -367,7 +363,6 @@ function tokenShort(n) {
 // Local change: the developer percentile of the Tokens table, against a published industry benchmark (log-normal
 // fit of its median and 90th percentile, tokens per month). Static numbers, no network.
 const PEERS = { source: "Jellyfish, Q1 2026 · 12,000 developers", median: 51e6, p90: 380e6 };
-const PEER_DAYS = { "24h": 1, "7d": 7, "30d": 30 };
 // 1 − Φ(z), through the Numerical Recipes erfc (fractional error under 1.2e-7, so deep tails stay usable).
 function normalTail(z) {
   const x = z / Math.SQRT2, a = Math.abs(x), t = 1 / (1 + 0.5 * a);
@@ -623,8 +618,6 @@ export default class Limits extends View {
     cx.timer.every(POLL, (cx) => this.refreshCodex(cx, true));
     cx.timer.every(COST_POLL, (cx) => this.readCosts(cx, true));
     this.readCosts(cx);
-    // The reset times count down by the minute.
-    cx.timer.every(MINUTE, (cx) => cx.notify());
     // Local change: the subscription rotation's round (NO OS BACKGROUND JOBS).
     this.startedAt = Date.now();
     cx.timer.every(ROTATE_TICK, () => this.rotateTick());
@@ -888,9 +881,7 @@ export default class Limits extends View {
       }
       const space = focused()?.space;
       run("tab.new", { ...(space ? { space } : {}), name: "claude limit reset", argv: CLAUDE_RESET_ARGV(live ? null : a.readDir) });
-      const s = this.state[live ? p : `${p}@${id}`];
-      if (s) Object.assign(s, { resetsFastUntil: Date.now() + CLAUDE_RESETS_FAST, nextAt: 0 });
-      if (this.subs) this.bump(p, [live ? p : `${p}@${id}`]);
+      this.bump(p, [live ? p : `${p}@${id}`]);
       acct.notes[""] = "Claude Code's /limit-reset opened in a new tab: choose the reset there";
       cx.notify();
       return;
@@ -1084,7 +1075,7 @@ export default class Limits extends View {
   // checked every LOGIN_GAP (a keychain write gives no file event), one check loop per account.
   login(p, a, cx) {
     if (!accountDir(p, a.dir)) return;
-    const acct = this.acct[p], space = focused()?.space;
+    const space = focused()?.space;
     run("tab.new", { ...(space ? { space } : {}), name: `${p} login`, argv: LOGIN_ARGV[p](a.dir) });
     this.shareLogin(`${p}:${a.id}`, null); // a new login: an outcome of an earlier one no longer counts
     // SUBSCRIPTIONS TAB: the Usage block waits for this login too (takeBump), so it is taken after the dialog closes.
@@ -1215,16 +1206,13 @@ export default class Limits extends View {
     const who = live ? this.liveWho(p) : id;
     const r = this.resetsOf(p, live ? p : `${p}@${id}`, who), n = r?.available ?? 0;
     if (!(n > 0)) return;
-    const first = r.expiresAt ? ` The first expires ${exactTime(r.expiresAt)}.` : "";
-    const title = `Use a ${PROVIDERS.find((x) => x.key === p)?.label ?? p} reset?`;
+    const first = r.expiresAt ? ` The first expires ${exactTime(r.expiresAt)}.` : "", s = n === 1 ? "" : "s";
     // Local change: Claude's reset is chosen and used in Claude Code's own /limit-reset, opened in a tab.
-    if (p === "claude") {
-      this.dialog({ provider: p, id, mode: "confirm", cmd: "reset", confirm: "Open /limit-reset", tone: "normal", title,
-        detail: `${label} has ${n} free limit reset${n === 1 ? "" : "s"}.${first} Claude Code's /limit-reset opens in a new tab; choose and confirm the reset there.` });
-      return;
-    }
-    this.dialog({ provider: p, id, mode: "confirm", cmd: "reset", confirm: "Use reset", tone: "normal", title,
-      detail: `Use one of ${n} free rate limit reset${n === 1 ? "" : "s"} on ${label}? Its usage windows start again now.${first}` });
+    const [confirm, detail] = p === "claude"
+      ? ["Open /limit-reset", `${label} has ${n} free limit reset${s}.${first} Claude Code's /limit-reset opens in a new tab; choose and confirm the reset there.`]
+      : ["Use reset", `Use one of ${n} free rate limit reset${s} on ${label}? Its usage windows start again now.${first}`];
+    this.dialog({ provider: p, id, mode: "confirm", cmd: "reset", confirm, tone: "normal", detail,
+      title: `Use a ${PROVIDERS.find((x) => x.key === p)?.label ?? p} reset?` });
   }
 
   // Local change: a row's ⋯ menu item, chosen.
@@ -1263,7 +1251,7 @@ export default class Limits extends View {
         const r = await exec("python3", args, { cwd: home() });
         if (r?.code === 0) {
           const data = JSON.parse(r.stdout);
-          if (!costSum(data?.windows?.["30d"] ?? data)) throw new Error("Invalid cost report");
+          if (!costSum(data?.windows?.["30d"])) throw new Error("Invalid cost report");
           this.costs = { data, checkedAt: Date.now() };
           localStorage.setItem("costs", JSON.stringify(this.costs));
         }
@@ -1371,7 +1359,15 @@ export default class Limits extends View {
         .when(Boolean(part), (el) => el
           .child(div().w(22).flex_none().whitespace_nowrap().text_color(t.dim).child(part.tag))
           .child(div().text_color(tone(part.used) ?? t.muted).child(`${Math.round(part.used)}%`)))));
-    const statusCell = (child) => h_flex().w(ACCT_STATUS).flex_none().justify_end().child(child);
+    const accountHead = (p, id, label, key, live, status) => h_flex().id(id).h(22).gap(6).items_center()
+      .child(div().w(6).h(6).flex_none().rounded(3).bg(live ? colorOf(p) : t.border))
+      .child(div().flex_1().min_w(0).truncate().text_color(live ? t.foreground : t.muted).child(label))
+      .when(Boolean(status), (el) => el.child(usage(key)).child(h_flex().w(ACCT_STATUS).flex_none().justify_end().child(status)));
+    const active = () => div().text_size(11).text_color(t.muted).child("Active");
+    const useStatus = (p, a, id, busy) => (a.live ? active()
+      : busy === `switch:${a.id}` ? div().text_size(11).text_color(t.dim).child("Switching…")
+        : link(id, "Use", (cx) => this.use(p.key, a, cx), !busy));
+    const errorLine = (error) => div().pl(12).text_size(11).text_color(t.blocked).child(error);
     // What removing an account does, for its confirmation. The live login: the next stored account that can take
     // over (after index `from`) becomes live first, else the CLI signs out. A guess: the card skips an account whose
     // last read failed (likely signed out); the script checks that the account's own slot holds its login.
@@ -1445,29 +1441,18 @@ export default class Limits extends View {
           enabled: (this.resetsOf(p.key, key, a.id)?.available ?? 0) > 0 }] : []),
         { label: "Remove…", cmd: "remove" },
       ];
-      const head = h_flex().id(`limits-acct-${a.id}`).h(22).gap(6).items_center()
-        .child(div().w(6).h(6).flex_none().rounded(3).bg(a.live ? colorOf(p) : t.border))
-        .child(div().flex_1().min_w(0).truncate().text_color(a.live ? t.foreground : t.muted).child(a.label))
-        .when(!a.pending, (el) => el.child(usage(key)))
-        .when(a.live, (el) => el.child(statusCell(div().text_size(11).text_color(t.muted).child("Active"))))
-        .when(!a.live && !a.pending, (el) => el.child(statusCell(busy === `switch:${a.id}`
-          ? div().text_size(11).text_color(t.dim).child("Switching…")
-          : link(`limits-acct-use-${a.id}`, "Use", (cx) => this.use(p.key, a, cx), !busy))))
+      const head = accountHead(p, `limits-acct-${a.id}`, a.label, key, a.live, a.pending ? null : useStatus(p, a, `limits-acct-use-${a.id}`, busy))
         .child(menuLink(p, a.id, a.label, items, () => removeDetail(p, a, list.filter((x) => x !== a), i)));
       return v_flex().gap(2).child(head)
         .when(Boolean(status), (el) => el.child(h_flex().pl(12).gap(4).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(status))
           .when(!a.live && Boolean(s?.error) && !a.pending, (e) => e.child(link(`limits-acct-signin-${a.id}`, "Sign in", (cx) => this.login(p.key, a, cx), !busy)))))
-        .when(Boolean(error), (el) => el.child(div().pl(12).text_size(11).text_color(t.blocked).child(error)));
+        .when(Boolean(error), (el) => el.child(errorLine(error)));
     };
     // The live login that is not stored: Active, and ⋯ with Save (capture) and Remove… (remove-live).
     const liveRow = (p, u, list) => {
       const label = u.email ?? "Current login";
-      return h_flex().id("limits-acct-live").h(22).gap(6).items_center()
-        .child(div().w(6).h(6).flex_none().rounded(3).bg(colorOf(p)))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(label))
-        .child(usage(p.key))
-        .child(statusCell(div().text_size(11).text_color(t.muted).child("Active")))
+      return accountHead(p, "limits-acct-live", label, p.key, true, active())
         .child(menuLink(p, "live", label, [{ label: "Save as an account", cmd: "capture" }, { label: "Remove…", cmd: "remove" }],
           () => removeDetail(p, null, list, 0), u.key));
     };
@@ -1480,8 +1465,7 @@ export default class Limits extends View {
     };
     // Local change: the rotation switch (2+ stored accounts) and its last decision.
     const rotationLine = (p, list) => {
-      const r = this.rotation?.providers?.[p.key];
-      if (!r?.enabled) return null;
+      const r = this.rotation.providers[p.key];
       const label = (id) => list.find((a) => a.id === id)?.label ?? id;
       const d = r.decision, last = r.lastSwitch, parts = [];
       if (last?.at && now - last.at < DAY) parts.push(`Rotated to ${label(last.to)} ${ago(last.at, now)}: ${last.reason}`);
@@ -1524,13 +1508,12 @@ export default class Limits extends View {
     };
     // Local change: RESET CREDITS: the live login's free rate limit resets, under its Accounts section, while on.
     const resetsRow = (p) => {
-      const r = feature(p.key, "resetCredits") ? this.resetsOf(p.key, p.key, this.liveWho(p.key)) : null;
+      // The account named, so a switch before the confirm never spends another account's reset.
+      const target = this.liveWho(p.key), r = feature(p.key, "resetCredits") ? this.resetsOf(p.key, p.key, target) : null;
       if (!r) return null;
       const n = r.available, busy = Boolean(this.busyOf(p.key));
       const mine = this.accounts[p.key].accounts.find((a) => a.live), other = this.accounts[p.key].unknownLive;
       const label = mine?.label ?? other?.email ?? "the live account";
-      // The account named, so a switch before the confirm never spends another account's reset.
-      const target = mine ? mine.id : other?.key ? `live:${other.key}` : "live";
       return h_flex().id(`limits-resets-${p.key}`).h(20).gap(4).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(n > 0 ? t.muted : t.dim)
           .child(n > 0 ? `Resets: ${n} available` : "No resets available"))
@@ -1571,21 +1554,12 @@ export default class Limits extends View {
       const { accounts: list, unknownLive } = this.accounts[p.key], acct = this.acct[p.key], busy = this.busyOf(p.key);
       const stored = list.filter((a) => !a.pending);
       if (!stored.length) return null;
-      const row = (id, label, key, live, status) => h_flex().id(`limits-quick-${id}`).h(22).gap(6).items_center()
-        .child(div().w(6).h(6).flex_none().rounded(3).bg(live ? colorOf(p) : t.border))
-        .child(div().flex_1().min_w(0).truncate().text_color(live ? t.foreground : t.muted).child(label))
-        .child(usage(key))
-        .child(statusCell(status));
-      const active = () => div().text_size(11).text_color(t.muted).child("Active");
       return v_flex().id(`limits-quick-${p.key}`).gap(2)
         .child(div().font_medium().text_color(t.foreground).child("Accounts"))
-        .when(Boolean(unknownLive), (el) => el.child(row("live", unknownLive?.email ?? "Current login", p.key, true, active())))
-        .children(stored.map((a) => {
-          const status = a.live ? active() : busy === `switch:${a.id}` ? div().text_size(11).text_color(t.dim).child("Switching…")
-            : link(`limits-quick-use-${a.id}`, "Use", (cx) => this.use(p.key, a, cx), !busy);
-          return v_flex().child(row(a.id, a.label, a.live ? p.key : `${p.key}@${a.id}`, a.live, status))
-            .when(Boolean(acct.errors[a.id]), (el) => el.child(div().pl(12).text_size(11).text_color(t.blocked).child(acct.errors[a.id])));
-        }));
+        .when(Boolean(unknownLive), (el) => el.child(accountHead(p, "limits-quick-live", unknownLive?.email ?? "Current login", p.key, true, active())))
+        .children(stored.map((a) => v_flex()
+          .child(accountHead(p, `limits-quick-${a.id}`, a.label, a.live ? p.key : `${p.key}@${a.id}`, a.live, useStatus(p, a, `limits-quick-use-${a.id}`, busy)))
+          .when(Boolean(acct.errors[a.id]), (el) => el.child(errorLine(acct.errors[a.id])))));
     };
 
     // The card: the provider's windows, its accounts' quick switch, then when they were read.
@@ -1604,21 +1578,26 @@ export default class Limits extends View {
           .child(`Read ${ago(read, now)}${s?.error ? " · a read failed, retrying" : ""}`)));
     };
 
+    // A closed card draws nothing: its rows are built only while it is open.
+    const opener = (key, provider, anchor, trigger, content) => {
+      const open = this.openKey === key;
+      return Popover.new(`limits-${key}-pop`).anchor(anchor).open(open)
+        .on_open_change((on, cx) => this.toggle(key, provider, on, cx))
+        .trigger(trigger.when(open, (el) => el.bg(t.hover)).hover((st) => st.bg(t.hover)).cursor_pointer().role("button"))
+        .content(open ? content() : div());
+    };
+
     const row = ({ p, rowKey, windows, tag }) => {
-      const w = tightest(windows, now), id = `limits-${rowKey}`;
-      const trigger = h_flex().id(id).h(ROW).gap(8).flex_none().items_center().rounded(4)
+      const w = tightest(windows, now);
+      const trigger = h_flex().id(`limits-${rowKey}`).h(ROW).gap(8).flex_none().items_center().rounded(4)
         .w(196).px(4)
-        .when(this.openKey === rowKey, (el) => el.bg(t.hover))
-        .hover((st) => st.bg(t.hover)).cursor_pointer().role("button")
         .accessibility_label(`${p.label}: ${Math.round(usedNow(w, now))}% of ${w.label} used`)
         .child(icon(p, 12))
         .when(Boolean(tag), (el) => el.child(div().w(18).flex_none().text_size(11).text_color(t.dim).child(tag)))
         .child(bar(p, w, 3))
         .child(div().w(30).flex_none().text_right().text_size(11).text_color(tone(usedNow(w, now)) ?? t.muted).child(`${Math.round(usedNow(w, now))}%`))
         .child(div().w(40).flex_none().text_right().text_size(11).text_color(t.dim).child(resetsIn(w, now)));
-      return Popover.new(`${id}-pop`).anchor("top_left").open(this.openKey === rowKey)
-        .on_open_change((open, cx) => this.toggle(rowKey, p.key, open, cx))
-        .trigger(trigger).content(this.openKey === rowKey ? card(p) : div());
+      return opener(rowKey, p.key, "top_left", trigger, () => card(p));
     };
 
     const rows = this.rows(sidebar);
@@ -1637,37 +1616,29 @@ export default class Limits extends View {
       const usage = parts.map(({ tag, used, full }) =>
         `${tag ? `${tag} ` : ""}${Math.round(used)}%${full ? ` (resets in ${full})` : ""}`).join(", ");
       const trigger = h_flex().id(`limits-${p.key}`).h(22).px(6).gap(4).flex_none().items_center().rounded(4)
-        .when(this.openKey === p.key, (el) => el.bg(t.hover))
-        .hover((st) => st.bg(t.hover)).cursor_pointer().role("button")
         .accessibility_label(`${p.label}: ${usage ? `${usage} used` : "usage unavailable"}`)
         .child(icon(p, 12))
         .when(!parts.length, (el) => el.child(div().text_size(11).text_color(t.dim).child("—")))
         .children(parts.map(({ rowKey, tag, used, left }) => h_flex().id(`limits-sum-${rowKey}`).flex_none().gap(3).items_center()
           .when(Boolean(left || tag), (el) => el.child(div().text_size(10).text_color(t.dim).child(left || tag)))
           .child(div().text_size(11).text_color(tone(used) ?? t.muted).child(`${Math.round(used)}%`))));
-      return Popover.new(`limits-${p.key}-pop`).anchor("bottom_right").open(this.openKey === p.key)
-        .on_open_change((open, cx) => this.toggle(p.key, p.key, open, cx))
-        .trigger(trigger).content(this.openKey === p.key ? card(p) : div());
+      return opener(p.key, p.key, "bottom_right", trigger, () => card(p));
     };
     // Local change: what all providers' last 30 days would cost at API list prices, at the start of the heading.
-    const sum = costSum(this.costs.data?.windows?.["30d"] ?? this.costs.data);
+    const month = this.costs.data?.windows?.["30d"], sum = costSum(month);
     const costTrigger = h_flex().id("limits-cost-total").h(22).w_full().min_w(0).px(6).gap(4).items_center().rounded(4)
-      .when(this.openKey === "cost", (el) => el.bg(t.hover))
-      .hover((st) => st.bg(t.hover)).cursor_pointer().role("button")
       .accessibility_label(`Estimated API cost, last 30 days: ${sum ? usd(sum.total) : "unavailable"}`)
       .tooltip([`Estimated API cost · last 30 days: ${sum ? usd(sum.total) : "—"}`, ...(sum?.parts ?? []).map(([label, total]) => `${label} ${usd(total)}`)].join(" · "))
       .child(svg("mods/t3-limits/currency.svg").size(12).flex_none().text_color(t.muted))
       .child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(sum ? usd(sum.total) : "—"));
-    // A closed card draws nothing: its rows are built only while it is open.
     const costCard = () => {
-      const month = this.costs.data?.windows?.["30d"] ?? this.costs.data;
       const missingPrices = [...new Set(PROVIDERS.flatMap(({ key: p }) => costOf(month, p)?.unpriced ?? []))];
       // Local change: per harness, its three periods; then each harness's top models of the last 30 days.
       const harnesses = PROVIDERS.map((p) => ({ p, periods: periodCosts(this.costs.data, p.key) }))
         .filter(({ periods }) => periods.some(({ cost }) => cost));
       const models = PROVIDERS.flatMap((p) => costLines(costOf(month, p.key)?.models ?? []).map(([model, cost]) => ({ p, model, cost })));
       // Local change: every harness's input, output and total tokens per period.
-      const tokens = COST_WINDOWS.map(([key]) => tokensOf(costWindow(this.costs.data, key)));
+      const tokens = COST_WINDOWS.map(([key]) => tokensOf(this.costs.data?.windows?.[key]));
       const tokenRow = (id, label, field, strong = false) => h_flex().id(`limits-cost-tokens-${id}`).gap(0).items_center().text_size(11)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).when(strong, (el) => el.font_medium()).child(label))
         .children(tokens.map((x) => cell(x ? tokenShort(x[field]) : "—", t.foreground)));
@@ -1675,8 +1646,8 @@ export default class Limits extends View {
       const peerTip = `${PEERS.source} · median ${tokenShort(PEERS.median)}, P90 ${tokenShort(PEERS.p90)} tokens / month · 24h and 7d scaled to 30 days`;
       const percentileRow = h_flex().id("limits-cost-tokens-percentile").gap(0).items_center().text_size(11)
         .child(div().id("limits-cost-percentile-label").flex_1().min_w(0).truncate().text_color(t.muted).tooltip(peerTip).child("Percentile"))
-        .children(COST_WINDOWS.map(([key], i) => {
-          const top = tokens[i] ? peerTop(tokens[i].total, PEER_DAYS[key]) : null;
+        .children(COST_WINDOWS.map(([key, , days], i) => {
+          const top = tokens[i] ? peerTop(tokens[i].total, days) : null;
           return top === null ? cell("—", t.foreground)
             : div().id(`limits-cost-percentile-${key}`).w(COST_CELL).flex_none().text_right().text_color(t.foreground)
               .tooltip(`Top ${topShare(top)}% of developers`).child(percentileShort(top));
@@ -1711,13 +1682,11 @@ export default class Limits extends View {
             .child(div().flex_none().text_color(t.muted).child(usd(cost)))))))
         .when(missingPrices.length > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(`No price: ${missingPrices.join(", ")}`)));
     };
-    const costPopover = Popover.new("limits-cost-pop").anchor("bottom_right").open(this.openKey === "cost")
-      .on_open_change((open, cx) => this.toggle("cost", "cost", open, cx))
-      .trigger(costTrigger).content(this.openKey === "cost" ? costCard() : div());
     const frame = v_flex().id("limits").size_full().min_h(0).bg(t.chrome).text_size(12).border_t(1).border_color(t.border);
     return frame
       .child(h_flex().id("limits-head").h(HEAD).flex_none().pl(10).pr(8).gap(2).items_center()
-        .when(Boolean(sum), (el) => el.child(div().id("limits-cost-slot").min_w(0).flex_shrink(BADGE_SHRINK).child(costPopover)))
+        .when(Boolean(sum), (el) => el.child(div().id("limits-cost-slot").min_w(0).flex_shrink(BADGE_SHRINK)
+          .child(opener("cost", "cost", "bottom_right", costTrigger, costCard))))
         .child(h_flex().flex_grow(1).min_w(0).gap(2).justify_end().overflow_hidden().children(rows.map(chip))));
   }
 }

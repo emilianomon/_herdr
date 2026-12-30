@@ -9,11 +9,15 @@ import jobs as J
 A = J.load_agent()
 
 
+def setUpModule():
+    patch.object(J, "command", side_effect=AssertionError("this test would start a real program")).start()
+
+
 class AgentTests(unittest.TestCase):
     def setUp(self):
         self.job = {"id": "job", "name": "Weekly Acme Server Deps", "prompt": "Verify", "permission": "normal", "harness": "codex",
                     "model": "test-model", "effort": "", "timeout": 0}
-        self.run = {"id": "run", "status": "awaiting-status", "config": self.job, "baseline_turn": 5, "started": 1, "delivered": True}
+        self.run = {"id": "run", "status": "awaiting-status", "config": self.job, "started": 1, "delivered": True}
         self.runtime = {"active": "run", "terminal": "t7", "history": [self.run]}
         self.info = {"address": "t7", "labels": {"job.id": "job"}, "state": "live", "status": {"state": "blocked"}, "turn": 6}
 
@@ -23,18 +27,20 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.run["status"], "blocked")
         self.assertEqual(self.runtime["active"], "run")
 
-    def test_old_done_status_is_not_new_completion(self):
-        self.info.update(status={"state": "done"}, turn=5)
-        with patch.object(A, "get", return_value=self.info), patch.object(A.time, "time", return_value=5), patch.object(J, "model_settings", return_value={"harness": "codex"}):
-            A.reconcile(self.job, self.runtime)
-        self.assertIn("active", self.runtime)
-
     def test_completion_records_output(self):
         self.info["status"] = {"state": "done"}
-        with patch.object(A, "get", return_value=self.info), patch.object(J, "model_settings", return_value={"harness": "codex"}), patch.object(J, "command", return_value=Mock(returncode=0, stdout="result")):
+        with patch.object(A, "get", return_value=self.info), patch.object(J, "model_settings", return_value={"harness": "codex"}), \
+                patch.object(J, "command", return_value=Mock(returncode=0, stdout="result")) as command:
             A.reconcile(self.job, self.runtime)
+        command.assert_called_once_with([A.session.HC, "read", "t7", "--lines", "150"], timeout=10)
         self.assertNotIn("active", self.runtime)
         self.assertEqual(self.run["output"], "result")
+
+    def test_terminals_are_asked_through_hc_and_the_window_through_herdr_app(self):
+        with patch.object(J, "command", return_value=Mock(returncode=0, stdout='{"address":"t7"}')) as command:
+            self.assertEqual([A.get("t7"), A.core("ls"), A.window()], [{"address": "t7"}] * 3)
+        self.assertEqual([call.args[0] for call in command.call_args_list],
+                         [[A.session.HC, "get", "t7", "--json"], [A.session.HC, "ls", "--json"], [A.session.HERDR_APP, "ls"]])
 
     def test_idle_codex_waits_for_the_matching_turn_to_finish(self):
         self.run.update(harness="codex", started=100)
@@ -94,6 +100,38 @@ class AgentTests(unittest.TestCase):
                     log.write(b"\n")
                 self.assertEqual(A.codex_turn_outcome(self.run, "verified"), "completed")
 
+    def test_a_run_over_its_limit_is_stopped_and_keeps_the_end_of_its_screen(self):
+        self.info["status"], self.job["timeout"], self.run["terminal"], calls = "working", 2, "t7", []
+
+        def command(args, timeout=15):
+            calls.append(args)
+            return Mock(returncode=0, stdout="x" * 24000 + "end" if args[1] == "read" else "{}")
+        with patch.object(A, "get", return_value=self.info), patch.object(J, "command", side_effect=command), \
+                patch.object(A.time, "time", return_value=120) as now:
+            A.reconcile(self.job, self.runtime)
+            self.assertEqual((self.run["status"], self.runtime["active"], calls), ("working", "run", []))
+            now.return_value = 121
+            A.reconcile(self.job, self.runtime)
+        self.assertEqual((self.run["status"], self.run["ended"], "active" in self.runtime), ("timed-out", 121, False))
+        self.assertEqual(calls, [[A.session.HC, *words] for words in
+                                 (["read", "t7", "--lines", "150"], ["kill", "t7", "--json"], ["rm", "t7", "--json"])])
+        self.assertEqual((len(self.run["output"]), self.run["output"][-3:]), (24000, "end"))
+
+    def test_a_run_that_never_works_shows_as_blocked_after_two_minutes(self):
+        self.info["status"] = {"state": "idle"}
+        self.run["harness"] = "claude"
+        with patch.object(A, "get", return_value=self.info), patch.object(A.time, "time", return_value=121) as now:
+            A.reconcile(self.job, self.runtime)
+            self.assertEqual(self.run["status"], "awaiting-status")
+            now.return_value = 122
+            self.run["seen_working"] = True
+            A.reconcile(self.job, self.runtime)
+            self.assertEqual(self.run["status"], "awaiting-status")
+            del self.run["seen_working"]
+            A.reconcile(self.job, self.runtime)
+        self.assertEqual((self.run["status"], self.run["reason"], self.runtime["active"]),
+                         ("blocked", "Startup needs inspection in the Orchestrator tab", "run"))
+
     def test_completion_survives_unavailable_screen_output(self):
         self.info["status"]["state"] = "done"
         with patch.object(A, "get", return_value=self.info), patch.object(J, "command", side_effect=OSError("unavailable")):
@@ -117,7 +155,6 @@ class AgentTests(unittest.TestCase):
 
     def test_crash_before_send_cannot_complete_from_old_turn(self):
         self.run.pop("delivered")
-        self.run.pop("baseline_turn")
         self.info["status"] = {"state": "done"}
         with patch.object(A, "get", return_value=self.info), patch.object(J, "model_settings", return_value={"harness": "codex"}):
             A.reconcile(self.job, self.runtime)
@@ -168,6 +205,7 @@ class AgentTests(unittest.TestCase):
             A.start(self.job, self.runtime, self.run)
         stop.assert_not_called()
         argv = [str(x) for x in command.call_args.args[0]]
+        self.assertEqual(argv[:2], [A.session.HC, "run"])
         self.assertEqual(argv[argv.index("--cwd") + 1], A.integration.ORCHESTRATOR_DIR)
         for label in ("herdr.space=sp1", "job.id=job", "job.run=run", "agent.harness=claude"):
             self.assertIn(label, argv)
@@ -177,14 +215,17 @@ class AgentTests(unittest.TestCase):
         place.assert_called_once_with("t8", "weekly acme server")
         self.assertEqual((self.runtime["terminal"], self.run["terminal"]), ("t8", "t8"))
 
-    def test_run_profile_launches_its_model(self):
-        self.run.update(profile_settings={"harness": "claude", "model": "claude-sonnet-5-5", "effort": ""})
-        launched = Mock(returncode=0, stdout='{"address":"t9"}')
+    def test_a_started_run_completes_at_its_first_done(self):
+        run = {"id": "run", "status": "starting", "config": self.job, "started": 1}
+        runtime = {"active": "run", "history": [run]}
+        self.info.update(status={"state": "done"}, turn=0)
         with patch.object(A, "orchestrator_space", return_value="sp1"), patch.object(A, "place"), \
-                patch.object(J, "model_settings", side_effect=lambda profile: profile), patch.object(J, "command", return_value=launched) as command:
-            A.start(self.job, self.runtime, self.run)
-        self.assertIn("claude-sonnet-5-5", command.call_args.args[0])
-        self.assertEqual(self.run["harness"], "claude")
+                patch.object(J, "model_settings", side_effect=lambda job: job), patch.object(A, "get", return_value=self.info), \
+                patch.object(J, "command", return_value=Mock(returncode=0, stdout='{"address":"t7"}')):
+            A.start(self.job, runtime, run)
+            A.reconcile(self.job, runtime)
+        self.assertEqual((run["status"], run["harness"], run["output"]), ("completed", "codex", '{"address":"t7"}'))
+        self.assertNotIn("active", runtime)
 
     def test_place_names_the_tab_and_drops_the_placeholder(self):
         layout = {"spaces": [{"id": "sp1", "tabs": [

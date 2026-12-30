@@ -10,7 +10,6 @@
 #  5. Herdr.app Dock icon: app-icon/herdr.png (bin/app-icon.sh)
 #  6. No OS background jobs: LaunchAgents of older installs removed
 #  7. The pre-commit guard of this repo (bin/check-agnostic.py)
-#  8. The workflow values of the Settings Orchestrator folder, when one is set (bin/herdr-settings.py refresh)
 set -euo pipefail
 source "$(dirname "$0")/_lib.sh"
 
@@ -139,8 +138,5 @@ if [ "$(git -C "$HERDR_DIR" config core.hooksPath)" != ".githooks" ]; then
     echo "agnostic guard: off until bin/check-agnostic.py passes"
   fi
 fi
-
-# 8. The Settings Orchestrator folder's workflow values (nothing to do while no folder is set).
-python3 "$HERDR_DIR/bin/herdr-settings.py" refresh >/dev/null || echo "settings: workflow values not refreshed; run bin/herdr-settings.py refresh"
 
 echo "done."

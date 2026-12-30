@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 spec = importlib.util.spec_from_file_location("transfer", Path(__file__).with_name("transfer.py"))
 T = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(T)
+T.S.HC = T.S.HERDR_APP = "/nonexistent"
 
 
 class TransferTests(unittest.TestCase):

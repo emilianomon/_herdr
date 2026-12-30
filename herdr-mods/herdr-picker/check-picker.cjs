@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const { integration, element, nodes } = require("../integration-fixture.cjs");
+const { integration, element, nodes, spaceSquare, squares } = require("../integration-fixture.cjs");
 
 const strip = (file) => fs.readFileSync(path.join(__dirname, file), "utf8")
   .replace(/^import .*;.*$/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
@@ -28,7 +28,9 @@ const ctx = vm.createContext({
   spaceIcon: () => null, displayProgram: (a) => ({ name: a.name }), notesIcon: () => "crown", workFocus: () => ctx.focused(), closeTab() {},
   AGENTS: { claude: { label: "Claude", launcher: "herdr-claude" } }, defaultAgent: () => "claude", otherAgent: () => "claude", setDefaultAgent() {},
 });
+spaceSquare(ctx);
 vm.runInContext(strip("../responsive.js"), ctx);
+vm.runInContext(strip("../git-head.js"), ctx);
 const Picker = vm.runInContext(`${strip("main.js").replace("class Picker extends View", "class Picker")}\nPicker`, ctx);
 const pick = (expr) => vm.runInContext(expr, ctx);
 
@@ -221,6 +223,25 @@ async function opened(mode) {
   } finally { Object.assign(ctx, saved); }
 }
 
+test("a space shows its favicon, else its letter on its color; a space seen without a color gets the least used one, once; ~ is dim", () => {
+  const { spaces, shared, setShared, spaceIcon } = ctx, writes = [];
+  let colors = { s2: "#123456", gone: "ansi3" };
+  Object.assign(ctx, {
+    spaces: () => ["alpha", "beta", "gamma", "~", "icon"].map((name, i) => ({ id: `s${i + 1}`, name, active: !i, tabs: [{ id: `c${i}`, name: `tab ${i}`, active: !i }] })),
+    spaceIcon: (w, ps) => (Array.isArray(ps) && w.name === "icon" ? "five.svg" : null), shared: (key) => (key === "space.colors" ? colors : null), setShared: (key, value) => { writes.push(key); colors = JSON.parse(JSON.stringify(value)); },
+  });
+  try {
+    const p = picker();
+    p.showEarlier = true;
+    writes.length = 0;
+    const five = [["#22a99a", "A"], ["#123456", "B"], ["#e3814f", "G"], ["dim", "~"], ["five.svg"]];
+    assert.deepEqual(squares(p.render()), [...five, ...five]);
+    assert.deepEqual([writes, colors], [["space.colors"], { s2: "#123456", s1: "ansi6", s3: "ansi3", s5: "ansi4" }]);
+    p.render();
+    assert.equal(writes.length, 1, "nothing new: no write");
+  } finally { Object.assign(ctx, { spaces, shared, setShared, spaceIcon }); }
+});
+
 test("Cmd+P offers a new space on each connected machine; Cmd+Shift+P starts an agent the way the app knows it", async () => {
   const { p, ...search } = await opened("search");
   assert.deepEqual(search, { asked: ["machine ls --json"], draws: 1 });
@@ -268,6 +289,10 @@ test("the Review changes action shows only for a focused terminal in a git repo"
   assert.equal(await reviewShown("/w/repo", true), true);
   assert.equal(await reviewShown("/Users/me/Downloads", false), false);
   assert.equal(await reviewShown(null, true), false, "no terminal: no Review");
+  let started = 0;
+  ctx.exec = async () => { started++; };
+  assert.equal(await pick("inGitRepo")(null), false);
+  assert.equal(started, 0, "no folder, no git process");
   Object.assign(ctx, saved);
 });
 

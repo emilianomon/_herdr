@@ -79,16 +79,11 @@ export function noticePlace(spaceList, paneList) {
 }
 
 // A click on an item (or Cmd+Shift+N on the top): show its terminal's pane, else the agent (a sub-agent without a pane).
-// With `spaceList` and `setShared`, the Spaces list then shows that terminal's row (a folded space stays folded, the keys go
-// on from it: herdr-spaces "reveal").
-export function openNotice(run, paneList, item, spaceList = null, setShared = null) {
+// The Spaces list then shows that terminal's row (a folded space stays folded, the keys go on from it: herdr-spaces "reveal").
+export function openNotice(run, paneList, item) {
   if (item.terminal === overseerTerminal()) { run("herdr-tabs.show-overseer"); return; } // shown only in the Notes view
   const pane = paneList.find((p) => p.terminal === item.terminal);
   if (!pane) { run("agent.focus", { terminal: item.terminal }); return; }
   run("pane.focus", { pane: pane.pane });
-  const space = spaceList?.find((s) => (s.tabs ?? []).some((t) => t.id === pane.tab));
-  if (space && setShared) {
-    setShared("herdr-spaces.reveal", { space: space.id });
-    run("herdr-spaces.reveal");
-  }
+  run("herdr-spaces.reveal");
 }

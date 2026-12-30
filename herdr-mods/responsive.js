@@ -9,7 +9,7 @@
 // Logical px = the window's drawable area / settings().zoom. Leaving a mode needs 40 px more (no flapping).
 
 import { div, svg } from "gpui-kit";
-import { layout, run, settings, shared, setShared, window, props, openOverlay, closeOverlay, theme } from "herdr";
+import { layout, run, settings, shared, setShared, props, openOverlay, closeOverlay, theme } from "herdr";
 
 export const STATE = "herdr.responsive";          // {mode, short, region, width, height}: written by herdr-responsive
 export const FORCE = "herdr.responsive.force";    // "auto" (default) | "wide" | "medium" | "tablet" | "phone": Cmd+P Layout actions
@@ -76,7 +76,6 @@ export function state() {
   return s && typeof s === "object" ? s : { mode: "wide", short: false, region: "terminal" };
 }
 export const mode = () => state().mode ?? "wide";
-export const isTablet = () => mode() === "tablet";
 // Tablet or phone: icons-only buttons, shorter names, fitted cards.
 export const isCompact = () => ["tablet", "phone"].includes(mode());
 // The side panel is always shown only in wide; elsewhere it opens on demand (PANEL ALWAYS OPEN exception).
@@ -131,6 +130,11 @@ export function fit(width, height, margin = 16) {
 
 // The width a popover or card may take next to the window edge.
 export const fitWidth = (want, margin = 12) => fit(want, undefined, margin).width;
+
+export function cardWidth(max) {
+  const v = viewport();
+  return v ? Math.min(max, Math.floor(v.width * 0.96)) : max;
+}
 
 // The layout commands that show one phone region. Each runs on its own: a refused one is skipped.
 export function regionCommands(target) {
@@ -260,18 +264,19 @@ export function closePanelOverlay() {
   try { closeOverlay(open.id); } catch { /* already gone */ }
 }
 
+function layoutShows(child, root = layout()) {
+  const panel = find(root, "panel");
+  return Boolean(panel && !panel.hidden && find(root, "panel-body")?.active === child);
+}
+
 // Is a panel child shown anywhere (the layout panel, or the panel overlay)? For the tab bar buttons.
-export function panelShows(child) {
-  const root = layout(), panel = find(root, "panel");
-  if (panel && !panel.hidden && find(root, "panel-body")?.active === child) return true;
-  return panelOverlay()?.child === child;
+export function panelShows(child, root) {
+  return layoutShows(child, root) || panelOverlay()?.child === child;
 }
 
 // Does this copy of a panel mod show? The overlay copy always; a layout copy while the layout panel shows its child.
 export function copyShown(child) {
-  if (props()?.panelOverlay) return true;
-  const root = layout(), panel = find(root, "panel");
-  return Boolean(panel && !panel.hidden && find(root, "panel-body")?.active === child);
+  return Boolean(props()?.panelOverlay) || layoutShows(child);
 }
 
 // A panel mod's init / close: an overlay it opens over the panel overlay (menu, dialog) is tracked, so a press in it

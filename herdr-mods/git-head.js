@@ -1,11 +1,11 @@
 // _herdr: the checked-out branch of a folder from its git HEAD file: no git process, reads run off the UI thread
 // (readTextFile). Shared by app-link (pane header) and hover-summary.js (hover cards and right-click actions in herdr-spaces, herdr-tabs, herdr-menu; card summaries in herdr-questions);
-// bin/tab-namer-install.sh copies this file into those mods.
+// inGitRepo by herdr-tabs and herdr-picker. bin/tab-namer-install.sh copies this file into those mods.
 //   branchOf(cwd) -> "<branch>", "detached <sha7>" on a detached HEAD, null outside a git repo.
 // Main clone: <repo>/.git/HEAD. Worktree: <worktree>/.git is a file "gitdir: <path>", HEAD is <path>/HEAD.
 // Cache: folder -> HEAD path (a miss is asked again after 30 s); HEAD path -> value for 1.5 s, so the panes and
 // agents of one folder share one read per period.
-import { readTextFile } from "herdr";
+import { exec, readTextFile } from "herdr";
 
 const VALUE_TTL_MS = 1500, MISS_TTL_MS = 30000;
 const heads = new Map(); // folder -> { path: HEAD path | null, at }
@@ -57,4 +57,13 @@ export async function branchOf(cwd, fresh = false) {
   });
   values.set(path, { value: v?.value ?? null, at: v?.at ?? 0, pending });
   return pending;
+}
+
+// REVIEW DIALOG: true when `cwd` sits in a git work tree (the Review shows only there).
+export async function inGitRepo(cwd) {
+  if (!cwd) return false;
+  try {
+    const r = await exec("git", ["rev-parse", "--is-inside-work-tree"], { cwd });
+    return r?.code === 0 && String(r.stdout ?? "").trim() === "true";
+  } catch { return false; }
 }

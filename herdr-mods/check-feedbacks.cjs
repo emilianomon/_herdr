@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const { integration, unregistered, element, nodes, find } = require("./integration-fixture.cjs");
+const { integration, unregistered, element, nodes, find, spaceSquare, squares } = require("./integration-fixture.cjs");
 
 const source = (file) => fs.readFileSync(path.join(__dirname, file), "utf8")
   .replace(/^import [\s\S]*?;.*$/gm, "").replace(/export default /g, "").replace(/^export /gm, "");
@@ -32,7 +32,7 @@ function env(folder = true) {
     checking: () => false, runsAgent: (t) => Boolean(t.program?.agent), displayProgram: () => null,
     terminals: () => m.terminals, spaces: () => m.spaces, panes: () => m.panes, theme: () => ({}), props: () => ({ view: "panel" }),
     run: (...a) => m.runs.push(a), closeOverlay() {}, openNotice: (_r, _p, n) => m.runs.push(["open", n.terminal]),
-    spacePriorities: () => new Map(), spaceIcon: () => null, copyShown: () => true, wantsFocus: () => 0, focusLater: (_cx, fn) => fn(), panelRoot: (x) => x,
+    spacePriorities: () => new Map(), spaceIcon: (s, ps) => (ps.length && m.icons?.[s?.id]) || null, copyShown: () => true, wantsFocus: () => 0, focusLater: (_cx, fn) => fn(), panelRoot: (x) => x,
     panelCloseButton: () => null, closePanel() {}, panelCopyClose() {},
     shared: (k) => m.shared[k] ?? null, setShared: (k, v) => { m.writes.push(k); m.shared[k] = v; },
     watchFolder: () => new Promise((resolve) => m.watches.push(resolve)),
@@ -42,10 +42,11 @@ function env(folder = true) {
       return cmd === "python3" ? m.answers[verb] ?? { code: 0, stdout: "{}" } : { code: 0, stdout: "" };
     },
   });
+  spaceSquare(context);
   vm.runInContext(source("questions.js"), context);
   vm.runInContext(source("feedbacks.js"), context);
   vm.runInContext(source("herdr-feedbacks/main.js"), context);
-  m.F = vm.runInContext("({ feedbackItems, feedbackState, FeedbackReader, Feedbacks, FEEDBACK_CARDS, FEEDBACK_DRAFTS, FEEDBACK_LATER, FEEDBACK_RETRY_MS })", context);
+  m.F = vm.runInContext("({ feedbackItems, feedbackState, toggleFeedbacks, FeedbackReader, Feedbacks, FEEDBACKS_OPEN, FEEDBACK_CARDS, FEEDBACK_DRAFTS, FEEDBACK_LATER, FEEDBACK_RETRY_MS })", context);
   m.folder = (on) => { context.hasOrchestrator = () => on; };
   m.cards = (...items) => { m.shared[m.F.FEEDBACK_CARDS] = { items, at: (m.at = (m.at ?? 0) + 1) }; };
   m.answer = (verb, out, code = 0) => { m.answers[verb] = { code, stdout: JSON.stringify(out) }; };
@@ -58,6 +59,16 @@ function env(folder = true) {
   return m;
 }
 const click = (node) => node.handlers.on_click({}, cx());
+
+test("a group's header: the space's icon, else its letter on its color; the letter of the saved name when the space is closed", () => {
+  const m = env();
+  m.shared["space.colors"] = { s1: "ansi4" };
+  m.cards(card("a", { where: "before / lead" }), card("b", { terminal: "tX", space: "gone", where: "old space / lead" }));
+  const headers = () => nodes(m.view().render()).filter((n) => String(n.key ?? "").startsWith("fgroup-")).map((g) => [...squares(g)[0], texts(g).at(-1)]);
+  assert.deepEqual(headers(), [["#5b8def", "O", "one"], ["#22a99a", "O", "old space"]]);
+  m.icons = { s1: "one.svg" };
+  assert.deepEqual(headers(), [["one.svg", "one"], ["#22a99a", "O", "old space"]]);
+});
 
 test("a card taken back stays only while it holds the user's text", () => {
   const { F } = env();
@@ -77,6 +88,23 @@ test("the state lines say what happens to the text", () => {
   assert.match(say({ feedback: { state: "maybe" } }), /may have arrived/);
   assert.match(say({ withdrawn: true }), /Taken back/);
   assert.equal(say({ gone: null }), "", "hc silent is not closed");
+});
+
+test("the open flag: a second toggle closes the dialog, a stale flag opens it again", () => {
+  const { F } = env();
+  const store = {}, opened = [], closed = [];
+  const api = { shared: (k) => store[k] ?? null, setShared: (k, v) => { store[k] = v; },
+    openOverlay: (spec) => `ov${opened.push(plain(spec))}`, closeOverlay: (id) => closed.push(id), box: { width: 800 } };
+  F.toggleFeedbacks(api);
+  assert.deepEqual(opened, [{ mod: "herdr-feedbacks", kind: "dialog", modal: true, width: 800 }]);
+  assert.deepEqual(Object.keys(store), [F.FEEDBACKS_OPEN]);
+  assert.equal(store[F.FEEDBACKS_OPEN].overlay, "ov1");
+  F.toggleFeedbacks(api);
+  assert.equal(store[F.FEEDBACKS_OPEN], null);
+  assert.deepEqual(closed, ["ov1"]);
+  store[F.FEEDBACKS_OPEN] = { overlay: "old", seen: Date.now() - 45000 };
+  F.toggleFeedbacks(api);
+  assert.deepEqual([store[F.FEEDBACKS_OPEN].overlay, opened.length, closed.length], ["ov2", 2, 1]);
 });
 
 test("the reader scans at the start, on a folder change and when an Orchestrator comes or ends; it writes only a change", async () => {

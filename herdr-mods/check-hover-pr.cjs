@@ -647,7 +647,7 @@ function actionFixture() {
   };
   Object.assign(env, integration("/workspace/_herdr"), env); // INTEGRATION_BRANCHES (pr.js)
   const context = vm.createContext(env);
-  vm.runInContext(source("git-operation.js"), context);
+  for (const file of ["git-operation.js", "pr-flow/gh.js"]) vm.runInContext(source(file), context);
   m.urlUser = vm.runInContext("GH_URL_USER", context);
   vm.runInContext(source("pr-flow/pr.js") + "\nglobalThis.action = performPrAction; globalThis.readContext = readPrContext;", context);
   m.input = { root: "/repo", on: null, branch: "feature/test", repo: { owner: "owner", slug: "owner/repo" }, base: "release" };
@@ -667,6 +667,7 @@ test("shared PR action pushes, generates, and creates without staging or committ
   const fetch = m.calls.find((c) => c.cmd === "sh" && c.args.includes("fetch"));
   for (const c of [push, fetch]) assert.deepEqual(c.args.slice(3, 5), [...m.urlUser]);
   assert.deepEqual(fetch.args.slice(-4), ["fetch", "--quiet", "origin", "release"]);
+  for (const c of [push, fetch]) assert.deepEqual([c.options.cwd, c.options.on, c.options.timeout], ["/repo", null, 600_000]);
   const create = m.calls.find((c) => c.cmd === "gh" && c.args[1] === "create");
   assert.ok(create.args.includes("release"));
   // cheapModel at its effort: model $4, effort $5, passed to claude -p only when set.
@@ -697,10 +698,97 @@ test("shared PR action stops on push/fetch failures or a changed branch and rele
     if (failure === "branch") m.branch = "feature/other";
     m.override = async (cmd, args) => cmd === "sh" && (failure === "push" ? args.includes("push") : failure === "fetch" && args.includes("fetch"))
       ? { code: 1, stdout: "", stderr: "Rejected" } : null;
-    await assert.rejects(m.action());
+    await assert.rejects(m.action(), failure === "branch" ? /branch changed/ : /^Error: Rejected$/);
     assert.ok(!m.calls.some((c) => c.cmd === "gh" && ["create", "edit"].includes(c.args[1])));
     assert.deepEqual(Object.keys(m.shared["herdr-git.busy"]), []);
   }
+});
+
+function loginFixture(answer, remembered = {}) {
+  const m = actionFixture();
+  m.upstream = true; m.ahead = 0;
+  m.asked = [];
+  m.input.repo = { owner: "Owner", slug: "Owner/repo" };
+  m.shared["pr-flow.accounts"] = { other: "x", ...remembered };
+  m.logins = [["b", false, "success"], ["a", true, "success"], ["out", false, "error"], ["c", false, "success"]].map(([login, active, state]) => ({ login, active, state }));
+  m.override = async (cmd, args) => {
+    if (cmd === "gh" && args[0] === "auth") { m.asked.push("logins"); return { code: 0, stderr: "", stdout: JSON.stringify({ hosts: { "github.com": m.logins } }) }; }
+    const login = cmd === "sh" && args[1].includes("gh auth token") ? args[3] : cmd === "gh" ? null : undefined;
+    if (login === undefined) return null;
+    const call = Array.from(args).slice(login ? 4 : 0);
+    assert.deepEqual([call[0], call[2 + (call[1] === "edit")], call[3 + (call[1] === "edit")]], ["pr", "-R", "Owner/repo"]);
+    m.asked.push(`${login ?? "-"} ${call[1]}`);
+    return { code: 0, stdout: call[1] === "list" ? "[]" : PR_B, stderr: "", ...answer(login, call[1]) };
+  };
+  m.accounts = () => JSON.parse(JSON.stringify(m.shared["pr-flow.accounts"]));
+  return m;
+}
+
+test("a PR action reads and writes with the GitHub login remembered for the owner", async () => {
+  const m = loginFixture(() => ({}), { owner: "b" });
+  assert.equal((await m.action()).url, PR_B);
+  assert.deepEqual(m.asked, ["b list", "b create"]);
+  assert.deepEqual(m.accounts(), { other: "x", owner: "b" });
+  const plain = loginFixture(() => ({}));
+  await plain.action();
+  assert.deepEqual(plain.asked, ["- list", "- create"], "none remembered: gh's active login, which stays unnamed");
+  assert.deepEqual(plain.accounts(), { other: "x" });
+});
+
+test("a login that cannot read the repo: the others in turn, the active one first; the one that can is remembered and writes", async () => {
+  const onlyC = (login) => login === "c" ? {} : { code: 1, stderr: "Could not resolve to a Repository" };
+  const m = loginFixture(onlyC);
+  await m.action();
+  assert.deepEqual(m.asked, ["- list", "logins", "a list", "b list", "c list", "c create"]);
+  assert.deepEqual(m.accounts(), { other: "x", owner: "c" });
+  const known = loginFixture(onlyC, { owner: "b" });
+  await known.action();
+  assert.deepEqual(known.asked, ["b list", "logins", "a list", "c list", "c create"], "the remembered one is not asked twice");
+  known.shared["pr-flow.accounts"] = { owner: "a" };
+  known.asked.length = 0;
+  await known.action();
+  assert.deepEqual(known.asked, ["a list", "logins", "b list", "c list", "c create"], "each action reads the logins anew");
+});
+
+test("the search for a login ends at the first one that can read the repo", async () => {
+  const m = loginFixture((login) => login ? {} : { code: 1, stderr: "no access" });
+  await m.action();
+  assert.deepEqual(m.asked, ["- list", "logins", "a list", "a create"]);
+  assert.deepEqual(m.accounts(), { other: "x", owner: "a" });
+});
+
+test("no login can read the repo: the first error shows, nothing is written or remembered", async () => {
+  for (const [first, text] of [[{ stderr: " first \n", stdout: "out" }, "first"], [{ stderr: "", stdout: " out\n" }, "out"], [{ stderr: "", stdout: "" }, "gh pr list failed"]]) {
+    const m = loginFixture((login) => ({ code: 1, ...(login ? { stderr: "later" } : first) }));
+    await assert.rejects(m.action(), (error) => error.message === text);
+    assert.deepEqual(m.asked, ["- list", "logins", "a list", "b list", "c list"]);
+    assert.deepEqual(m.accounts(), { other: "x" });
+    assert.deepEqual(Object.keys(m.shared["herdr-git.busy"]), []);
+  }
+  const m = loginFixture(() => ({ code: 1, stderr: "first" }));
+  m.logins = null;
+  await assert.rejects(m.action(), /first/);
+  assert.deepEqual(m.asked, ["- list", "logins"]);
+});
+
+test("a GitHub call that does not run (no gh, a timeout) ends the action at once", async () => {
+  for (const [stuck, asked] of [[null, ["- list"]], ["a", ["- list", "logins", "a list"]]]) {
+    const m = loginFixture((login) => { if (login === stuck) throw new Error("timed out"); return { code: 1, stderr: "no access" }; });
+    await assert.rejects(m.action(), /timed out/);
+    assert.deepEqual(m.asked, asked);
+    assert.deepEqual(m.accounts(), { other: "x" });
+  }
+});
+
+test("a failed write is not tried with another login", async () => {
+  for (const [failed, text] of [[{ stderr: "must be a collaborator\n" }, "must be a collaborator"], [{ stdout: "said here" }, "said here"], [{ stdout: "" }, "gh pr create failed"]]) {
+    const m = loginFixture((_login, what) => what === "list" ? {} : { code: 1, ...failed }, { owner: "b" });
+    await assert.rejects(m.action(), (error) => error.message === text);
+    assert.deepEqual(m.asked, ["b list", "b create"]);
+  }
+  const m = loginFixture((_login, what) => what === "list" ? { stdout: JSON.stringify([{ number: 1, url: PR_A, baseRefName: "main" }]) } : { code: 1, stdout: "" }, { owner: "b" });
+  await assert.rejects(m.action(), /gh pr edit failed/);
+  assert.deepEqual(m.asked, ["b list", "b edit"]);
 });
 
 test("shared PR lock prevents duplicate actions across panels", async () => {
@@ -750,10 +838,35 @@ test("context resolution handles local, remote, detached, main, and non-reposito
       assert.equal(context.info.commits, 2);
       assert.equal(context.repo.slug, "owner/repo");
     } else assert.ok(context.reason);
+    assert.equal(m.calls.filter((c) => c.args.includes("get-url")).length, kind === "outside" ? 0 : 1);
     if (kind === "remote") {
       assert.equal(context.info, null);
       assert.ok(m.calls.every((c) => c.options.on === "server"));
     }
+  }
+});
+
+test("context resolution names what is missing for a PR", async () => {
+  const cases = [
+    [{}, null, null, "No folder selected"],
+    [{ "--show-toplevel": null }, undefined, undefined, "No Git repository in this folder"],
+    [{ "symbolic-ref": null }, null, undefined, "Select a branch to create a PR"],
+    [{ "get-url": "https://gitlab.com/owner/repo.git" }, "feature/test", undefined, "No GitHub origin configured"],
+    [{ "get-url": null }, "feature/test", undefined, "No GitHub origin configured"],
+    [{ "symbolic-ref": "main" }, "main", null, "No PR base for this branch"],
+    [{ "rev-list": "0" }, "feature/test", { base: "release", commits: 0 }, "No commits to open a PR with"],
+    [{ "rev-list": null }, "feature/test", { base: "release", commits: 0 }, "No commits to open a PR with"],
+    [{}, "feature/test", { base: "release", commits: 3 }, null],
+    [{ "symbolic-ref": "hotfix/x" }, "hotfix/x", { base: "main", commits: 3 }, null],
+  ];
+  for (const [i, [answers, branch, info, reason]] of cases.entries()) {
+    const m = actionFixture(), git = { "--show-toplevel": "/repo\n", "get-url": "git@github.com:owner/repo.git\n", "for-each-ref": "HEAD\nmain\nrelease\n", "refs/remotes/origin/HEAD": "origin/main\n",
+      "symbolic-ref": "feature/test\n", "rev-list": "3\n", ...answers };
+    m.override = async (_cmd, args) => { const key = Object.keys(git).find((k) => args.includes(k)); return git[key] === null ? { code: 1, stdout: "", stderr: "fatal" } : { code: 0, stdout: git[key], stderr: "" }; };
+    const context = await m.readContext(i ? "/repo/subdir" : "", null);
+    assert.deepEqual([context.branch, context.info?.base, context.info?.commits, context.reason], [i ? branch : undefined, info?.base, info?.commits, reason], `case ${i}`);
+    if (info) assert.equal(m.calls.find((c) => c.args.includes("rev-list")).args.at(-1), `origin/${info.base}..HEAD`);
+    if (i && info !== undefined) assert.deepEqual({ ...context.repo }, { owner: "owner", slug: "owner/repo" }, `case ${i}`);
   }
 });
 

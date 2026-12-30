@@ -327,6 +327,35 @@ test("the heading has no fold: a click on a chip opens its provider's card", asy
   assert.deepEqual([m.isOpen("claude"), m.isOpen("codex")], [false, true]);
 });
 
+test("a chip, the cost badge and a top bar row light up while their card is open; a closed card is not built", async () => {
+  const programs = { ...BOTH, "agent-costs.py": { stdout: JSON.stringify(COSTS) } };
+  for (const [node, anchor, keys] of [["limits", "bottom_right", ["claude", "codex", "cost"]], [null, "top_left", ["claude-5h", "claude", "codex"]]]) {
+    const m = machine({ found: ["claude", "codex"], node, programs });
+    await m.start();
+    const card = (key) => `limits-card-${key === "claude-5h" ? "claude" : key}`;
+    const parts = (key) => {
+      const pop = find(m.render(), `limits-${key}-pop`), [trigger, content] = pop.items;
+      const style = {}, chain = { bg: (color) => { style.bg = color; return chain; } };
+      trigger.style.hover[0](chain);
+      return [trigger.key, pop.style.anchor[0], pop.style.open[0], trigger.style.bg?.[0] ?? null, style.bg, trigger.style.role[0], Boolean(trigger.style.cursor_pointer), content.key];
+    };
+    const asked = [];
+    m.mod.refresh = (_cx, provider) => asked.push(provider);
+    m.mod.readCosts = () => asked.push("cost");
+    for (const key of keys) {
+      const id = key === "cost" ? "limits-cost-total" : `limits-${key}`;
+      assert.deepEqual(parts(key), [id, anchor, false, null, "#222", "button", true, null]);
+      m.openChange(key, true);
+      assert.deepEqual(parts(key), [id, anchor, true, "#222", "#222", "button", true, card(key)]);
+      assert.deepEqual(keys.filter((k) => parts(k)[2]), [key], "one card at a time");
+      m.openChange(key, false);
+      assert.deepEqual(parts(key).slice(2, 4), [false, null]);
+      assert.deepEqual(asked.splice(0), [key === "claude-5h" ? "claude" : key], "read again as it opens");
+      m.now += 1000;
+    }
+  }
+});
+
 test("a failed Codex read keeps the last good windows, retries in one minute, and a top bar does not resize", async () => {
   const m = machine({ found: ["codex"], node: null, programs: { "account/rateLimits/read": { stdout: JSON.stringify({ id: 2, result: CODEX_RESULT }) } } });
   await m.start();
@@ -764,6 +793,10 @@ test("rotation: the tab shows the Auto rotate switch with its last decision and 
   const words = texts(m.section("claude")).join(" ");
   assert.equal(texts(find(m.tree, "limits-feature-claude-enabled-btn"))[0], "On");
   assert.ok(words.includes("Rotated to Work 10m ago: Side 5h 99%") && words.includes("Work 5h 99%, no free account"), words);
+  m.mod.accounts.codex.accounts = otherList("codex").accounts;
+  m.mod.rotation.providers.codex = { enabled: true, decision: { action: "wait", reason: "both accounts at 99%" } };
+  const codex = texts(m.section("codex")).join(" ");
+  assert.ok(codex.includes("both accounts at 99%") && !codex.includes("Rotated to Work"), "each provider's own line");
   m.click("limits-feature-claude-enabled-btn");
   await m.settle();
   assert.ok(plain(m.execs).some((e) => e.join(" ").includes("account-rotate.py feature claude enabled off")));
@@ -1058,6 +1091,96 @@ test("accounts: a live login that is not stored gets its own row (Save, Remove);
   await plainM.openSubs();
   card = plainM.section("claude");
   assert.ok(!find(card, "limits-acct-live") && !find(card, "limits-acct-import"));
+});
+
+const drawnRow = (root, id) => {
+  const row = find(root, id);
+  if (!row) return null;
+  const [dot, name, ...rest] = row.items;
+  return [dot.style.bg[0], name.style.text_color[0], texts(name)[0], ...rest.map((el) => {
+    if (el.key) return el.key;
+    const [cell] = el.items;
+    return [texts(cell)[0], cell.key, cell.style.text_color[0], Boolean(cell.handlers.on_click)];
+  })];
+};
+const rowBox = (root, id) => nodes(root).find((n) => n.items.some((c) => c?.key === id));
+const linesBelow = (root, id) => rowBox(root, id).items.slice(1).map(texts);
+const STATES = { ...ACCOUNTS, accounts: [...ACCOUNTS.accounts,
+  { id: "cccccccccccc", label: "New", key: null, dir: ACCT_DIR("cccccccccccc"), live: false, readDir: ACCT_DIR("cccccccccccc"), pending: true },
+  { id: "dddddddddddd", label: "Broken", key: "ud:o", dir: ACCT_DIR("dddddddddddd"), live: false, readDir: ACCT_DIR("dddddddddddd"), pending: false }] };
+async function rowMachine(list) {
+  const m = accountMachine(list);
+  m.answers.register = () => ({ code: 1, stdout: JSON.stringify({ ok: false, error: "not signed in yet" }) });
+  await m.start();
+  await m.openSubs();
+  return m;
+}
+
+test("account rows: what each state shows in the tab", async () => {
+  const m = await rowMachine(STATES);
+  m.mod.state["claude@dddddddddddd"] = { windows: null, error: "signed out" };
+  const work = ["#d97757", "#fff", "Work", "limits-acct-usage-claude", ["Active", null, "#aaa", false], "limits-acct-menu-pop-aaaaaaaaaaaa"];
+  const other = (id, label, status) => ["#333", "#aaa", label, `limits-acct-usage-claude@${id}`, status, `limits-acct-menu-pop-${id}`];
+  let tab = m.section("claude");
+  assert.deepEqual(drawnRow(tab, "limits-acct-aaaaaaaaaaaa"), work);
+  assert.deepEqual(drawnRow(tab, "limits-acct-bbbbbbbbbbbb"), other("bbbbbbbbbbbb", "Side", ["Use", "limits-acct-use-bbbbbbbbbbbb", "#aaa", true]));
+  assert.deepEqual(drawnRow(tab, "limits-acct-cccccccccccc"), ["#333", "#aaa", "New", "limits-acct-menu-pop-cccccccccccc"], "no numbers and no Use before its sign-in");
+  assert.deepEqual(drawnRow(tab, "limits-acct-dddddddddddd"), other("dddddddddddd", "Broken", ["Use", "limits-acct-use-dddddddddddd", "#aaa", true]));
+  assert.deepEqual(["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd"].map((id) => linesBelow(tab, `limits-acct-${id}`)),
+    [[], [], [["Waiting for sign-in in its tab…"]], [["Could not read: signed out", "Sign in"]]]);
+  assert.ok(find(tab, "limits-acct-signin-dddddddddddd").handlers.on_click);
+  assert.deepEqual(plain(rowBox(tab, "limits-acct-bbbbbbbbbbbb").style.gap), [2]);
+  assert.ok(find(tab, "limits-acct-bbbbbbbbbbbb").items[3].style.justify_end, "Use at the right edge of its column");
+  assert.equal(find(tab, "limits-acct-live"), null);
+
+  m.mod.acct.claude.busy = "switch:bbbbbbbbbbbb";
+  m.mod.acct.claude.waiting.add("bbbbbbbbbbbb");
+  Object.assign(m.mod.acct.claude.errors, { aaaaaaaaaaaa: "not moved", bbbbbbbbbbbb: "locked" });
+  tab = m.section("claude");
+  assert.deepEqual(drawnRow(tab, "limits-acct-aaaaaaaaaaaa"), work);
+  assert.deepEqual(drawnRow(tab, "limits-acct-bbbbbbbbbbbb"), other("bbbbbbbbbbbb", "Side", ["Switching…", null, "#888", false]));
+  assert.deepEqual(drawnRow(tab, "limits-acct-dddddddddddd")[4], ["Use", "limits-acct-use-dddddddddddd", "#888", false], "off while another action runs");
+  assert.ok(!find(tab, "limits-acct-signin-dddddddddddd").handlers.on_click);
+  assert.deepEqual(linesBelow(tab, "limits-acct-aaaaaaaaaaaa"), [["not moved"]]);
+  assert.deepEqual(linesBelow(tab, "limits-acct-bbbbbbbbbbbb"), [["Waiting for sign-in in its tab…"], ["locked"]]);
+  const error = rowBox(tab, "limits-acct-bbbbbbbbbbbb").items.at(-1);
+  assert.deepEqual([error.style.text_color[0], error.style.pl[0]], ["#f0a33a", 12]);
+});
+
+test("account rows: the card shows the signed-in accounts with Active or Use, and no menu", async () => {
+  const m = await rowMachine(STATES);
+  m.mod = m.block;
+  const work = ["#d97757", "#fff", "Work", "limits-acct-usage-claude", ["Active", null, "#aaa", false]];
+  let card = m.card("claude");
+  assert.deepEqual(plain(ids(find(card, "limits-quick-claude"))).filter((id) => /^limits-quick-(?!use-)/.test(id)),
+    ["limits-quick-claude", "limits-quick-aaaaaaaaaaaa", "limits-quick-bbbbbbbbbbbb", "limits-quick-dddddddddddd"], "not the one still waiting for its sign-in");
+  assert.deepEqual(drawnRow(card, "limits-quick-aaaaaaaaaaaa"), work);
+  assert.deepEqual(drawnRow(card, "limits-quick-bbbbbbbbbbbb"),
+    ["#333", "#aaa", "Side", "limits-acct-usage-claude@bbbbbbbbbbbb", ["Use", "limits-quick-use-bbbbbbbbbbbb", "#aaa", true]]);
+  assert.deepEqual(linesBelow(card, "limits-quick-bbbbbbbbbbbb"), []);
+  assert.equal(rowBox(card, "limits-quick-bbbbbbbbbbbb").style.gap, undefined);
+
+  m.mod.acct.claude.busy = "switch:bbbbbbbbbbbb";
+  m.mod.acct.claude.errors.bbbbbbbbbbbb = "locked";
+  card = m.card("claude");
+  assert.deepEqual(drawnRow(card, "limits-quick-aaaaaaaaaaaa"), work);
+  assert.deepEqual(drawnRow(card, "limits-quick-bbbbbbbbbbbb")[4], ["Switching…", null, "#888", false]);
+  assert.deepEqual(drawnRow(card, "limits-quick-dddddddddddd")[4], ["Use", "limits-quick-use-dddddddddddd", "#888", false]);
+  assert.deepEqual(linesBelow(card, "limits-quick-bbbbbbbbbbbb"), [["locked"]]);
+  const error = rowBox(card, "limits-quick-bbbbbbbbbbbb").items.at(-1);
+  assert.deepEqual([error.style.text_color[0], error.style.pl[0]], ["#f0a33a", 12]);
+});
+
+test("account rows: a live login that is not stored is Active in the tab and on the card", async () => {
+  for (const [email, label] of [["c@example.com", "c@example.com"], [null, "Current login"]]) {
+    const parked = ACCOUNTS.accounts.slice(1), m = await rowMachine({ ...ACCOUNTS, liveKey: "uc:o", unknownLive: { key: "uc:o", email }, accounts: parked });
+    const row = ["#d97757", "#fff", label, "limits-acct-usage-claude", ["Active", null, "#aaa", false]];
+    assert.deepEqual(drawnRow(m.section("claude"), "limits-acct-live"), [...row, "limits-acct-menu-pop-live"]);
+    m.mod = m.block;
+    assert.deepEqual(drawnRow(m.card("claude"), "limits-quick-live"), row);
+    m.mod.accounts.claude.accounts = [];
+    assert.equal(find(m.card("claude"), "limits-quick-claude"), null, "no stored account: nothing to switch");
+  }
 });
 
 test("accounts: the menu's Rename opens the name dialog; its Save renames; the menu takes keys and closes; its Save renames and the card comes back", async () => {
@@ -1462,6 +1585,37 @@ test("resets: Use a reset… on Claude confirms, then opens Claude Code's /limit
     ["env", "-u", "CLAUDE_SECURESTORAGE_CONFIG_DIR", `CLAUDE_CONFIG_DIR=${ACCT_DIR("bbbbbbbbbbbb")}`, "claude", "/limit-reset"]);
 });
 
+test("resets: the confirm dialog names the account, how many resets it has and when the first expires", async () => {
+  const m = machine({ found: ["claude", "codex"], programs: BOTH });
+  await m.start();
+  await m.openSubs();
+  m.mod.features = RESETS_ON;
+  const at = NOW + 86400000, first = ` The first expires ${fns.exactTime(at)}.`;
+  const opens = " Claude Code's /limit-reset opens in a new tab; choose and confirm the reset there.";
+  const words = { claude: ["Open /limit-reset", "Use a Claude Code reset?"], codex: ["Use reset", "Use a Codex reset?"] };
+  const stored = { accounts: ACCOUNTS.accounts, unknownLive: null }, unstored = { accounts: [], unknownLive: { key: "uc:o", email: "c@example.com" } };
+  for (const [p, accounts, id, available, expiresAt, detail] of [
+    ["claude", stored, "aaaaaaaaaaaa", 1, null, `Work has 1 free limit reset.${opens}`],
+    ["claude", stored, "aaaaaaaaaaaa", 3, at, `Work has 3 free limit resets.${first}${opens}`],
+    ["claude", unstored, "live:uc:o", 1, at, `c@example.com has 1 free limit reset.${first}${opens}`],
+    ["claude", { accounts: [], unknownLive: null }, "live", 1, null, `the live account has 1 free limit reset.${opens}`],
+    ["codex", stored, "aaaaaaaaaaaa", 1, null, "Use one of 1 free rate limit reset on Work? Its usage windows start again now."],
+    ["codex", stored, "aaaaaaaaaaaa", 2, at, `Use one of 2 free rate limit resets on Work? Its usage windows start again now.${first}`],
+    ["codex", unstored, "live:uc:o", 2, null, "Use one of 2 free rate limit resets on c@example.com? Its usage windows start again now."],
+  ]) {
+    Object.assign(m.mod.accounts[p], accounts);
+    m.mod.state[p] = { windows: [], resets: { available, expiresAt }, resetsReadFor: id };
+    m.click(`limits-reset-btn-${p}`);
+    const shown = m.lastOverlay().props;
+    assert.deepEqual([shown.provider, shown.id, shown.mode, shown.cmd, shown.tone], [p, id, "confirm", "reset", "normal"]);
+    assert.deepEqual([shown.confirm, shown.title, shown.detail], [...words[p], detail]);
+  }
+  const opened = m.overlays.length;
+  m.mod.state.codex.resets.available = 0;
+  m.mod.resetDialog("codex", "live:uc:o", "c@example.com");
+  assert.equal(m.overlays.length, opened, "none left: no dialog");
+});
+
 test("resets: a subscription in backoff still gets its reset check within every hour", async () => {
   const claude = accountMachine();
   await claude.start();
@@ -1520,8 +1674,7 @@ test("auto resume: a live login that is not stored is named by its key in the sn
 });
 
 // Local change: API-equivalent costs from bin/agent-costs.py, in the heading badge's cost card (the provider cards show none).
-const COSTS = {
-  since: "2026-10-04T12:00:00Z", days: 30,
+const MONTH = {
   claude: { total: 3175.79, unpriced: ["claude-new-9"], models: [
     { model: "claude-opus-5-5", cost: 3019.39, input: 500_000, output: 90_000_000, cache_write: 700_000_000, cache_read: 2_000_000_000 },
     { model: "claude-sonnet-5-5", cost: 156.22 }, { model: "claude-haiku-5-5", cost: 0.004 },
@@ -1530,6 +1683,7 @@ const COSTS = {
     { model: "gpt-6-astra", cost: 75.63 }, { model: "gpt-5.6-sol", cost: 54.01 }, { model: "gpt-6.1-sol", cost: 43.18 },
     { model: "gpt-6-sol", cost: 1 }, { model: "gpt-6-luna", cost: 0.5 }, { model: "gpt-6.1-terra", cost: 0.25 }] },
 };
+const COSTS = { since: "2026-10-04T12:00:00Z", days: 30, windows: { "30d": MONTH } };
 test("costs: the cost card shows totals, a row per harness and the top models of each; cards and rows show none", async () => {
   const m = machine({ found: ["claude", "codex"], programs: { ...BOTH, "agent-costs.py": { stdout: JSON.stringify(COSTS) } } });
   await m.start();
@@ -1546,7 +1700,7 @@ test("costs: the cost card shows totals, a row per harness and the top models of
   assert.ok(!body.includes("$0.00"), "an unpriced model has no $0.00 line");
   for (const key of ["claude", "codex"]) assert.ok(!texts(m.card(key)).some((x) => x.includes("$")));
   assert.ok(!texts(find(m.tree, "limits-claude")).some((x) => x.includes("$")), "chips carry no cost");
-  assert.ok(JSON.parse(m.store.get("costs")).data.claude, "kept between starts");
+  assert.ok(JSON.parse(m.store.get("costs")).data.windows["30d"].claude, "kept between starts");
   const runs = () => plain(m.execs).filter((e) => e.join(" ").includes("agent-costs.py")).length;
   await m.advance(59999);
   assert.equal(runs(), 1);
@@ -1563,7 +1717,7 @@ test("costs: the heading badge leads the line and sums every provider's cost", a
   assert.equal(head.items[0], find(m.tree, "limits-cost-slot"), "first in the heading");
   assert.ok(!texts(head).includes("Usage"), "no Usage label");
   assert.equal(find(m.tree, "limits-cost-slot").style.flex_shrink[0], 1000);
-  const one = machine({ found: ["claude", "codex"], programs: { ...BOTH, "agent-costs.py": { stdout: JSON.stringify({ claude: COSTS.claude }) } } });
+  const one = machine({ found: ["claude", "codex"], programs: { ...BOTH, "agent-costs.py": { stdout: JSON.stringify({ windows: { "30d": { claude: MONTH.claude } } }) } } });
   await one.start();
   assert.deepEqual(texts(find(one.render(), "limits-cost-total")), ["$3,175.79"]);
   const none = machine({ found: ["claude", "codex"], programs: { ...BOTH, "agent-costs.py": new Error("python3 missing") } });
@@ -1583,10 +1737,16 @@ test("costs: a failed run keeps the last answer; nothing shows without one", asy
   kept.render();
   assert.match(texts(kept.card("cost")).join("|"), /Claude Code\|—\|—\|\$3,176/);
   // Malformed data draws nothing.
-  const bad = machine({ found: ["claude", "codex"], programs: { ...BOTH, "agent-costs.py": { stdout: JSON.stringify({ claude: { total: "x", models: 3 } }) } } });
+  const bad = machine({ found: ["claude", "codex"], programs: { ...BOTH, "agent-costs.py": { stdout: JSON.stringify({ windows: { "30d": { claude: { total: "x", models: 3 } } } }) } } });
   await bad.start();
   bad.render();
   assert.equal(bad.card("cost"), null);
+  const bare = machine({ found: ["claude", "codex"], programs: { ...BOTH, "agent-costs.py": { code: 1, stdout: "" } } });
+  bare.store.set("costs", JSON.stringify({ data: MONTH, checkedAt: NOW }));
+  await bare.start();
+  bare.render();
+  assert.equal(bare.card("cost"), null, "a stored answer without its periods counts as none");
+  assert.ok(plain(bare.execs).some((e) => e.join(" ").includes("agent-costs.py")), "and is read again at once");
 });
 
 
@@ -1606,8 +1766,25 @@ test("scheduled Codex and cost reads stay at one minute despite latency and fail
   assert.deepEqual(starts("agent-costs.py"), [0, 60000, 120000, 180000]);
   assert.equal(m.mod.state.codex.failures, 2);
   assert.equal(m.mod.state.codex.windows[0].used, 1);
-  assert.equal(m.mod.costs.data.claude.total, COSTS.claude.total);
+  assert.equal(m.mod.costs.data.windows["30d"].claude.total, MONTH.claude.total);
   assert.equal(m.mod.costBusy, false);
+});
+
+test("the reset countdowns are drawn again at least once a minute, whatever the reads do", async () => {
+  const hang = () => new Promise(() => {}), fail = new Error("unavailable");
+  const costs = { stdout: JSON.stringify(COSTS) };
+  for (const node of ["limits", null]) {
+    for (const programs of [{ ...BOTH, "agent-costs.py": costs }, { get_usage: fail, "account/rateLimits/read": fail, "agent-costs.py": fail },
+      { ...BOTH, "agent-costs.py": hang }, { get_usage: hang, "account/rateLimits/read": hang, "agent-costs.py": costs }]) {
+      const m = machine({ found: ["claude", "codex"], node, programs });
+      await m.start();
+      for (let i = 0; i < 3; i++) {
+        m.notified = false;
+        await m.advance(60000);
+        assert.equal(m.notified, true, `minute ${i + 1}`);
+      }
+    }
+  }
 });
 
 test("slow providers do not block Codex; overlapping Codex and cost checks are skipped", async () => {
@@ -1686,7 +1863,7 @@ test("costs: tokenShort keeps a cell short", () => {
 test("costs: the cost card shows input, output and total tokens per period, priced or not, all harnesses added", async () => {
   const result = { ...COSTS, windows: {
     "24h": { claude: { total: 0, models: [], unpriced: [] }, codex: { total: 0, models: [], unpriced: [] } },
-    "30d": { claude: COSTS.claude, codex: { total: 1, unpriced: [], models: [{ model: "gpt-6-sol", cost: 1, input: 20_000_000, output: 1_000_000, cache_write: 0, cache_read: 0 }] } },
+    "30d": { claude: MONTH.claude, codex: { total: 1, unpriced: [], models: [{ model: "gpt-6-sol", cost: 1, input: 20_000_000, output: 1_000_000, cache_write: 0, cache_read: 0 }] } },
   } };
   const m = machine({ found: ["claude", "codex"], programs: { ...BOTH, "agent-costs.py": { stdout: JSON.stringify(result) } } });
   await m.start();
@@ -1705,6 +1882,10 @@ test("costs: the cost card shows input, output and total tokens per period, pric
   const none = machine({ found: ["claude", "codex"], programs: { ...BOTH, "agent-costs.py": { stdout: JSON.stringify({ ...result, windows: { "30d": { claude: { total: 1, unpriced: [], models: [{ model: "m", cost: 1, input: -3, output: "x" }] } } } }) } } });
   await none.start();
   assert.match(texts(none.card("cost")).join("|"), /Tokens\|24h\|7d\|30d\|Input\|—\|—\|0\|Output\|—\|—\|0\|Total\|—\|—\|0\|Percentile\|—\|—\|P0/);
+  const p90 = (days) => ({ codex: { total: 1, unpriced: [], models: [{ model: "m", cost: 1, input: 381e6 * days / 30, output: 0 }] } });
+  const even = machine({ found: ["claude", "codex"], programs: { ...BOTH, "agent-costs.py": { stdout: JSON.stringify({ windows: { "24h": p90(1), "7d": p90(7), "30d": p90(30) } }) } } });
+  await even.start();
+  assert.match(texts(even.card("cost")).join("|"), /Percentile\|P90\|P90\|P90/, "each period scaled to 30 days");
 });
 
 test("costs: the developer percentile fits the benchmark's median and 90th percentile, scaled to 30 days", () => {
@@ -1731,7 +1912,7 @@ test("cost periods show combined and provider totals with zero and missing data 
   const result = { ...COSTS, windows: {
     "24h": { claude: { total: 10, models: [], unpriced: [] }, codex: { total: 0, models: [], unpriced: [] } },
     "7d": { claude: { total: 100, models: [], unpriced: [] }, codex: { total: 50, models: [], unpriced: [] } },
-    "30d": { claude: COSTS.claude, codex: COSTS.codex },
+    "30d": MONTH,
   } };
   const m = machine({ found: ["claude", "codex"], programs: { ...BOTH, "agent-costs.py": { stdout: JSON.stringify(result) } } });
   await m.start();
@@ -1760,7 +1941,7 @@ test("failed and malformed cost refreshes preserve the last valid report", async
   const m = machine({ found: ["claude", "codex"], programs });
   await m.start();
   const before = plain(m.mod.costs);
-  for (const result of [{ code: 1, stdout: "" }, { stdout: "{}" }, { stdout: "not json" }]) {
+  for (const result of [{ code: 1, stdout: "" }, { stdout: "{}" }, { stdout: "not json" }, { stdout: JSON.stringify(MONTH) }]) {
     programs["agent-costs.py"] = result;
     await m.advance(60000);
     assert.deepEqual(plain(m.mod.costs), before);

@@ -14,6 +14,7 @@ spec = importlib.util.spec_from_file_location("closed", Path(__file__).with_name
 C = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(C)
 S = C.S
+S.HC = S.HERDR_APP = "/nonexistent"
 
 
 def entry(eid="e1", kind="tab", terms=("t1",)):

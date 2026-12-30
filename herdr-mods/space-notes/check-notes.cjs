@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const { integration, unregistered } = require("../integration-fixture.cjs");
+const { integration, unregistered, element, nodes, find } = require("../integration-fixture.cjs");
 
 const source = (file) => fs.readFileSync(path.join(__dirname, file), "utf8")
   .replace(/^import [\s\S]*?;$/gm, "").replace(/export default /g, "").replace(/export /g, "");
@@ -46,36 +46,20 @@ test("the panel watches the notes folder for outside writes (bin/space-note.py) 
 // RESPONSIVE MODES: the header's × outside wide mode hides the side panel (PANEL ALWAYS OPEN exception).
 function notesPanel(mode) {
   const calls = [], values = mode ? { "herdr.responsive": { mode, short: false, region: "panel" } } : {};
-  const element = () => {
-    const node = { kids: [], styles: {}, handlers: {} };
-    const proxy = new Proxy(node, { get(target, key) {
-      if (key === "node") return node;
-      return (...args) => {
-        if (key === "child") node.kids.push(args[0]);
-        else if (key === "children") node.kids.push(...args[0]);
-        else if (key === "when") { if (args[0]) args[1](proxy); }
-        else if (key.startsWith("on_")) node.handlers[key] = args[0];
-        else node.styles[key] = args;
-        return proxy;
-      };
-    } });
-    return proxy;
-  };
   const context = vm.createContext({ View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
     theme: () => new Proxy({}, { get: () => "#abcdef" }), ...integration("/w/_herdr"), terminals: () => [], spaces: () => [], layout: () => null,
     shared: (key) => values[key], setShared: (key, value) => { values[key] = value; }, run: (name, args) => calls.push([name, args]),
     props: () => null, settings: () => ({}), window: () => null });
   for (const file of MODULES) vm.runInContext(source(file), context);
   const panel = vm.runInContext("Object.assign(Object.create(SpaceNotes.prototype), { note: { asked: true, state: null } })", context);
-  const nodes = (el) => (el?.node ? [el.node, ...el.node.kids.flatMap(nodes)] : []);
-  return { calls, close: () => nodes(panel.render({})).find((n) => n.styles.id?.[0] === "panel-close") };
+  return { calls, close: () => nodes(panel.render({})).find((n) => n.key === "panel-close") };
 }
 
 test("the Notes header gets a × only outside wide mode; it hides the panel", () => {
   assert.equal(notesPanel().close(), undefined);
   const { calls, close } = notesPanel("medium");
   const button = close();
-  assert.deepEqual(button.styles.size, [26]);
+  assert.deepEqual(button.style.size, [26]);
   button.handlers.on_click();
   assert.deepEqual(plain(calls), [["layout.hide", { id: "panel" }]]);
 });
@@ -168,7 +152,6 @@ test("a closed copy's write merged with text an agent appended drops its handoff
 // the collapse button; the panel's header has the expand button; a dialog copy herdr-tabs no longer keeps closes itself.
 test("the note gives the keyboard back before the terminal beside it takes it, once per request", () => {
   const values = {}, calls = [], later = [];
-  const element = () => new Proxy({}, { get: (_t, key) => (key === "when" ? (on, fn) => { if (on) fn(element()); return element(); } : () => element()) });
   const context = vm.createContext({ View: class {}, div: element, svg: element, h_flex: element, v_flex: element, TextView: { markdown: element },
     theme: () => new Proxy({}, { get: () => "#abcdef" }), ...integration("/w/_herdr"), spaces: () => [], layout: () => null,
     terminals: () => [{ address: "t9", state: "live", labels: { "herdr.overseer": "1" }, program: { agent: true, name: "Agent" } }],
@@ -189,21 +172,6 @@ test("the note gives the keyboard back before the terminal beside it takes it, o
 // FORMATTED NOTE: one copy of the note with its editor, `props` as Herdr gives them.
 function noteCopy(text, { dialog = false, active = true } = {}) {
   const values = { "space-notes.dialog": { overlay: "o1" } }, calls = [], timers = [], on = {}, box = { active };
-  const element = () => {
-    const node = { kids: [], styles: {}, handlers: {} };
-    const proxy = new Proxy(node, { get(target, key) {
-      if (key === "node") return node;
-      return (...args) => {
-        if (key === "child") node.kids.push(args[0]);
-        else if (key === "children") node.kids.push(...args[0]);
-        else if (key === "when") { if (args[0]) args[1](proxy); }
-        else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
-        else node.styles[key] = args;
-        return proxy;
-      };
-    } });
-    return proxy;
-  };
   const context = vm.createContext({ View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
     Editor: { new: () => element().id("the-editor") }, TextView: { markdown: (id, value) => element().id(id).text(value) },
     theme: () => new Proxy({}, { get: () => "#abcdef" }), ...integration("/w/_herdr"), spaces: () => [], terminals: () => [],
@@ -218,8 +186,7 @@ function noteCopy(text, { dialog = false, active = true } = {}) {
     timer: { after: (_ms, fn) => { const t = { fn, cancel() { t.fn = null; } }; timers.push(t); return t; } } };
   const view = vm.runInContext("Object.create(SpaceNotes.prototype)", context);
   Object.assign(view, { cx, dialog, keysAt: null, own: dialog ? "o1" : null, note: { state: null, disk: null, dirty: false, saving: false, status: "loading", error: "", timer: null, task: null } });
-  const nodes = (el) => (el?.node ? [el.node, ...el.node.kids.flatMap(nodes)] : []);
-  const get = (id) => nodes(view.render()).find((n) => n.styles.id?.[0] === id);
+  const get = (id) => nodes(view.render()).find((n) => n.key === id);
   return { view, values, context, calls, cx, box, get, on, write: (value) => { text = value; }, elapse: () => { for (const t of timers.splice(0)) t.fn?.(cx); },
     load: async () => { view.render(); await new Promise((r) => setImmediate(r)); },
     pencil: () => { const b = get("note-edit"); b.handlers.on_mouse_down({}, cx); b.handlers.on_click({}, cx); } };
@@ -229,7 +196,7 @@ test("FORMATTED NOTE: it opens rendered and takes no keyboard; the pencil and a 
   for (const dialog of [false, true]) {
     const m = noteCopy("**bold**", { dialog });
     await m.load();
-    assert.deepEqual([m.get("note-markdown").styles.text, m.get("note-markdown").styles.raw_html], [["**bold**"], [false]]);
+    assert.deepEqual([m.get("note-markdown").style.text, m.get("note-markdown").style.raw_html], [["**bold**"], [false]]);
     assert.equal(m.get("the-editor"), undefined);
     m.elapse();
     assert.deepEqual(m.calls, []);
@@ -275,7 +242,7 @@ test("FORMATTED NOTE: leaving the editor formats the note with its unsaved text;
   m.on.blur({}, m.cx);
   const pencil = m.get("note-edit"); // the press took the keyboard: it ends the editing, it does not open it again
   pencil.handlers.on_mouse_down({}, m.cx); m.elapse(); pencil.handlers.on_click({}, m.cx);
-  assert.deepEqual(m.get("note-markdown").styles.text, ["typed"]);
+  assert.deepEqual(m.get("note-markdown").style.text, ["typed"]);
   assert.equal(m.view.note.dirty, true);
 });
 
@@ -283,20 +250,20 @@ test("FORMATTED NOTE: an agent's text shows at once, an empty note says how to w
   const m = noteCopy("  \n");
   await m.load();
   assert.equal(m.get("note-markdown"), undefined);
-  assert.match(m.get("note-text").kids[0].node.kids[0], /Double-click here/);
+  assert.match(m.get("note-text").items[0].items[0], /Double-click here/);
   m.view.replace("from an agent");
-  assert.deepEqual(m.get("note-markdown").styles.text, ["from an agent"]);
+  assert.deepEqual(m.get("note-markdown").style.text, ["from an agent"]);
 });
 
 test("a note emptied outside (space-note.py set --rev) shows the empty line", async () => {
   const m = noteCopy("- a line\n");
   await m.load();
-  assert.deepEqual(m.get("note-markdown").styles.text, ["- a line\n"]);
+  assert.deepEqual(m.get("note-markdown").style.text, ["- a line\n"]);
   m.write("");
   m.view.load();
   await new Promise((r) => setImmediate(r));
   assert.equal(m.get("note-markdown"), undefined);
-  assert.match(m.get("note-text").kids[0].node.kids[0], /Double-click here/);
+  assert.match(m.get("note-text").items[0].items[0], /Double-click here/);
   assert.equal(m.view.note.disk, "");
 });
 
@@ -335,28 +302,13 @@ test("MOD MEMORY GUARD: the Notes card beside the terminal, loaded again, still 
 test("PANEL VIEWS: the panel header has the expand button, the dialog the collapse button; a dropped dialog closes itself", () => {
   const values = { "space-notes.dialog": { overlay: "ov7" } }, closed = [], runs = [];
   let view = null;
-  const element = () => {
-    const node = { kids: [], styles: {}, handlers: {} };
-    const proxy = new Proxy(node, { get(target, key) {
-      if (key === "node") return node;
-      return (...args) => {
-        if (key === "child") node.kids.push(args[0]);
-        else if (key === "children") node.kids.push(...args[0]);
-        else if (key === "when") { if (args[0]) args[1](proxy); }
-        else if (key.startsWith("on_")) node.handlers[key] = args[0];
-        else node.styles[key] = args;
-        return proxy;
-      };
-    } });
-    return proxy;
-  };
   const context = vm.createContext({ View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
     theme: () => new Proxy({}, { get: () => "#abcdef" }), ...integration("/w/_herdr"), terminals: () => [], spaces: () => [], layout: () => null,
     shared: (key) => values[key], setShared: (key, value) => { values[key] = value; }, run: (name, args) => runs.push([name, args]),
     closeOverlay: (id) => closed.push(id), props: () => (view ? { view, overlay: "ov7" } : null), settings: () => ({}), window: () => null });
   for (const file of MODULES) vm.runInContext(source(file), context);
   const make = (extra) => vm.runInContext(`Object.assign(Object.create(SpaceNotes.prototype), { note: { asked: true, state: null } }, ${JSON.stringify(extra)})`, context);
-  const ids = (el) => (el?.node ? [el.node.styles.id?.[0], ...el.node.kids.flatMap(ids)] : []).filter(Boolean);
+  const ids = (el) => nodes(el).map((n) => n.key).filter(Boolean);
   assert.ok(ids(make({}).render({})).includes("view-expand-notes"));
   view = "dialog";
   const dialog = make({ dialog: true, own: "ov7" });
@@ -371,7 +323,6 @@ test("PANEL VIEWS: the panel header has the expand button, the dialog the collap
 
 // ---- NOTES VIEW (../notes-view.js) and the controller (overseer.js)
 
-const find = (n, id) => (n?.id === id ? n : (n?.children ?? []).map((c) => find(c, id)).find(Boolean) ?? null);
 // The shown child of the stack beside the note.
 const beside = (n) => n.children.find((c) => c.id === n.active)?.content;
 const LINE = { mod: "space-notes", props: { view: "overseer" } };
@@ -581,6 +532,42 @@ test("the controller runs the tick at once while the terminal is missing, then o
   assert.equal(m.execs.length, 4, "its own turn: its session may be another one");
 });
 
+test("the controller reads the spaces and panes once per look, and not at all in the 30 s after a run", async () => {
+  const m = views(), reads = { spaces: 0, panes: 0 };
+  for (const name of Object.keys(reads)) {
+    const read = m.context[name];
+    m.context[name] = () => { reads[name] += 1; return read(); };
+  }
+  m.terminals = [{ address: "t1", state: "live", cwd: "/w/repo", program: { agent: true }, turn: 1 }, OVERSEER];
+  m.answer = { state: "live", waiting: false };
+  for (const [now, count] of [[40000, 1], [42000, 1], [69999, 1], [70000, 2], [72000, 3]]) {
+    await m.tick(now);
+    assert.deepEqual([now, reads], [now, { spaces: count, panes: count }]);
+  }
+  assert.equal(m.execs.length, 1);
+});
+
+test("the controller: a missing terminal is tried again though nothing changed; a remote space is no change", async () => {
+  const m = views(), spaces = [{ id: "s1", name: "one", tabs: [] }, { id: "r1", name: "far", machine: "box", tabs: [] }];
+  m.context.spaces = () => spaces;
+  m.terminals = [{ address: "t1", state: "live" }];
+  m.answer = { state: "failed", waiting: false, retry_at: 50 };
+  for (const [now, runs] of [[40000, 1], [49999, 1], [50000, 2]]) {
+    await m.tick(now);
+    assert.equal(m.execs.length, runs, String(now));
+  }
+  m.terminals = [...m.terminals, OVERSEER];
+  m.answer = { state: "live", waiting: false };
+  await m.tick(90000);
+  assert.equal(m.execs.length, 3);
+  spaces[1].name = "further";
+  await m.tick(130000);
+  assert.equal(m.execs.length, 3);
+  spaces[0].name = "other";
+  await m.tick(140000);
+  assert.equal(m.execs.length, 4);
+});
+
 test("the controller: a worker's turn is no change, and a line due later waits until then unless something changes", async () => {
   const m = views();
   const worker = { address: "t1", state: "live", cwd: "/w/repo", program: { name: "Codex", agent: true }, turn: 1, status: "working" };
@@ -678,22 +665,7 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 function suggestionViews(items = [], { over = integration("/w/_herdr", {}, "/w/orc") } = {}) {
   const m = { values: { "space-notes.suggestions": { items, waiting: false } }, writes: [], execs: [], runs: [], answers: {}, fields: [], opened: [], watches: [], now: NOW,
     terminals: [{ ...OVERSEER }], scan: { items, waiting: false } };
-  const element = () => {
-    const node = { kids: [], styles: {}, handlers: {} };
-    const proxy = new Proxy(node, { get(_t, key) {
-      if (key === "node") return node;
-      return (...args) => {
-        if (key === "child") node.kids.push(args[0]);
-        else if (key === "children") node.kids.push(...args[0]);
-        else if (key === "when") { if (args[0]) args[1](proxy); }
-        else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
-        else if (key !== "hover") node.styles[key] = args;
-        return proxy;
-      };
-    } });
-    return proxy;
-  };
-  m.context = vm.createContext({ View: class {}, div: element, svg: (file) => element().asset(file), h_flex: element, v_flex: element,
+  m.context = vm.createContext({ View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
     Editor: { new: () => element().id("the-editor") }, TextView: { markdown: (id, value) => element().id(id).text(value) }, Textarea: { new: (s) => element().id("field").state(s) },
     TextareaState: { new: ({ value }) => { const s = { text: value, on: (e, fn) => { s[`on_${e}`] = fn; }, value: () => s.text, set_value: (v) => { s.text = v; }, set_soft_wrap() {},
       set_auto_grow() {}, focus: () => { s.focused = true; }, blur: () => { s.focused = false; s.on_blur?.(); }, release: () => { s.released = true; } }; m.fields.push(s); return s; } },
@@ -714,11 +686,10 @@ function suggestionViews(items = [], { over = integration("/w/_herdr", {}, "/w/o
     return Object.assign(view, { cx, keysAt: null, cards: vm.runInContext("new SuggestionCards(cx)", m.context),
       note: { asked: true, status: "saved", state: { value: () => "the note", blur() {}, focus() {} } } });
   };
-  const nodes = (el) => (el?.node ? [el.node, ...el.node.kids.flatMap(nodes)] : []);
   m.nodes = (view) => nodes(view.render());
-  m.get = (view, id) => m.nodes(view).find((n) => n.styles.id?.[0] === id);
-  m.ids = (view) => m.nodes(view).map((n) => n.styles.id?.[0]).filter(Boolean);
-  m.words = (view) => m.nodes(view).flatMap((n) => n.kids.filter((k) => typeof k === "string"));
+  m.get = (view, id) => m.nodes(view).find((n) => n.key === id);
+  m.ids = (view) => m.nodes(view).map((n) => n.key).filter(Boolean);
+  m.words = (view) => m.nodes(view).flatMap((n) => n.items.filter((k) => typeof k === "string"));
   m.click = async (view, id) => { m.get(view, id).handlers.on_click({}, cx); await flush(); };
   return m;
 }
@@ -728,13 +699,13 @@ test("OVERSEER SUGGESTIONS: the cards stand above the note, whose bar has the pe
   const ids = m.ids(view);
   assert.ok(ids.indexOf("suggestion-sa") < ids.indexOf("note-part") && ids.indexOf("note-part") < ids.indexOf("note-edit"));
   assert.equal(ids.filter((id) => id === "note-edit").length, 1);
-  assert.deepEqual(m.get(view, "note-markdown").styles.text, ["the note"]);
-  assert.deepEqual(m.get(view, "suggestion-text-sa").styles.text, ["text sa"]);
+  assert.deepEqual(m.get(view, "note-markdown").style.text, ["the note"]);
+  assert.deepEqual(m.get(view, "suggestion-text-sa").style.text, ["text sa"]);
   const at = new Date(NOW), two = (n) => String(n).padStart(2, "0"), day = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
   for (const word of ["title sa", "one", day, "PR", "Edit", "Decline", "Approve"]) assert.ok(m.words(view).includes(word), word);
   m.get(view, "slink-sa-0").handlers.on_click({}, m.cx);
   assert.deepEqual(m.opened, ["https://git.example/1"]);
-  assert.deepEqual(m.get(view, "note-part").styles.flex_grow, [1]);
+  assert.deepEqual(m.get(view, "note-part").style.flex_grow, [1]);
   m.values["space-notes.suggestions"] = { items: [], waiting: false };
   assert.ok(!m.ids(view).includes("suggestions") && m.ids(view).includes("note-edit"));
   assert.ok(!m.words(view).includes("Note"));
@@ -786,7 +757,7 @@ test("OVERSEER SUGGESTIONS: a text being edited goes over to another copy, and S
   m.fields[0].text = "my words"; m.fields[0].on_change({}, m.cx);
   panel.handoff();
   assert.ok(!m.ids(dialog).includes("field"), "no field is made in a render");
-  assert.deepEqual(m.get(dialog, "suggestion-text-sa").styles.text, ["my words"]);
+  assert.deepEqual(m.get(dialog, "suggestion-text-sa").style.text, ["my words"]);
   m.elapse();
   assert.deepEqual([m.fields[1].text, m.fields[1].focused], ["my words", undefined]);
   assert.ok(m.ids(dialog).includes("field"));
@@ -799,7 +770,7 @@ test("OVERSEER SUGGESTIONS: a text being edited goes over to another copy, and S
   m.answers.edit = { ok: true, rev: 2 };
   await m.click(dialog, "ssave-sa");
   assert.deepEqual(plain(m.execs), [["edit", "--id", "sa", "--text=my words again"]]);
-  assert.deepEqual(m.get(dialog, "suggestion-text-sa").styles.text, ["my words again"]);
+  assert.deepEqual(m.get(dialog, "suggestion-text-sa").style.text, ["my words again"]);
   assert.ok(m.fields[1].released);
   await m.click(dialog, "sapprove-sa");
   assert.deepEqual(plain(m.execs.at(-1)), ["approve", "--id", "sa", "--rev", "2"]);
@@ -820,7 +791,7 @@ test("OVERSEER SUGGESTIONS: Cancel keeps the text; a card taken back while it is
 
 test("OVERSEER SPINNER: the header's crown turns into the spinner only while the Overseer works", () => {
   const m = suggestionViews(), view = m.copy();
-  const assets = () => m.nodes(view).map((n) => n.styles.asset?.[0]).filter(Boolean);
+  const assets = () => m.nodes(view).map((n) => n.asset).filter(Boolean);
   assert.ok(assets().includes("mods/space-notes/crown-outline.svg") && !assets().some((a) => /spin/.test(a)));
   m.terminals[0].status = "working";
   assert.ok(!assets().includes("mods/space-notes/crown-outline.svg") && assets().some((a) => /^mods\/space-notes\/spin/.test(a)));

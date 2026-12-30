@@ -92,10 +92,6 @@ def harness_of_app(name):
     return APP_HARNESS.get(re.sub(r"\s+", "-", str(name or "").strip().lower()))
 
 
-def cheap_model():
-    return load()["cheapModel"]["model"]
-
-
 def cheap_args():
     """`--model` (and `--effort` when set) of cheapModel for a `claude -p` routine: without `--effort` Claude Code
     takes modelSettings.<model>.effortLevel (high, CLAUDE EFFORT HIGH), which made quick routines slow."""
@@ -351,28 +347,25 @@ def codex_approve_args(given=()):
     return out
 
 
+def report(sync, what, **options):
+    try:
+        rows = sync(**options)
+    except Exception as e:
+        rows = [(False, f"{what}: {e}")]
+    for good, label in rows:
+        print(f"{'✅' if good else '❌'} {label}")
+    sys.exit(0 if all(good for good, _ in rows) else 1)
+
+
 def main(argv):
     if len(argv) == 2 and argv[0] == "get":
         role, _, field = argv[1].partition(".")
         v = load()[role]
         print(v.get(field, "") if field else json.dumps(v))
-    elif argv[:1] == ["sync-agents"] and len(argv) >= 3 and argv[-2] == "--dir" and argv[1:-2] in ([], ["--check"]):
-        try:
-            rows = sync_agents(check=bool(argv[1:-2]), root=os.path.abspath(argv[-1]))
-        except Exception as e:
-            rows = [(False, f"reviewer roles: {e}")]
-        for good, label in rows:
-            print(f"{'✅' if good else '❌'} {label}")
-        sys.exit(0 if all(good for good, _ in rows) else 1)
+    elif argv[:1] == ["sync-agents"] and argv[-2:-1] == ["--dir"] and argv[1:-2] in ([], ["--check"]):
+        report(sync_agents, "reviewer roles", check=bool(argv[1:-2]), root=os.path.abspath(argv[-1]))
     elif argv[:1] in (["sync-user"], ["sync-agents"]) and argv[1:] in ([], ["--check"]):
-        sync, what = (sync_user, "user CLI default models") if argv[0] == "sync-user" else (sync_agents, "reviewer roles")
-        try:
-            rows = sync(check=bool(argv[1:]))
-        except Exception as e:
-            rows = [(False, f"{what}: {e}")]
-        for good, label in rows:
-            print(f"{'✅' if good else '❌'} {label}")
-        sys.exit(0 if all(good for good, _ in rows) else 1)
+        report(*((sync_user, "user CLI default models") if argv[0] == "sync-user" else (sync_agents, "reviewer roles")), check=bool(argv[1:]))
     elif len(argv) >= 2 and argv[0] == "args" and (len(argv) == 2 or argv[2] == "--"):
         print("\n".join(harness_args(argv[1], argv[3:])))
     else:

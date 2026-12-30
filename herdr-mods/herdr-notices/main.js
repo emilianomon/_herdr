@@ -38,7 +38,7 @@ export default class Notices extends View {
   }
 
   open(item) {
-    try { openNotice(run, panes(), item, spaces(), setShared); }
+    try { openNotice(run, panes(), item); }
     catch (e) { console.log(`herdr-notices: open failed: ${e}`); }
     const list = noticeList(shared(NOTICES));
     const next = dropNotice(list, item.terminal);

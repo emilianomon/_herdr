@@ -58,7 +58,7 @@ function fixture(stored = null) {
   vm.runInContext(source + "\nglobalThis.HoverSummaries = HoverSummaries; globalThis.rowActions = rowActions; globalThis.rowActionItems = rowActionItems; globalThis.refreshSpacePrsFor = refreshSpacePrsFor;", context);
   m.h = new context.HoverSummaries();
   // RIGHT-CLICK ACTIONS: what a menu opened on a row offers (rowActions), as the menus call it.
-  m.actions = (address = "server", space = "task", options = {}) => context.rowActions(`agent:${address}`, space, options);
+  m.actions = (address = "server", space = "task") => context.rowActions(`agent:${address}`, space);
   m.spaceActions = (space) => context.rowActions(`space:${space}`, space);
   // SPACE PRS: what herdr-spaces does as it opens a space row's menu (the menu itself, then the background read).
   m.openSpaceMenu = async (space) => { const actions = m.spaceActions(space); await context.refreshSpacePrsFor(space); return actions; };
@@ -147,8 +147,22 @@ test("the open PR of an agent row's repo + branch is an item", async () => {
   assert.equal(pr.label, "Open PR #12");
   pr.run();
   assert.ok(m.calls.some((c) => c.command === "pr-flow.show"));
+  m.branches["/w/orchestrator"] = "feature/a"; m.origins["/w/orchestrator"] = m.origins["/w/server-1"];
+  assert.equal((await m.actions("orc", "task")).pr.number, 12, "an alias row: the Orchestrator's own folder");
   m.prs = null;
   assert.equal((await m.actions()).pr, null);
+});
+
+test("SPACE PRS: an Orchestrator's agents count for its row: all of them in the Orchestrator space, else those of its space", async () => {
+  const m = fixture();
+  m.prs = [{ repo: "owner/server", branch: "feature/a", number: 12, url: "https://github.com/owner/server/pull/12" },
+    { repo: "owner/portal", branch: "feature/b", number: 7, url: "https://github.com/owner/portal/pull/7" }];
+  const numbers = async (space) => [...(await m.spaceActions(space)).prs.map((x) => x.number)];
+  assert.deepEqual(await numbers("home"), [7, 12]);
+  m.panes[0].tab = "server";
+  m.spaces.push({ id: "other", name: "[acme2] other", tabs: [m.spaces[1].tabs.pop()] });
+  assert.deepEqual(await numbers("task"), [12]);
+  assert.deepEqual(await numbers("other"), [7]);
 });
 
 test("SPACE PRS: a space row lists its branches' PRs (live and cached), once each, opening their URL", async () => {
@@ -221,6 +235,11 @@ test("SPACE PRS: opening a space menu reads its branches' PRs in the background 
   await settle(); await settle();
   assert.equal(runs().length, 2);
   assert.equal(m.writes.length, 1);
+  m.now += 60000;
+  m.spaces[1].machine = "box";
+  await m.openSpaceMenu("task");
+  await settle(); await settle();
+  assert.equal(runs().length, 2, "a remote space reads none");
 });
 
 test("a terminal whose folder changes during the reads brings no PR", async () => {
@@ -245,8 +264,10 @@ test("a thousand same-folder descendants share one branch read per folder", asyn
   }
   let branchReads = 0;
   m.branchRead = cwd => { branchReads++; return Promise.resolve(m.branches[cwd] ?? "master"); };
+  await m.spaceActions("task");
+  assert.equal(branchReads, 1);
   await m.actions("orc", "home");
-  assert.equal(branchReads, 2); // the Orchestrator folder and server-1
+  assert.equal(branchReads, 2, "an agent row needs its own folder alone");
 });
 
 // CARD SUMMARY ONLY: the hover card holds title, branch line, summary and foot; no actions.

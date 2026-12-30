@@ -120,6 +120,87 @@ test("the thread call of a repo gives the count to GitHub as a number", async ()
   assert.match(call.find((arg) => arg.startsWith("query=")), /\$count:Int!.*first:\$count/s);
 });
 
+const newest = (open, most) => Array.from({ length: Math.min(open, most) }, (_, i) => ({ number: open - i }));
+async function repoList(open) {
+  const { createGh } = await import(pathToFileURL(path.join(__dirname, "gh.js")).href);
+  const calls = [];
+  const gh = createGh(async (command, args) => {
+    calls.push([command, ...args]);
+    return { code: 0, stderr: "", stdout: JSON.stringify(newest(open, Number(args[args.indexOf("--limit") + 1]))) };
+  });
+  return { prs: await gh.repoPrs("o/r"), calls };
+}
+
+test("the list of a repo holds its newest open PRs, 100 at most, with every field", async () => {
+  for (const open of [0, 3, 19, 20, 21, 100, 130]) {
+    const { prs, calls } = await repoList(open);
+    assert.deepEqual(prs, newest(open, 100), `${open} open`);
+    for (const call of calls) {
+      assert.deepEqual(call.slice(0, 7), ["gh", "pr", "list", "-R", "o/r", "--state", "open"]);
+      assert.match(call.at(-1), /^number,title,body,.*,statusCheckRollup,.*,author,assignees$/);
+    }
+  }
+});
+
+test("GitHub is asked for 20 PRs of a repo, and for 100 only when 20 come back", async () => {
+  for (const [open, limits] of [[0, ["20"]], [19, ["20"]], [20, ["20", "100"]], [130, ["20", "100"]]]) {
+    assert.deepEqual((await repoList(open)).calls.map((c) => c[c.indexOf("--limit") + 1]), limits, `${open} open`);
+  }
+});
+
+test("a repo whose list of 100 fails brings none of its PRs", async () => {
+  const { createGh } = await import(pathToFileURL(path.join(__dirname, "gh.js")).href);
+  const gh = createGh(async (command, args) => args.includes("100") ? { code: 1, stderr: "rate limit", stdout: "" }
+    : { code: 0, stderr: "", stdout: JSON.stringify(args.includes("20") ? Array.from({ length: 20 }, (_, i) => ({ number: i })) : { hosts: {} }) });
+  await assert.rejects(gh.repoPrs("o/r"), /rate limit/);
+});
+
+test("the logged-in GitHub logins: the active one first, asked for once; none when gh does not run or answers nonsense", async () => {
+  const { createGh } = await import(pathToFileURL(path.join(__dirname, "gh.js")).href);
+  const logins = async (answer) => {
+    let asked = 0;
+    const gh = createGh(async () => { asked++; return answer(); });
+    return [await gh.logins(), await gh.logins(), asked];
+  };
+  const hosts = [["b", false, "success"], ["a", true, "success"], ["out", false, "error"]].map(([login, active, state]) => ({ login, active, state }));
+  assert.deepEqual(await logins(() => ({ code: 0, stdout: JSON.stringify({ hosts: { "github.com": hosts } }) })), [["a", "b"], ["a", "b"], 1]);
+  for (const answer of [() => { throw new Error("timed out"); }, () => ({ code: 0, stdout: "{oops" }), () => ({ code: 1, stdout: "{}" })]) {
+    assert.deepEqual((await logins(answer)).slice(0, 2), [[], []]);
+  }
+});
+
+test("your open PRs: each login searches for its own, a login that fails is left out, and new owners are remembered", async () => {
+  const { createGh, memoryAccounts } = await import(pathToFileURL(path.join(__dirname, "gh.js")).href);
+  const hosts = ["a", "b", "c", "d"].map((login) => ({ login, active: login === "a", state: "success" }));
+  const found = { a: ["https://github.com/One/x/pull/1", "https://github.com/two/y/pull/2"], b: ["https://github.com/Two/y/pull/3"] };
+  const accounts = memoryAccounts();
+  accounts.set("one", "z");
+  const gh = createGh(async (command, args) => {
+    if (args[0] === "auth") return { code: 0, stdout: JSON.stringify({ hosts: { "github.com": hosts } }) };
+    const login = args[3];
+    assert.deepEqual([command, ...args.slice(4)], ["sh", "search", "prs", "--author", login, "--state", "open", "--limit", "100", "--json", "url"]);
+    if (login === "c") throw new Error("timed out");
+    return login === "d" ? { code: 1, stdout: "", stderr: "no" } : { code: 0, stdout: JSON.stringify(found[login].map((url) => ({ url }))) };
+  }, accounts);
+  assert.deepEqual(await gh.mine(), [...found.a, ...found.b]);
+  assert.deepEqual([accounts.get("one"), accounts.get("two")], ["z", "a"]);
+});
+
+test("rows fill in after every four refreshes, also when a redraw fails", async () => {
+  const { createTracker } = await import(pathToFileURL(path.join(__dirname, "tracker.js")).href);
+  const urls = Array.from({ length: 9 }, (_, i) => `https://github.com/o/r/pull/${i + 1}`), seen = [];
+  let saved = 0;
+  const tracker = createTracker({
+    gh: { mine: async () => [], fetchPr: async (url) => pr({ url, number: Number(url.split("/").pop()) }), fetchThreads: async () => ({ threads: [], issues: [] }) },
+    remoteOf: async () => null, settings: { pollMs: 30_000, ciWaitMs: 120_000, aiChecks: [] },
+    store: { load: () => ({}), save() {}, saveLive: () => { saved++; } },
+    onProgress: () => { seen.push(tracker.cards().filter((c) => c.pr).length); throw new Error("closed view"); },
+  });
+  for (const url of urls) tracker.track(url);
+  await tracker.tick([]);
+  assert.deepEqual([seen, saved], [[4, 8, 9], 3]);
+});
+
 test("a scan that works clears an earlier error", async () => {
   const m = await setup();
   m.agents = [{ address: "t1", cwd: "/w/r", branch: "no-pr", status: "idle" }];
@@ -200,7 +281,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const { element, nodes, find } = require("../integration-fixture.cjs");
 
-function viewer(mode = "wide") {
+function viewer(mode = "wide", over = {}, files = []) {
   const m = { shared: { "herdr.responsive": { mode, short: false, region: "panel" } }, runs: [], timers: [], panes: [] };
   const source = (file) => fs.readFileSync(path.join(__dirname, file), "utf8")
     .replace(/^import .*;.*$/gm, "").replace(/export default /g, "").replace(/export /g, "");
@@ -212,9 +293,9 @@ function viewer(mode = "wide") {
     props: () => ({ screen: "viewer" }), settings: () => ({ zoom: 1 }), layout: () => null, window: () => null,
     localStorage: { getItem: () => "en", setItem() {} }, exec: async () => ({ code: 0, stdout: "en" }),
     VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, release() {} }) }, syntaxColors: () => ({}), rowSpans: () => null,
-    closeOverlay: (id) => { m.closed = [...(m.closed ?? []), id]; }, openOverlay: () => null,
+    closeOverlay: (id) => { m.closed = [...(m.closed ?? []), id]; }, openOverlay: () => null, sharedAccounts: { get: () => null, set() {} }, ...over,
   });
-  for (const file of ["../responsive.js", "../diff-view.js", "main.js"]) vm.runInContext(source(file), context);
+  for (const file of ["../responsive.js", "../diff-view.js", ...files, "main.js"]) vm.runInContext(source(file), context);
   vm.runInContext("globalThis.PrFlow = PrFlow;", context);
   const view = new context.PrFlow();
   view.useLang = () => {}; view.t = String;
@@ -301,4 +382,120 @@ test("a viewer under 560 px stacks the files under a Files bar; picking a file f
   nodes(body).find((n) => n.handlers.on_item_click).handlers.on_item_click("1:src/b.ts", { notify() {} });
   assert.equal(view.file, 1);
   assert.equal(view.split.listOpen, false);
+});
+
+const { execFile, execFileSync } = require("node:child_process");
+const os = require("node:os");
+
+function panel(over = {}) {
+  const app = { cards: [], spaces: [], panes: [], reads: { spaces: 0, panes: 0 }, execs: [], runs: [] };
+  const { m, view } = viewer("wide", {
+    props: () => ({}), theme: () => ({}), refreshSettings() {}, agents: () => [], home: () => "/home", readTextFile: async () => null,
+    nextCommand: () => new Promise(() => {}), WORKSPACE: "", ORCHESTRATOR_DIR: "", ORC_SPACES: [],
+    spaces: () => { app.reads.spaces++; return app.spaces; }, panes: () => { app.reads.panes++; return app.panes; },
+    Input: { new: element }, Switch: { new: element }, TextView: { markdown: element },
+    InputState: { new: () => ({ on() {}, value: () => "", set_value() {}, focus() {} }) },
+    exec: async (command, args, options) => { app.execs.push([command, ...args]); return app.exec ? app.exec(command, args, options) : { code: 1, stdout: "", stderr: "" }; },
+    createTracker: (options) => { app.options = options; return { cards: () => app.cards, tick: async () => {}, lastError: () => "" }; },
+    ...over,
+  }, ["text.js", "i18n.js", "status.js", "flow.js", "fuzzy.js", "present.js", "gh.js"]);
+  app.runs = m.runs;
+  return { app, view };
+}
+const card = (number, over = {}, branch = "none") => ({ key: `u${number}`, url: `u${number}`, repo: "Owner/Repo", number, agent: null, threads: [], issues: [], flow: null,
+  status: { name: "ready", review: "none", comments: 0, ci: { kind: "none", checks: [], ai: [], failed: [], total: 0 } },
+  pr: { ...pr({ number, headRefName: branch, baseRefName: "main", createdAt: "2026-11-13T10:00:00Z" }) }, ...over });
+const words = (node) => nodes(node).flatMap((n) => n.items.filter((x) => typeof x === "string")).join(" ");
+const chip = (root, key) => { const node = find(root, `space-${key}`); return node && words(node); };
+
+test("a PR shows the space of its agent, else the space of a live local pane on its branch in a folder of its repo", () => {
+  const { app, view } = panel();
+  const agent = (space) => ({ address: "a1", app: "Claude", name: "worker", status: "idle", space });
+  app.spaces = [{ id: "s1", name: "one", tabs: [{ id: "t1" }] }, { id: "s2", name: "two", tabs: [{ id: "t2" }, { id: "t3" }] }, { id: "s3", name: "three" }];
+  app.panes = [
+    { pane: "p0", tab: "t1", terminal: null, cwd: null, branch: null },
+    { pane: "p1", tab: "t1", terminal: "box/t9", cwd: "/w/Repo", branch: "far" },
+    { pane: "p2", tab: "t1", terminal: "t8", cwd: "/w/other", branch: "elsewhere" },
+    { pane: "p3", tab: "t2", terminal: "t1", cwd: "/w/repo", branch: "same" },
+    { pane: "p4", tab: "t3", terminal: "t2", cwd: "/w/REPO-12/", branch: "copy" },
+    { pane: "p5", tab: "gone", terminal: "t3", cwd: "/w/Repo", branch: "orphan" },
+  ];
+  const cases = [
+    [card(1, { agent: agent("s1") }, "same"), "one · Claude"], [card(2, { agent: agent("gone") }, "same"), "two"], [card(3, { agent: agent("gone") }), null],
+    [card(4, {}, "same"), "two"], [card(5, {}, "copy"), "two"], [card(6, {}, "far"), null], [card(7, {}, "elsewhere"), null], [card(8, {}, "orphan"), null],
+    [card(9, { pr: null }), null],
+  ];
+  app.cards = cases.map(([c]) => c);
+  const list = view.list({});
+  cases.forEach(([c, space], i) => assert.equal(chip(list, i), space, `row of #${c.number}`));
+  assert.match(words(find(list, "pr-2")), /Claude · worker/, "an agent whose space is gone keeps its own line");
+  for (const [c, space] of cases) {
+    if (c.pr) assert.equal(chip(view.detail(c, {}), "detail"), space, `details of #${c.number}`);
+    app.runs.length = 0;
+    view.goToSpace(view.spaceFor(c));
+    assert.equal(app.runs[0]?.[1].id, space ? (space.startsWith("one") ? "s1" : "s2") : undefined, `key s on #${c.number}`);
+  }
+});
+
+test("a row and the details name the author of a PR and who is assigned to it", () => {
+  const { app, view } = panel();
+  app.cards = [card(1), card(2)];
+  Object.assign(app.cards[1].pr, { author: { login: "ann" }, assignees: [{ login: "bob" }, { login: "ann" }] });
+  const list = view.list({});
+  assert.doesNotMatch(words(find(list, "pr-0")), /@/);
+  for (const node of [find(list, "pr-1"), view.detail(app.cards[1], {})]) assert.match(words(node), /@ann → @bob/);
+});
+
+test("the list and the details read the spaces and the panes once per drawing", () => {
+  const { app, view } = panel();
+  app.cards = Array.from({ length: 12 }, (_, i) => card(i + 1, {}, "none"));
+  for (const draw of [() => view.list({}), () => view.detail(app.cards[0], {})]) {
+    app.reads = { spaces: 0, panes: 0 };
+    draw();
+    assert.deepEqual(app.reads, { spaces: 1, panes: 1 });
+  }
+});
+
+test("the workspace folders give their GitHub repos and, for the viewer's VS Code icon, the folder of each repo", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pr-folders-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const folder = (name, url) => {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir, { recursive: true });
+    if (url !== undefined) execFileSync("git", ["init", "-q", dir]);
+    if (url) execFileSync("git", ["-C", dir, "remote", "add", "origin", url]);
+    return dir;
+  };
+  const clone = folder("a clone", "git@github.com:Some-Org/Api.git");
+  folder("b", "https://github.com/some-org/web");
+  const other = folder("c-2", "https://github.com/Some-Org/Api.git/");
+  folder("d", "https://gitlab.com/some-org/api.git");
+  folder("e", null);
+  folder("f");
+  const tabbed = folder("g\ttab", "https://user@github.com/some-org/tab.git");
+  fs.writeFileSync(path.join(root, "file"), "");
+  const { app, view } = panel({ WORKSPACE: root });
+  app.exec = (command, args, options = {}) => new Promise((resolve) => {
+    execFile(command, args, { cwd: options.cwd }, (error, stdout, stderr) => resolve({ code: error ? 1 : 0, stdout, stderr }));
+  });
+  const repos = await app.options.workspaceRepos();
+  assert.deepEqual([...repos], ["Some-Org/Api", "some-org/web", "some-org/tab"], "each once, in folder order, with the letters of its origin");
+  assert.equal(await view.localFolder({ repo: "some-org/api" }), clone, "the first folder of the repo");
+  assert.equal(await view.localFolder({ repo: "SOME-ORG/API", pr: { headRefName: "x" } }), clone);
+  app.panes = [{ pane: "p1", terminal: "t1", cwd: other, branch: "x" }, { pane: "p2", terminal: "box/t2", cwd: "/far", branch: "x" }];
+  assert.equal(fs.realpathSync(await view.localFolder({ repo: "Some-Org/Api", pr: { headRefName: "x" } })), fs.realpathSync(other), "a live pane on the branch comes first");
+  assert.equal(await view.localFolder({ repo: "some-org/api", pr: { headRefName: "y" } }), clone);
+  assert.equal(await view.localFolder({ repo: "none/here" }), null);
+  assert.equal(await view.localFolder({ repo: "some-org/tab" }), tabbed);
+  const late = folder("h", "https://github.com/some-org/late");
+  assert.equal(await view.localFolder({ repo: "some-org/late" }), late, "an unknown repo is looked for again");
+});
+
+test("the panel looks through the workspace folders once per scan, not a second time at its start", async () => {
+  const { app } = panel({ WORKSPACE: "/w" });
+  await app.options.workspaceRepos();
+  assert.equal(app.execs.filter((call) => call.includes("/w")).length, 1);
+  const none = panel().app;
+  assert.deepEqual([...await none.options.workspaceRepos()], []);
+  assert.equal(none.execs.filter(([command, , script]) => command === "sh" && script.startsWith("for ")).length, 0, "no workspace folder: nothing to look through");
 });

@@ -210,7 +210,7 @@ export function owners(pr) {
   return { author, assignees, label: [author && `@${author}`, assignees.length ? `→ ${assignees.map((l) => `@${l}`).join(', ')}` : ''].filter(Boolean).join(' ') };
 }
 
-// _herdr: local search uses the shared fuzzy.js scorer (VS Code's Quick Open). Title matches take priority.
+// _herdr: local search uses the fuzzy.js scorer (VS Code's Quick Open). Title matches take priority.
 export function byQuery(cards, text) {
   const query = prepareQuery(String(text ?? '').trim());
   if (!query.normalized) return cards;

@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { integration } = require("../integration-fixture.cjs");
+const { integration, element, nodes: descendants, find } = require("../integration-fixture.cjs");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -444,25 +444,6 @@ test("unchanged origin counts reuse bounded cache and ref changes invalidate it"
   assert.equal(counts, 69);
 });
 
-function element() {
-  const target = { children: [], handlers: {}, styles: {} };
-  const proxy = new Proxy(target, { get(node, key) {
-    if (key === "node") return node;
-    if (key === "children") return (kids) => { node.children.push(...kids); return proxy; };
-    if (key in node) return node[key];
-    return (...args) => {
-      if (key === "child") node.children.push(args[0]);
-      else if (key === "when") { if (args[0]) args[1](proxy); }
-      else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
-      else node.styles[key] = args;
-      return proxy;
-    };
-  } });
-  return proxy;
-}
-
-const descendants = (el) => !el || typeof el !== "object" ? [] : [el.node, ...el.node.children.flatMap(descendants)];
-
 test("uncommitted files are sorted by full path, untracked files included", () => {
   const { parseStatus } = load("git.js", "parseStatus");
   const files = parseStatus(" M src/z/index.ts\0 D src/m/old.ts\0?? src/a/new.ts\0?? src/m/index.ts\0");
@@ -602,7 +583,7 @@ test("the file list shows the search, its count and clear button, or the no-matc
   assert.ok(!nodeIds(d).includes("git-diff-search-clear"));
   d.content = new Map();
   d.search.type("zzz", cx);
-  const ids = nodeIds(d), text = JSON.stringify(descendants(d.render()).map((n) => n.children));
+  const ids = nodeIds(d), text = nodeTexts(d).join("\n");
   assert.ok(ids.includes("git-diff-search-clear"));
   assert.ok(!ids.includes("git-diff-files"));
   assert.match(text, /No files match/);
@@ -708,7 +689,8 @@ test("the saved file list width is read on open and a double-click resets it", (
   assert.equal(d.split.drag, null);
 });
 
-const nodeIds = (d) => descendants(d.render()).map((n) => n.styles.id?.[0]).filter(Boolean);
+const nodeIds = (d) => descendants(d.render()).map((n) => n.key).filter(Boolean);
+const nodeTexts = (d) => descendants(d.render()).flatMap((n) => n.items).filter((x) => typeof x === "string");
 const stubButton = (_t, id, text, _primary, action, disabled) => typeof text === "string" ? element().id(id).on_click(action).child(disabled ? `${text} (off)` : text)
   : element().id(id).on_click(action).child(text).child(disabled ? "(off)" : "");
 const dialogUi = { div: element, h_flex: element, v_flex: element, image: element, svg: element, Input: { new: element }, v_virtual_list: element, Scrollbar: { vertical: element },
@@ -719,10 +701,10 @@ const PUSH = { ctx: { root: "/repo", on: null, current: "feature/x", head: "a" }
 test("the diff dialog footer has Edit and a primary Push, only in a local repo; no Prompt or Explain; Chat only with its hook", () => {
   const primary = [];
   const { d, cx } = diffDialog({ ...dialogUi, agentButton: (t, id, text, isPrimary, ...rest) => { primary.push([id, isPrimary]); return stubButton(t, id, text, isPrimary, ...rest); } }, { push: PUSH });
-  const nodes = descendants(d.render()), ids = nodes.map((n) => n.styles.id?.[0]).filter((id) => /^git-diff-(raw|prompt|chat|push|explain)$/.test(id));
+  const nodes = descendants(d.render()), ids = nodes.map((n) => n.key).filter((id) => /^git-diff-(raw|prompt|chat|push|explain)$/.test(id));
   assert.deepEqual(ids, ["git-diff-raw", "git-diff-push"]);
   assert.deepEqual(primary.filter(([id]) => id !== "git-diff-raw"), [["git-diff-push", true]]);
-  const label = () => descendants(d.render()).find((n) => n.styles.id?.[0] === "git-diff-raw").children[0];
+  const label = () => find(d.render(), "git-diff-raw").items[0];
   assert.equal(label(), "Edit", "the whole-file button reads Edit");
   d.toggleMode(cx);
   assert.equal(label(), "Diff", "in the Edit view it reads Diff");
@@ -735,7 +717,7 @@ test("the diff dialog footer has Edit and a primary Push, only in a local repo; 
   assert.equal(chats, 1);
   assert.ok(!nodeIds(diffDialog({ ...dialogUi }).d).includes("git-diff-push"), "no Push without the panel's push props");
   const off = diffDialog({ ...dialogUi }, { push: { ...PUSH, enabled: false } }).d;
-  assert.ok(descendants(off.render()).some((n) => n.children.includes("Push (off)")));
+  assert.ok(descendants(off.render()).some((n) => n.items.includes("Push (off)")));
   const remote = diffDialog({ ...dialogUi }, { on: "m1", push: PUSH }).d;
   assert.ok(!nodeIds(remote).includes("git-diff-raw") && !nodeIds(remote).includes("git-diff-push"));
 });
@@ -749,8 +731,8 @@ test("Push in the diff dialog pushes and closes (embedded: its Review tab reads 
   cx.timer = {};
   clickId(d, "git-diff-push", cx);
   assert.equal(d.pushState.label, "Pushing");
-  const busy = descendants(d.render()).find((n) => n.styles.id?.[0] === "git-diff-push");
-  assert.ok(busy.children.includes("(off)") && descendants(busy.children[0]).some((n) => n.children.includes("Pushing")), "busy: spinner + step label, no second click");
+  const busy = find(d.render(), "git-diff-push");
+  assert.ok(busy.items.includes("(off)") && descendants(busy.items[0]).some((n) => n.items.includes("Pushing")), "busy: spinner + step label, no second click");
   d.keyDown({ key: "escape" }, { ...cx, stop_propagation() {} });
   d.outside(cx);
   assert.deepEqual(closed, [], "Esc and a press beside wait for the push");
@@ -776,9 +758,9 @@ test("Push in the diff dialog pushes and closes (embedded: its Review tab reads 
   clickId(failed.d, "git-diff-push", failed.cx);
   await Promise.all(failed.jobs);
   assert.deepEqual(closed, ["diff-1"], "a failed push keeps the dialog");
-  const note = descendants(failed.d.render()).find((n) => n.styles.id?.[0] === "git-diff-push-error");
-  assert.ok(note.children.includes("rejected: fetch first"));
-  assert.ok(descendants(failed.d.render()).some((n) => n.children.includes("Merge origin and push")), "origin moved: merge and push");
+  const note = find(failed.d.render(), "git-diff-push-error");
+  assert.ok(note.items.includes("rejected: fetch first"));
+  assert.ok(descendants(failed.d.render()).some((n) => n.items.includes("Merge origin and push")), "origin moved: merge and push");
   clickId(failed.d, "git-diff-push", failed.cx);
   await Promise.all(failed.jobs);
   assert.deepEqual(modes, [[null, false], ["feature/x", true]], "the retry merges origin, from the refused push's context");
@@ -810,11 +792,10 @@ test("the diff dialog header has Fork right of VS Code, opening the repo root, o
   assert.ok(!ids.includes("graph-diff-fetch"), "Fetch only with the Review dialog's hook");
   assert.ok(!ids.includes("git-diff-fetch"), "Fetch only with the Review dialog's hook");
   // REVIEW HEADING: the Review dialog's mode replaces the file name, highlighted; other dialogs keep the file name.
-  const texts = (dlg) => descendants(dlg.render()).flatMap((n) => n.children ?? []).filter((c) => typeof c === "string");
-  assert.ok(!ids.includes("graph-diff-heading") && texts(d).includes("b"));
+  assert.ok(!ids.includes("graph-diff-heading") && nodeTexts(d).includes("b"));
   const headed = diffDialog({ ...dialogUi }, { heading: "Diff from feature/x to origin/release" }).d;
   assert.ok(nodeIds(headed).includes("graph-diff-heading"));
-  assert.ok(texts(headed).includes("Diff from feature/x to origin/release") && !texts(headed).includes("b"), "the heading replaces the file name");
+  assert.ok(nodeTexts(headed).includes("Diff from feature/x to origin/release") && !nodeTexts(headed).includes("b"), "the heading replaces the file name");
   // FETCH (Review): a footer button right of Edit and left of Push, none in the header; a click runs the hook; busy
   // shows a spinner and takes no click; a failure shows at the footer's left.
   const runs = [];
@@ -828,32 +809,29 @@ test("the diff dialog header has Fork right of VS Code, opening the repo root, o
   clickId(review, "git-diff-fetch", {});
   assert.deepEqual(runs, [1]);
   busy = true;
-  const fetch = descendants(review.render()).find((n) => n.styles.id?.[0] === "git-diff-fetch");
-  assert.ok(fetch.children.includes("(off)"), "no second fetch while one runs");
+  const fetch = find(review.render(), "git-diff-fetch");
+  assert.ok(fetch.items.includes("(off)"), "no second fetch while one runs");
   busy = false;
   failed = "could not resolve host";
-  const note = descendants(review.render()).find((n) => n.styles.id?.[0] === "git-diff-push-error");
-  assert.ok(note.children.includes("could not resolve host"));
+  const note = find(review.render(), "git-diff-push-error");
+  assert.ok(note.items.includes("could not resolve host"));
   // RAW ON THE RIGHT: the error at the footer's left, then Edit, Fetch and Push.
   const fids = nodeIds(review).filter((id) => /^git-diff-(push-error|raw|fetch|push)$/.test(id));
   assert.deepEqual(fids, ["git-diff-push-error", "git-diff-raw", "git-diff-fetch", "git-diff-push"]);
 });
 
 function fakeCode(text) {
-  const code = { text, handlers: [], value: () => code.text, on: (_event, handler) => code.handlers.push(handler), release() { code.released = true; },
-    type(value) { code.text = value; code.handlers.forEach((h) => h({}, { notify() {} })); } };
+  const code = { value: () => text, handlers: {}, on: (event, handler) => { code.handlers[event] = handler; }, release() { code.released = true; } };
   return code;
 }
 
 function editDialog(env = {}, spec = {}) {
-  const writes = [], disk = { "/repo/b": "x\r\ny" };
-  const made = diffDialog({ ...dialogUi, Editor: { new: element }, MAX_EDIT: 400000, newEditor: (text) => fakeCode(text),
-    readTextFile: async (path) => disk[path] ?? null,
-    writeFile: async (full, value, options) => { writes.push([full, value, { ...options }]); return value; }, ...env }, spec);
-  return { ...made, writes };
+  const disk = { "/repo/b": "x\r\ny" };
+  return diffDialog({ ...dialogUi, ...load("git.js", "rawArgs", { exports: {} }), Editor: { new: element }, MAX_EDIT: 400000, newEditor: (text) => fakeCode(text),
+    readTextFile: async (path) => disk[path] ?? null, ...env }, spec);
 }
 
-const clickId = (d, id, cx) => descendants(d.render()).find((n) => n.styles.id?.[0] === id).handlers.on_click({}, cx);
+const clickId = (d, id, cx) => find(d.render(), id).handlers.on_click({}, cx);
 
 // PUSH RUNNER: the Push runs in the runner copy, so the Review dialog closes while it runs; one
 // opened again follows it; a Push no shown dialog follows ends in a macOS notification.
@@ -1076,113 +1054,106 @@ test("MOD MEMORY GUARD: a Push job holds its own lock until its commit note is s
   assert.equal(lock.anyOperationBusy(Date.now()), false);
 });
 
-test("Edit shows only for a file in a local repo that is not deleted", () => {
-  assert.ok(nodeIds(editDialog().d).includes("git-diff-edit"));
-  assert.ok(!nodeIds(editDialog({}, { on: "m1" }).d).includes("git-diff-edit"));
-  assert.ok(!nodeIds(editDialog({}, { files: [{ path: "b", status: "D" }], index: 0 }).d).includes("git-diff-edit"));
+test("the file editor takes its language from the file's ending; the caller says read-only and the last options", () => {
+  const { newEditor } = load("../code-editor.js", "newEditor", { EditorState: { new: (options) => ({ ...options }) }, theme: () => "dark",
+    settings: () => ({ font_family: "Mono" }), syntaxColors: (t) => `colors of ${t}` });
+  assert.deepEqual(newEditor("a", "src/app.tsx", true), { language: "js", readonly: true, value: "a", font_family: "Mono", font_size: 12, syntax: "colors of dark" });
+  assert.deepEqual(["b.vue", "c.py", "Makefile"].map((path) => newEditor("", path, false).language), ["html", "py", "txt"]);
+  const { readonly, font_size, folding } = newEditor("", "note.md", false, { font_size: 14, folding: false });
+  assert.deepEqual([readonly, font_size, folding], [false, 14, false]);
 });
 
-test("Save writes the working tree file against its disk text and drops its cached diff", async () => {
-  const { d, cx, jobs, writes } = editDialog();
-  await Promise.all(jobs);
-  assert.ok(d.diffs.has("b"));
+test("Edit shows the whole file read-only: the working tree's, a commit's, a deleted file's last version; none in a remote dialog", async () => {
+  const hash = "2".repeat(40), parent = "1".repeat(40), opened = [];
+  const env = { newEditor: (...args) => { opened.push(args); return fakeCode(args[0]); },
+    exec: async (_p, args) => (args[0] !== "show" ? { code: 0, stdout: "@@ -1 +1 @@" } : args[1].startsWith("3") ? { code: 128, stdout: "" } : { code: 0, stdout: `shown ${args[1]}` }) };
+  const open = async (spec) => {
+    const m = editDialog(env, spec);
+    clickId(m.d, "git-diff-raw", m.cx);
+    await Promise.all(m.jobs);
+    const { code, error } = m.d.raw;
+    return [code?.value() ?? error, Boolean(code) && descendants(m.d.render()).some((n) => n.asset === code), nodeTexts(m.d).filter((x) => x.startsWith("Read-only"))];
+  };
+  assert.deepEqual(await open(), ["x\r\ny", true, []]);
+  assert.deepEqual(await open({ files: [{ path: "b", status: "D" }], index: 0 }), ["shown HEAD:b", true, ["Read-only · deleted file, last version"]]);
+  assert.deepEqual(await open({ commit: { hash, parents: [parent] } }), [`shown ${hash}:b`, true, ["Read-only · 22222222"]]);
+  assert.deepEqual(await open({ commit: { hash: "3".repeat(40), parents: [] } }), ["This file is not in this version", false, ["Read-only · 33333333"]]);
+  assert.deepEqual(opened.map(([, path, readonly, options]) => [path, readonly, { ...options }]), Array(3).fill(["b", true, { soft_wrap: true }]));
+  assert.ok(!nodeIds(editDialog({}, { on: "m1" }).d).includes("git-diff-raw"));
+});
+
+test("Edit says why it cannot show a file, and reads it again when it opens once more", async () => {
+  let text = "a\0b";
+  const { d, cx, jobs } = editDialog({ readTextFile: async () => { if (text instanceof Error) throw text; return text; } });
+  const shown = async () => { d.toggleMode(cx); d.toggleMode(cx); await Promise.all(jobs); return nodeTexts(d); };
   d.toggleMode(cx);
-  await Promise.all(jobs);
-  assert.equal(d.edit.disk, "x\r\ny");
-  d.save(cx);
-  assert.equal(writes.length, 0);
-  assert.ok(nodeIds(d).includes("git-diff-save"));
-  d.edit.code.type("x\nz");
-  assert.equal(d.edit.dirty, true);
-  d.keyDown({ keystroke: "cmd-s", key: "s" }, { ...cx, stop_propagation() {} });
-  await Promise.all(jobs);
-  assert.deepEqual(writes, [["/repo/b", "x\nz", { disk: "x\r\ny", crlf: true, force: false }]]);
-  assert.equal(d.edit.dirty, false);
-  assert.equal(d.edit.disk, "x\nz");
-  assert.ok(!d.diffs.has("b"));
+  assert.ok((await shown()).includes("Binary file"));
+  text = null;
+  assert.ok((await shown()).includes("This file is not in this version"));
+  text = "x".repeat(400001);
+  assert.ok((await shown()).includes("Large file (over 400 KB) · open it in VS Code"));
+  text = new Error("no access");
+  assert.ok((await shown()).includes("Can't open this file: no access"));
+  text = "fine";
+  await shown();
+  assert.equal(d.raw.code.value(), "fine");
 });
 
 test("clicking through files in Edit mode keeps one file read in flight and opens only the last", async () => {
-  const pending = {}, read = [];
-  const { d, cx, jobs } = editDialog({ readTextFile: (path) => { read.push(path); return new Promise((r) => { pending[path] = r; }); } });
+  const pending = {}, read = [], opened = [];
+  const { d, cx, jobs } = editDialog({ newEditor: (text) => { opened.push(text); return fakeCode(text); },
+    readTextFile: (path) => { read.push(path); return new Promise((r) => { pending[path] = r; }); } });
   d.toggleMode(cx);
   d.select(2, cx); d.select(0, cx);
   assert.deepEqual(read, ["/repo/b"]);
   pending["/repo/b"]("old"); await new Promise(setImmediate);
   pending["/repo/a"]("last"); await Promise.all(jobs);
   assert.deepEqual(read, ["/repo/b", "/repo/a"]);
-  assert.equal(d.edit.path, "a");
-  assert.equal(d.edit.code.value(), "last");
+  assert.equal(d.raw.path, "a");
+  assert.equal(d.raw.code.value(), "last");
+  assert.deepEqual(opened, ["last"]);
 });
 
-test("a refused write shows the conflict bar and Overwrite writes with force", async () => {
-  let refuse = true;
-  const { d, cx, jobs, writes } = editDialog({ writeFile: async (full, value, options) => {
-    writes.push([full, value, { ...options }]);
-    if (refuse) { refuse = false; throw new Error("changed on disk"); }
-    return value;
-  } });
-  d.toggleMode(cx);
-  await Promise.all(jobs);
-  d.edit.code.type("new");
-  d.save(cx);
-  await Promise.all(jobs);
-  assert.equal(d.edit.conflict, "changed on disk");
-  clickId(d, "git-diff-conflict-overwrite", { ...cx, stop_propagation() {} });
-  await Promise.all(jobs);
-  assert.deepEqual(writes.map((w) => w[2].force), [false, true]);
-  assert.equal(d.edit.conflict, null);
-});
-
-test("unsaved edits hold a file change until Discard, and Edit mode leaves arrows to the editor", async () => {
-  const { d, cx, jobs } = editDialog();
+test("Edit mode leaves the arrows to the editor while it has the keyboard; the next file opens in Edit too", async () => {
+  const { d, cx, jobs } = editDialog({ readTextFile: async (path) => path });
   let stopped = 0;
   const kx = { ...cx, stop_propagation() { stopped++; } };
   d.toggleMode(cx);
   await Promise.all(jobs);
-  d.edit.code.type("changed");
-  d.edit.focused = true;
+  const { code } = d.raw;
+  code.handlers.focus();
   d.keyDown({ key: "down" }, kx);
-  assert.equal(stopped, 0);
-  assert.equal(d.index, 1);
-  d.edit.focused = false;
-  d.toggleMode(cx);
-  assert.equal(d.mode, "diff");
+  assert.deepEqual([stopped, d.index], [0, 1]);
+  code.handlers.blur();
   d.keyDown({ key: "down" }, kx);
-  assert.equal(d.index, 1);
-  assert.ok(d.ask);
-  assert.ok(nodeIds(d).includes("git-diff-ask-discard"));
-  const code = d.edit.code;
-  d.answer("discard", cx);
-  assert.equal(d.index, 2);
-  assert.equal(d.edit, null);
-  assert.equal(code.released, true);
+  await Promise.all(jobs);
+  assert.deepEqual([stopped, d.index, code.released, d.raw.code.value()], [1, 2, true, "/repo/c"]);
 });
 
-test("a press beside the diff dialog closes it and asks first with unsaved edits", async () => {
-  const closed = [];
-  const env = { closeOverlay: (id) => closed.push(id) };
-  const { d, cx, jobs } = editDialog(env, { overlay: "diff-1" });
-  const out = descendants(d.render()).find((n) => n.styles.id?.[0] === "git-graph-diff").handlers.on_mouse_down_out;
+test("Diff again takes the keyboard back and loads a diff not seen yet; Edit again keeps the open file", async () => {
+  const read = [];
+  const { d, cx, jobs } = editDialog({ readTextFile: async (path) => { read.push(path); return path; } });
+  let focused = 0;
+  await Promise.all(jobs);
+  d.toggleMode(cx);
+  d.select(2, cx);
+  await Promise.all(jobs);
+  d.handle = { focus() { focused++; } };
+  const { code } = d.raw;
+  assert.deepEqual([d.showingRaw(), d.diffs.has("c"), code.value()], [true, false, "/repo/c"]);
   d.toggleMode(cx);
   await Promise.all(jobs);
-  d.edit.code.type("changed");
-  out({}, cx);
-  assert.deepEqual(closed, []);
-  assert.ok(nodeIds(d).includes("git-diff-ask-discard"));
-  d.answer("discard", cx);
-  assert.deepEqual(closed, ["diff-1"]);
-  const clean = editDialog(env, { overlay: "diff-2" }).d;
-  clean.outside(cx);
-  assert.deepEqual(closed, ["diff-1", "diff-2"]);
+  assert.deepEqual([d.mode, d.showingRaw(), focused, d.diffs.has("c")], ["diff", false, 1, true]);
+  d.toggleMode(cx);
+  await Promise.all(jobs);
+  assert.deepEqual([d.showingRaw(), d.raw.code === code, read], [true, true, ["/repo/b", "/repo/c"]]);
 });
 
-test("writeFile keeps CRLF and checks against the disk text, or the current file when forced", async () => {
-  const writes = [];
-  const { writeFile } = load("../code-editor.js", "writeFile", { readTextFile: async () => "now", writeTextFile: async (...args) => { writes.push(args); return null; } });
-  assert.equal(await writeFile("/f", "a\nb", { disk: "a\r\nc", crlf: true, force: false }), "a\r\nb");
-  await writeFile("/f", "a", { disk: "old", crlf: false, force: true });
-  assert.deepEqual(writes, [["/f", "a\r\nb", "a\r\nc"], ["/f", "a", "now"]]);
+test("a press beside the diff dialog closes it", () => {
+  const closed = [];
+  const { d, cx } = editDialog({ closeOverlay: (id) => closed.push(id) }, { overlay: "diff-1" });
+  find(d.render(), "git-graph-diff").handlers.on_mouse_down_out({}, cx);
+  assert.deepEqual(closed, ["diff-1"]);
 });
 
 // RESPONSIVE MODES: the panel's × outside wide mode, the phone toolbar, fitted overlays and the stacked diff dialog.
@@ -1194,20 +1165,20 @@ test("a narrow diff dialog stacks the file list under a Files bar; a pick folds 
   d.split.total = 1000;
   let ids = nodeIds(d);
   assert.ok(ids.includes("git-diff-resize") && !ids.includes("git-diff-files-bar"), "the side split stays when wide");
-  const wideNodes = descendants(d.render()), wideRaw = wideNodes.find((n) => n.styles.id?.[0] === "git-diff-raw");
-  const wideFooter = wideNodes.find((n) => n.children.some((c) => c?.node === wideRaw));
-  assert.ok(wideFooter.styles.h[0] === 48 && !wideFooter.styles.flex_wrap);
+  const wideNodes = descendants(d.render()), wideRaw = wideNodes.find((n) => n.key === "git-diff-raw");
+  const wideFooter = wideNodes.find((n) => n.items.includes(wideRaw));
+  assert.ok(wideFooter.style.h[0] === 48 && !wideFooter.style.flex_wrap);
   d.split.total = 500;
   let nodes = descendants(d.render());
-  ids = nodes.map((n) => n.styles.id?.[0]);
+  ids = nodes.map((n) => n.key);
   assert.ok(ids.includes("git-diff-files-bar") && !ids.includes("git-diff-resize"));
-  assert.ok(nodes.some((n) => n.children.includes("Files ▾")) && nodes.some((n) => n.children.includes("Loading diff…")));
-  const raw = nodes.find((n) => n.styles.id?.[0] === "git-diff-raw");
-  const footer = nodes.find((n) => n.children.some((c) => c?.node === raw));
-  assert.ok(footer.styles.flex_wrap && !footer.styles.h, "the footer buttons wrap");
-  nodes.find((n) => n.styles.id?.[0] === "git-diff-files-bar").handlers.on_click({}, cx);
+  assert.ok(nodes.some((n) => n.items.includes("Files ▾")) && nodes.some((n) => n.items.includes("Loading diff…")));
+  const raw = nodes.find((n) => n.key === "git-diff-raw");
+  const footer = nodes.find((n) => n.items.includes(raw));
+  assert.ok(footer.style.flex_wrap && !footer.style.h, "the footer buttons wrap");
+  nodes.find((n) => n.key === "git-diff-files-bar").handlers.on_click({}, cx);
   nodes = descendants(d.render());
-  assert.ok(nodes.some((n) => n.children.includes("Files ▴")) && !nodes.some((n) => n.children.includes("Loading diff…")));
+  assert.ok(nodes.some((n) => n.items.includes("Files ▴")) && !nodes.some((n) => n.items.includes("Loading diff…")));
   nodes.find((n) => n.handlers.on_item_click).handlers.on_item_click("0:a", cx);
   assert.equal(d.split.listOpen, false);
   assert.equal(d.index, 0);
@@ -1531,13 +1502,13 @@ test("REVIEW DIALOG: Cmd+Shift+P pushes the shown tab; Fetch fetches the shown p
   const fresh = d.projects[1];
   assert.ok(fresh !== undefined && fresh.root === "/b" && fresh.fetching === undefined, "the project was read again");
   assert.equal(fresh.error, "No commits yet"); // this stub's git answers nothing: the tab shows its message with Fetch
-  const node = (id) => descendants(d.render(cx)).find((n) => n.styles.id?.[0] === id);
+  const node = (id) => find(d.render(cx), id);
   assert.ok(node("review-fetch")?.handlers.on_click, "Fetch is on");
   assert.ok(node("review-push") && !node("review-push").handlers.on_click, "Push shows, off: nothing to push");
 
   // A tab with nothing to list: the centered label, the target as its detail, Fetch on and Push off.
   d.projects[1] = { root: "/b", label: "b", head: "h", base: "h", files: [], more: 0, target: "release", push: { ctx: { root: "/b", on: null, current: "feature/x", head: "h" }, enabled: false } };
-  const texts = node("review-empty").children.flatMap(descendants).flatMap((n) => n.children.filter((c) => typeof c === "string"));
+  const texts = node("review-empty").items.flatMap(descendants).flatMap((n) => n.items.filter((c) => typeof c === "string"));
   assert.deepEqual(texts, ["No diff to display here", "vs origin/release"]);
   assert.ok(node("review-footer") && node("review-fetch")?.handlers.on_click);
   assert.ok(node("review-push") && !node("review-push").handlers.on_click, "Push off with no commits to push");
@@ -1874,12 +1845,12 @@ test("REVIEW CHAT: the dialog in parts: context.json, outside its box, head and 
   // Parts: the main copy draws no tab strip and no footer; the head has the strip and the shown tab's header, the foot
   // its footer; a tab with no diff has a Fetch / Push foot.
   d.state = "ready";
-  const ids = (el) => descendants(el).map((n) => n.styles.id?.[0]).filter(Boolean);
+  const ids = (el) => descendants(el).map((n) => n.key).filter(Boolean);
   assert.ok(!ids(d.render(cx)).includes("review-tabs"));
   assert.ok(ids(d.headPart({})).includes("review-tabs") && ids(d.headPart({})).includes("graph-diff-header"));
   assert.ok(ids(d.footPart({})).includes("git-diff-footer"));
   // A tab click in the head waits for the main copy's tick, then runs with its context.
-  const tab = descendants(d.headPart({})).find((n) => n.styles.id?.[0] === "review-tab-1");
+  const tab = find(d.headPart({}), "review-tab-1");
   tab.handlers.on_click({}, { notify() { throw new Error("the part's context"); } });
   assert.equal(d.at, 0);
   tick(cx);
@@ -1936,7 +1907,7 @@ function chatDivider(arrange, { size = { width: 1600, height: 1000 }, zoom = 1, 
   m.line = new ReviewDividerLine();
   m.line.init();
   const at = (v) => (arrange === "beside" ? { x: v, y: 300 } : { x: 300, y: v });
-  const handlers = () => bar.render().node.handlers;
+  const handlers = () => bar.render().handlers;
   return { m, bar, cx, press: (v, extra = {}) => handlers().on_mouse_down({ position: at(v), click_count: 1, ...extra }, cx),
     move: (v, extra = {}) => handlers().on_window_mouse_move?.({ position: at(v), pressed_button: "left", ...extra }, cx),
     up: () => handlers().on_window_mouse_up?.({}, cx), saved: () => m.stored["git-graph.review-chat-split"]?.[arrange] };
@@ -1968,7 +1939,7 @@ test("CHAT DIVIDER: a drag keeps the diff's share once, within both minimums, an
   c.move(400);
   c.up();
   assert.deepEqual(JSON.parse(JSON.stringify(c.m.stored["git-graph.review-chat-split"])), { beside: 0.5, below: 0.5 }, "one share per arrangement");
-  assert.deepEqual(c.bar.render().node.styles.bg, ["accent"], "marked until the dialog re-opens");
+  assert.deepEqual(c.bar.render().style.bg, ["accent"], "marked until the dialog re-opens");
 });
 
 test("CHAT DIVIDER: a click, Esc, a lost button and a closed dialog keep nothing; a double click resets", () => {
@@ -1980,11 +1951,11 @@ test("CHAT DIVIDER: a click, Esc, a lost button and a closed dialog keep nothing
   const esc = chatDivider("beside");
   esc.press(900);
   esc.move(700);
-  assert.deepEqual(esc.bar.render().node.styles.bg, ["accent"]);
+  assert.deepEqual(esc.bar.render().style.bg, ["accent"]);
   esc.m.line.close(); // Herdr closed the popup
   esc.m.beats[0](esc.cx);
   assert.equal(esc.bar.drawn, null, "the bar redraws by itself");
-  assert.deepEqual(esc.bar.render().node.styles.bg, ["border"]);
+  assert.deepEqual(esc.bar.render().style.bg, ["border"]);
   esc.move(600);
   esc.up();
   assert.deepEqual([esc.saved(), esc.m.resplits, esc.m.refocused], [undefined, 0, 1]);
@@ -2022,10 +1993,10 @@ test("CHAT DIVIDER: the line follows the pointer from the popup's own corner", (
     c.m.line.move({ position, local_position: { x: position.x - 8, y: position.y - 8 } }, { notify() { redraws++; } });
     c.m.line.move({ position, local_position: { x: position.x - 8, y: position.y - 8 } }, { notify() { redraws++; } });
     assert.equal(redraws, 1, "a move that leaves the edge in place draws nothing");
-    const [line] = c.m.line.render().node.children;
-    assert.equal(line.node.styles[key][0], at);
+    const [line] = c.m.line.render().items;
+    assert.equal(line.style[key][0], at);
     c.up();
-    assert.equal(c.m.line.render().node.children.length, 0);
+    assert.equal(c.m.line.render().items.length, 0);
   }
 });
 
@@ -2098,7 +2069,7 @@ test("CHAT DIVIDER: the kept row stays at the top when a narrow diff turns stack
     const handle = () => ({ offset: () => ({ x: 0, y }), viewport_size: () => ({ width: 400, height: 400 }), scroll_to_item: (i) => { y = i * 20; }, release() {} });
     const { d, cx, jobs } = diffDialog({ ...dialogUi, VirtualListScrollHandle: { new: handle }, exec: async () => ({ code: 0, stdout: `@@ -0,0 +1,200 @@\n${text}` }) }, { parts: true });
     const c = { ...cx, timer: { after: (_ms, fn) => timers.push(fn) } };
-    const nodes = () => descendants(d.render()), sized = (list, id, w) => list.find((n) => id.test(n.styles.id?.[0] ?? "")).handlers.on_size_change({ width: w, height: 600 }, c);
+    const nodes = () => descendants(d.render()), sized = (list, id, w) => list.find((n) => id.test(n.key ?? "")).handlers.on_size_change({ width: w, height: 600 }, c);
     d.restore({ query: "", row: 100 }, c);
     const first = nodes(); // side by side: the width is not known yet
     sized(first, /^git-graph-diff$/, width);
@@ -2109,7 +2080,7 @@ test("CHAT DIVIDER: the kept row stays at the top when a narrow diff turns stack
     timers.splice(0).forEach((fn) => fn(c));
     nodes();
     assert.equal(d.textSel.topRow(), 100, `at ${width} px`);
-    const probe = (w) => { nodes().find((n) => /-probe$/.test(n.styles.id?.[0] ?? "")).handlers.on_size_change({ width: w, height: 20 }, c); nodes(); };
+    const probe = (w) => { nodes().find((n) => /-probe$/.test(n.key ?? "")).handlers.on_size_change({ width: w, height: 20 }, c); nodes(); };
     probe(132);
     y = d.textSel.rows.findIndex((r) => r.index === 40) * 20; // the user scrolled, then the font changes
     probe(300);
@@ -2225,12 +2196,12 @@ test("DIFF TEXT SELECTION: tabs copy as tabs; the window listeners are drawn onl
     const view = load("../diff-view.js", "diffPane, DiffSelection, diffRows", { div: element, h_flex: element, v_flex: element, v_virtual_list: element, Scrollbar: { vertical: element },
       settings: () => ({ zoom: 1 }), rowSpans: () => null, syntaxColors: () => ({}), VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, release() {} }) } });
     const s = new view.DiffSelection(), diff = { rows: view.diffRows("@@ -0,0 +1 @@\n+x") };
-    return { view, handlers: (dragging) => { s.dragging = dragging; return view.diffPane("d", diff, {}, "mono", {}, s).node.handlers; } };
+    return { view, handlers: (dragging) => { s.dragging = dragging; return view.diffPane("d", diff, {}, "mono", {}, s).handlers; } };
   };
   const { handlers } = pane();
   assert.ok(handlers(false).on_mouse_down && !handlers(false).on_window_mouse_move, "idle: no window-wide listener");
   assert.ok(handlers(true).on_window_mouse_move && handlers(true).on_window_mouse_up);
-  const plain = pane().view.diffPane("d", { rows: [] }, {}, "mono", {}).node.handlers;
+  const plain = pane().view.diffPane("d", { rows: [] }, {}, "mono", {}).handlers;
   assert.ok(!plain.on_mouse_down, "the PR viewer (no selection) draws no selection handlers");
 });
 
@@ -2270,7 +2241,7 @@ test("COPY FILE: the copy icon copies the whole shown file, as Edit shows it", a
   const env = { ...dialogUi, rawArgs, Editor: { new: element }, MAX_EDIT: 400000, newEditor: (text) => fakeCode(text),
     readTextFile: async (path) => { reads.push(path); return disk[path] ?? null; },
     exec: async (_p, args) => { if (args[0] === "show") { shows.push(args[1]); return { code: 0, stdout: `shown ${args[1]}` }; } return { code: 0, stdout: "@@ -1 +1 @@" }; } };
-  const icon = (d) => descendants(d.render()).find((n) => n.styles.id?.[0] === "git-diff-copy");
+  const icon = (d) => find(d.render(), "git-diff-copy");
   const { d, cx, jobs } = diffDialog(env);
   await Promise.all(jobs);
   // The harness's spawn hands its own cx on (an AsyncContext, which also writes the clipboard and has a timer).
@@ -2281,7 +2252,7 @@ test("COPY FILE: the copy icon copies the whole shown file, as Edit shows it", a
   await Promise.all(jobs);
   assert.deepEqual(copied, ["line 1\nline 2\n"]);
   assert.equal(d.copied.path, "b");
-  assert.equal(icon(d).styles.tooltip?.[0], "Copied");
+  assert.equal(icon(d).style.tooltip?.[0], "Copied");
   assert.equal(timers.at(-1)[0], 1500);
   timers.at(-1)[1]({ notify() {} });
   assert.equal(d.copied, null, "the check goes back to the copy icon");
@@ -2318,7 +2289,7 @@ test("COPY FILE: the copy icon copies the whole shown file, as Edit shows it", a
   await Promise.all(jobs);
   assert.equal(copied.length, count);
   assert.deepEqual({ ...d.copied }, { path: "c", error: "Binary file" });
-  assert.equal(icon(d).styles.tooltip?.[0], "Can't copy: Binary file");
+  assert.equal(icon(d).style.tooltip?.[0], "Can't copy: Binary file");
   assert.equal(timers.at(-1)[0], 3000);
   // A commit's file comes from `git show`; a deleted one from its parent.
   const parent = "1".repeat(40), hash = "2".repeat(40);

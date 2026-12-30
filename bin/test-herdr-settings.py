@@ -72,6 +72,16 @@ class SettingsTests(unittest.TestCase):
         self.run_("refresh")
         self.assertEqual(self.status()["error"], "workflow answer is not an object")
 
+    def test_json_is_what_integration_py_prints(self):
+        integration = [sys.executable, "-B", os.path.join(HERE, "integration.py"), "json"]
+        self.provider("echo '{\"integrationBranches\": [\"caf\\u00e9\"]}'")
+        for folder in ("", self.orc):
+            if folder:
+                self.run_("set", "orchestrator-folder", folder)
+            r, want = self.run_("json"), subprocess.run(integration, env=self.env, capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, want.stdout, ""))
+            self.assertEqual(json.loads(r.stdout)["orchestratorDir"], folder)
+
     def test_clear_turns_it_off(self):
         self.provider("echo '{}'")
         self.run_("set", "orchestrator-folder", self.orc)

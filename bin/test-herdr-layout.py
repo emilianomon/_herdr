@@ -1,5 +1,7 @@
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -127,6 +129,16 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(layout.find(tree, "tabs")["content"], {"mod": "sheet-tabs", "props": {"compact": True}})
         self.assertEqual(list(tree["options"]), ["pane_gaps", "sidebar_button"])  # sheet-tabs still reads it
 
+    def test_a_layout_without_the_shipped_blocks_gets_warnings(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tree = layout.build({"id": "root"})
+        self.assertEqual([c["id"] for c in tree["children"]], ["notices", "t3-limits", "tab-namer", "job-controller", "responsive-controller"])
+        self.assertEqual(out.getvalue().splitlines(), [f"warning: no {what} in layout main; {mod} not set" for what, mod in (
+            ("spaces block of a shipped mod", "herdr-spaces"), ("tabs block of a shipped mod", "herdr-tabs"),
+            ("brand / sidebar-top block of a shipped mod", "herdr-chrome"), ("panel-body stack", "pr-flow"),
+            ("pane frame", "app-link header"), ("sheet / panel / task-view", "containers"))])
+
     def test_patches_of_removed_nodes_are_dropped(self):
         source = sheet_layout()
         source["options"]["helpers"]["set"] = {"folded": {"agents": {"hidden": True}}}
@@ -159,22 +171,6 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual([c["id"] for c in layout.find(tree, "main")["children"]], ["task-view"])
         self.assertEqual(layout.find(tree, "task-view")["content"]["pane"]["header"]["content"], {"mod": "app-link"})
         self.assertEqual(layout.find(tree, "jobs")["content"], {"mod": "herdr-jobs"})
-        # The Browser panel (added and removed): an old "browser" child is dropped, a stack left on it shows PR.
-        old = source_layout()
-        old_body = layout.find(old, "panel-body")
-        old_body["children"].append({"id": "browser", "type": "block", "content": {"mod": "browser-tabs"}})
-        old_body["active"] = "browser"
-        tree = layout.build(old, "/workspace")
-        self.assertIsNone(layout.find(tree, "browser"))
-        self.assertEqual(layout.find(tree, "panel-body")["active"], "pr")
-        # The Board (removed): an old "board" child is dropped, a stack left on it shows PR.
-        old = source_layout()
-        old_body = layout.find(old, "panel-body")
-        old_body["children"].append({"id": "board", "type": "block", "content": {"mod": "herdr-board", "props": {"view": "panel"}}})
-        old_body["active"] = "board"
-        tree = layout.build(old, "/workspace")
-        self.assertIsNone(layout.find(tree, "board"))
-        self.assertEqual(layout.find(tree, "panel-body")["active"], "pr")
         self.assertEqual(layout.find(tree, "notes")["content"], {"mod": "space-notes"})  # SPACE NOTES
         # PANEL VIEWS: the contained Review and Questions
         self.assertEqual(layout.find(tree, "review")["content"], {"mod": "git-graph", "props": {"role": "review", "view": "panel"}})
@@ -192,6 +188,45 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(layout.find(tree, "notices")["content"], {"mod": "herdr-notices"})
         self.assertEqual(layout.find(tree, "brand")["content"], {"mod": "herdr-chrome"})  # RESUME LIMITED BUTTON
         self.assertEqual(layout.find(tree, "footer")["content"], {"mod": "workspace-chrome", "props": {"footer": True}})
+
+    def test_every_block_is_written_whole_and_in_order(self):
+        def block(node_id, mod, px=None, **props):
+            return json.dumps({"id": node_id, "type": "block", **({"size": {"px": px}} if px else {}),
+                               "content": {"mod": mod, **({"props": props} if props else {})}})
+        ours = {
+            "sidebar-lists": [block("notices", "herdr-notices", 33), block("t3-limits", "t3-limits", 33, node="t3-limits")],
+            "sidebar": [block("tab-namer", "tab-namer", 1), block("job-controller", "herdr-jobs", 1, mode="controller"),
+                        block("responsive-controller", "herdr-responsive", 1)],
+            "panel-body": [block("pr", "pr-flow", mine=True, workspace="/workspace"), block("notes", "space-notes"),
+                           block("review", "git-graph", role="review", view="panel"), block("questions", "herdr-questions", view="panel"),
+                           block("feedbacks", "herdr-feedbacks", view="panel"), block("jobs", "herdr-jobs")],
+            "work": [block("mem-guard", "mem-guard", 1), block("notes-controller", "space-notes", 1, mode="controller"),
+                     block("push-runner", "git-graph", 1, role="push-runner"), block("rotation-runner", "t3-limits", 1, role="rotation-runner"),
+                     block("responsive-controller-work", "herdr-responsive", 1, host="work")],
+        }
+        for source in (source_layout(), sheet_layout()):
+            tree = layout.build(source, "/workspace")
+            for again in (tree, layout.build(tree, "/workspace")):
+                shipped = {c["id"]: c for c in layout.find(source, "sidebar")["children"] + layout.find(source, "work")["children"]}
+                for parent, blocks in ours.items():
+                    children = layout.find(again, parent)["children"]
+                    self.assertEqual([json.dumps(c) for c in children[-len(blocks):]], blocks)
+                    self.assertLessEqual({c["id"] for c in children[:-len(blocks)]}, {*shipped, "spaces"}, parent)
+
+    def test_blocks_of_removed_panels_are_dropped(self):
+        for name, shown in (("files", "pr"), ("changes", "pr"), ("graph", "pr"), ("browser", "pr"), ("board", "pr"), ("schedules", "jobs")):
+            source = source_layout()
+            body = layout.find(source, "panel-body")
+            body["children"].append({"id": name, "type": "block", "content": {"mod": name}})
+            body["active"] = name
+            tree = layout.build(source)
+            self.assertIsNone(layout.find(tree, name))
+            self.assertEqual(layout.find(tree, "panel-body")["active"], shown)
+        source = source_layout()
+        for name in ("t3-limits", "notes-controller", "schedule-controller"):
+            layout.find(source, "sidebar")["children"].append({"id": name, "type": "block", "content": {"mod": name}})
+        self.assertEqual([c["id"] for c in layout.find(layout.build(source), "sidebar")["children"]],
+                         ["brand", "sidebar-lists", "footer", "tab-namer", "job-controller", "responsive-controller"])
 
     def test_preserves_each_size_without_copying_stale_structure(self):
         previous = layout.build(source_layout(), "/old")

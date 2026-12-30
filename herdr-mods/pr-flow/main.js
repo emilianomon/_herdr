@@ -3,7 +3,7 @@ import { v_flex, h_flex, Scrollbar, TextView, v_virtual_list, Switch, InputState
 import { agents, panes, spaces, focused, exec, run, theme, props, settings, shared, setShared, nextCommand, readTextFile, writeTextFile, home, notify, window as appWindow } from "herdr";
 import { createGh, parseRemote, parsePrUrl, runIdFromUrl } from "./gh.js";
 import { createTracker } from "./tracker.js";
-import { readPrContext, findPr, performPrAction } from "./pr.js";
+import { readPrContext, findPr, performPrAction, sharedAccounts } from "./pr.js";
 import { translator, relative, effectiveLang } from "./i18n.js";
 import { facts, steps, openThreads, logTail, flowLine, flowRows, jobSteps, issueState, issueLabel, orgsOf, byOrgs, byMine, STATE_FILTERS, hasState, byStates, owners, byQuery, fixNeed, fixPrompt } from "./present.js";
 import { parseDiff } from "./diff.js";
@@ -23,7 +23,6 @@ const MOD = "pr-flow";
 const VIEW_KEY = "pr-flow.view";
 const LANG_KEY = "pr-flow.lang";
 const TICK_MS = 30000; // _herdr: 30 s (upstream 5 s), less background load
-const ACCOUNTS_KEY = "pr-flow.accounts";
 const OPEN_KEY = "pr-flow.open"; // _herdr: open PR count, read by herdr-tabs for the PR button badge
 const BRANCHES_KEY = "pr-flow.branches"; // _herdr: open PRs by repo + branch, read by the right-click "Open PR" items (hover-summary.js rowActions)
 const SHOW_KEY = "pr-flow.show"; // _herdr: { url, at } of the PR the "show" command opens (right-click "Open PR")
@@ -35,15 +34,8 @@ const fixTip = (card) => {
   const what = n.ci && n.conflict ? "fixes the conflicts and the CI failure" : n.conflict ? "fixes the conflicts" : "fixes this CI failure";
   return n.conflict ? `Start an Orchestrator that plans the merge of ${target}, merges it in, ${what} (no commits)` : `Start an Orchestrator that ${what} (no commits)`;
 };
-// _herdr: which gh account reads which owner, shared so the viewer pane uses it too.
-const sharedAccounts = {
-  get: (owner) => (shared(ACCOUNTS_KEY) ?? {})[owner] ?? null,
-  set: (owner, login) => setShared(ACCOUNTS_KEY, { ...(shared(ACCOUNTS_KEY) ?? {}), [owner]: login }),
-};
-// _herdr: the GitHub repos of the folders in the workspace (workspaceDir).
-const WORKSPACE_REPOS = 'for d in "$1"/*/; do git -C "$d" --no-optional-locks remote get-url origin 2>/dev/null; done';
 const ownerKey = (card) => String(card.repo).split("/")[0];
-// _herdr: each workspace folder with its origin ("<dir>\t<url>"), for the viewer's VS Code icon.
+// _herdr: each folder in the workspace (workspaceDir) with its origin ("<dir>\t<url>").
 const WORKSPACE_FOLDERS = 'for d in "$1"/*/; do printf "%s\\t%s\\n" "${d%/}" "$(git -C "$d" --no-optional-locks remote get-url origin 2>/dev/null)"; done';
 // _herdr: the workspace folder: the layout's props.workspace when set, else the Settings one (the Orchestrator
 // folder's parent unless its provider names another); none: no workspace repos.
@@ -137,19 +129,12 @@ export default class PrFlow extends View {
       if (isPhone()) cx.timer.after(0, () => this.zoomViewer()); // _herdr: RESPONSIVE MODES
       return;
     }
-    this.scanFolders().catch(() => {}); // _herdr: warm the folder map of the viewer's VS Code icon (~0.5 s)
-
     this.gh = createGh(exec, sharedAccounts);
     this.tracker = createTracker({
       gh: this.gh,
       // _herdr: redraw after each batch of PR refreshes (this.liveCx = the running tick's / refresh's cx).
       onProgress: () => { this.publishOpen(); this.liveCx?.notify(); },
-      workspaceRepos: async () => {
-        const ws = workspaceDir();
-        if (!ws) return [];
-        const r = await exec("sh", ["-c", WORKSPACE_REPOS, "sh", ws]);
-        return [...new Set(String(r.stdout).split("\n").map(parseRemote).filter(Boolean))];
-      },
+      workspaceRepos: () => this.scanFolders(),
       settings: {
         pollMs: Math.max(10_000, Number(p.poll_seconds) * 1000 || 30_000),
         ciWaitMs: parseDuration(p.ci_wait, 120_000),
@@ -289,17 +274,21 @@ export default class PrFlow extends View {
     return known[0] ?? null;
   }
 
-  // _herdr: owner/repo (lower case) -> the workspace folders with that origin.
+  // _herdr: the GitHub repos of the workspace folders; this.folders: owner/repo (lower case) -> the folders with that
+  // origin, for the viewer's VS Code icon.
   async scanFolders() {
     const ws = workspaceDir();
-    if (!ws) return;
-    const r = await exec("sh", ["-c", WORKSPACE_FOLDERS, "sh", String(ws)]);
-    const folders = new Map();
+    if (!ws) return [];
+    const r = await exec("sh", ["-c", WORKSPACE_FOLDERS, "sh", ws]);
+    const folders = new Map(), repos = new Set();
     for (const line of String(r.stdout).split("\n")) {
-      const [dir, url] = line.split("\t"), repo = url && parseRemote(url)?.toLowerCase();
-      if (repo) folders.set(repo, [...(folders.get(repo) ?? []), dir]);
+      const at = line.lastIndexOf("\t"), repo = parseRemote(line.slice(at + 1)), key = repo?.toLowerCase();
+      if (!repo) continue;
+      repos.add(repo);
+      folders.set(key, [...(folders.get(key) ?? []), line.slice(0, at)]);
     }
     this.folders = folders;
+    return [...repos];
   }
 
   showLog(card, log) {
@@ -386,11 +375,9 @@ export default class PrFlow extends View {
     ];
   }
 
-  ownerLine(pr, t, extra = (e) => e) {
-    const o = owners(pr);
-    if (!o.label) return null;
-    return extra(h_flex().w_full().gap(5).items_center().text_size(11.5).text_color(t.muted)
-      .child(icon("user", 12, t.dim)).child(div().min_w(0).truncate().child(o.label)));
+  ownerLine(pr, t) {
+    return h_flex().w_full().gap(5).items_center().text_size(11.5).text_color(t.muted)
+      .child(icon("user", 12, t.dim)).child(div().min_w(0).truncate().child(owners(pr).label));
   }
 
   // _herdr: the right-click "Open PR" item (shared SHOW_KEY { url, at }, then command "show"): open that PR's details once
@@ -609,8 +596,7 @@ export default class PrFlow extends View {
 
   // _herdr: the space that holds the PR's work: its agent's space, else the space of a live local pane on its branch
   // in a folder named after its repo (with or without a "-<n>" suffix).
-  spaceFor(card) {
-    const all = spaces();
+  spaceFor(card, all = spaces(), live = panes()) {
     if (card?.agent?.space) {
       const s = all.find((x) => x.id === card.agent.space);
       if (s) return { id: s.id, name: s.name, agent: card.agent };
@@ -621,7 +607,7 @@ export default class PrFlow extends View {
       const base = String(cwd ?? "").replace(/\/+$/, "").split("/").pop().toLowerCase();
       return base === repo.toLowerCase() || base.replace(/-\d+$/, "") === repo.toLowerCase();
     };
-    const pane = panes().find((p) => !String(p.terminal ?? "").includes("/") && p.branch === branch && named(p.cwd));
+    const pane = live.find((p) => !String(p.terminal ?? "").includes("/") && p.branch === branch && named(p.cwd));
     const s = pane && all.find((x) => (x.tabs ?? []).some((tab) => tab.id === pane.tab));
     return s ? { id: s.id, name: s.name, agent: null } : null;
   }
@@ -781,12 +767,12 @@ export default class PrFlow extends View {
   }
 
   groupedRows(cards, t) {
-    const counts = new Map(orgsOf(cards));
+    const counts = new Map(orgsOf(cards)), all = spaces(), live = panes();
     const out = [];
     cards.forEach((c, i) => {
       const owner = ownerKey(c);
       if (i === 0 || ownerKey(cards[i - 1]) !== owner) out.push(this.groupHeader(owner, counts.get(owner), i === 0, t));
-      out.push(this.row(c, i, t));
+      out.push(this.row(c, i, t, c.pr ? this.spaceFor(c, all, live) : null));
     });
     return out;
   }
@@ -878,12 +864,11 @@ export default class PrFlow extends View {
       .children([this.panelClose(t)].filter(Boolean)); // _herdr: RESPONSIVE MODES
   }
 
-  row(card, index, t) {
+  row(card, index, t, space) {
     const tr = this.t, now = Date.now();
     const done = card.pr?.state === "MERGED" && !card.flow?.active;
     const selected = index === this.selected;
     const short = card.repo.split("/")[1];
-    const space = card.pr ? this.spaceFor(card) : null;
     const body = v_flex().id(`pr-${index}`).w_full().flex_none().px(10).py(10).gap(5).rounded(8).cursor_pointer().when(selected, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { this.selected = index; this.selectedUrl = card.url; this.openPr(card.url, cx); });
     if (!card.pr) {
@@ -1015,7 +1000,7 @@ export default class PrFlow extends View {
     if (!card.pr) {
       return v_flex().size_full().child(top).child(div().p(14).text_color(card.error ? t.ansi1 : t.dim).child(card.error ? sanitize(card.error) : tr(this.paused ? "paused" : "loading")));
     }
-    const { pr, agent } = card;
+    const { pr, agent } = card, space = this.spaceFor(card);
     const all = [...steps(card, tr, now), ...flowRows(card, tr, now).map((r) => ({ ...r, run: true }))], threads = openThreads(card), files = pr.files ?? [], log = this.logBlock(card, t);
     const logName = this.logFor(card)?.name;
     return v_flex().size_full().child(top)
@@ -1025,7 +1010,7 @@ export default class PrFlow extends View {
           .child(div().text_size(11.5).text_color(t.dim).child(`${card.repo} #${card.number}`))
           .when(Boolean(owners(pr).label), (e) => e.child(this.ownerLine(pr, t)))
           .child(h_flex().gap(5).items_center().text_size(11.5).text_color(t.muted).child(icon("branch", 12, t.dim)).child(div().min_w(0).truncate().child(`${pr.headRefName} → ${pr.baseRefName}`)))
-          .when(Boolean(this.spaceFor(card)), (e) => e.child(h_flex().pt(2).child(this.spaceChip(this.spaceFor(card), t, "detail")))))
+          .when(Boolean(space), (e) => e.child(h_flex().pt(2).child(this.spaceChip(space, t, "detail")))))
         .when(Boolean(agent), (e) => e.child(div().px(14).pt(12).child(
           h_flex().id("agent").w_full().px(10).h(38).gap(8).items_center().rounded(8).bg(t.raised).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.goToAgent(card))
             .child(agentDot(agent.status, t))

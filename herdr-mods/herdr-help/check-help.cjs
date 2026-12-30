@@ -101,9 +101,9 @@ function render(size) {
 }
 
 test("RESPONSIVE MODES: a 640 px card centered in the 0.96 overlay; desktop unchanged, key column 120", () => {
-  assert.equal(cardWidth(), 640);
   for (const size of [null, { width: 1440, height: 900 }]) {
     const root = render(size);
+    assert.equal(cardWidth(640), 640);
     assert.equal(root.key, "herdr-help-frame");
     assert.deepEqual(root.style.items_center, []);
     const card = root.items[0];
@@ -119,7 +119,7 @@ test("RESPONSIVE MODES: under 480 px the key column is 88; a press beside the ca
   assert.equal(keyColumn(479), 88);
   assert.equal(keyColumn(480), 120);
   const card = render({ width: 390, height: 844 }).items[0];
-  assert.equal(cardWidth(), Math.floor(390 * 0.96));
+  assert.equal(cardWidth(640), Math.floor(390 * 0.96));
   assert.deepEqual(nodes(card).find((n) => n.style.text_color?.[0] === "accent" && n.style.w).style.w, [88]);
   card.handlers.on_mouse_down_out({}, {});
   assert.deepEqual(view.closed, ["ov1"]);

@@ -9,6 +9,32 @@ with open(SCRIPT) as f:
 PANELS = {"cmd-shift-e": "herdr-tabs.toggle-questions", "cmd-shift-r": "herdr-tabs.toggle-review",
           "cmd-shift-f": "herdr-tabs.toggle-feedbacks", "cmd-shift-g": "herdr-tabs.toggle-overseer"}
 OLDER = {"cmd-shift-e": "tab-namer.questions", "cmd-shift-r": "tab-namer.review", "cmd-shift-f": "tab-namer.feedbacks"}
+COMMANDS = {
+    "cmd-shift-o": ("tab-namer.orc-tab",),
+    "cmd-shift-n": ("tab-namer.next-notice",),
+    "cmd-shift-w": ("tab-namer.close-pane", "pane.close"),
+    "cmd-shift-m": ("tab-namer.freeze-mark",),
+    "cmd-shift-r": ("herdr-tabs.toggle-review",),
+    "cmd-shift-e": ("herdr-tabs.toggle-questions",),
+    "cmd-shift-f": ("herdr-tabs.toggle-feedbacks", "tab-namer.file-search"),
+    "cmd-shift-g": ("herdr-tabs.toggle-overseer",),
+    "cmd-shift-t": ("tab-namer.reopen-closed", "tab-namer.agent-tab", "tab-namer.claude-tab"),
+    "cmd-shift-p": ("herdr-tabs.palette", "app.palette", "tab-namer.palette"),
+    "cmd-p": ("mod.open:herdr-picker", "mod.open:picker"),
+    "cmd-/": ("mod.open:herdr-help", "app.help"),
+    "cmd-shift-/": ("mod.open:herdr-help", "app.help"),
+    "cmd-w": ("tab-namer.close-tab", "tab.close"),
+    "ctrl-tab": ("tab-namer.last-tab", "tab.next"),
+    "ctrl-shift-tab": ("tab-namer.prev-tab", "tab.prev"),
+    "cmd-alt-up": ("herdr-spaces.prev", "pane.go:up", "agent.prev", "herdr-agents.prev"),
+    "cmd-alt-down": ("herdr-spaces.next", "pane.go:down", "agent.next", "herdr-agents.next"),
+    "cmd-alt-left": ("herdr-tabs.prev", "pane.go:left", "tab.prev"),
+    "cmd-alt-right": ("herdr-tabs.next", "pane.go:right", "tab.next"),
+    **{f"cmd-ctrl-{way}": (f"pane.go:{way}",) for way in ("up", "down", "left", "right")},
+    "cmd-1": ("herdr-tabs.tab-1", "tab.select:1", "herdr-tabs.board"),
+    **{f"cmd-{n}": (f"herdr-tabs.tab-{n}", f"tab.select:{n}", f"herdr-tabs.tab-{n - 1}") for n in range(2, 10)},
+    "cmd-b": ("herdr-responsive.toggle-sidebar", "layout.toggle:sidebar", "herdr-tabs.board", "tab-namer.toggle-sidebar"),
+}
 with open(os.path.join(os.path.dirname(SCRIPT), "setup-check.sh")) as f:
     CHECK = re.search(r"^  # PANEL KEYS .*?^  done$", f.read(), re.S | re.M).group(0)
 
@@ -30,6 +56,24 @@ class Keys(unittest.TestCase):
 
     def test_a_new_install_gets_the_new_keys_only(self):
         self.assertEqual(self.panels(self.install()[0]), PANELS)
+
+    def test_every_key_gets_its_command_in_this_order(self):
+        g, out = self.install()
+        self.assertEqual(list(g.items()), [(key, command) for key, (command, *_) in COMMANDS.items()])
+        self.assertEqual(out.splitlines(), [f"key {key} -> {command}" for key, command in g.items()])
+
+    def test_shipped_and_older_commands_are_replaced(self):
+        for n in range(1, 4):
+            bound = {key: names[n] for key, names in COMMANDS.items() if len(names) > n}
+            g, out = self.install(bound)
+            self.assertEqual({key: g[key] for key in bound}, {key: COMMANDS[key][0] for key in bound})
+            self.assertNotIn("warning", out)
+
+    def test_another_command_stays_with_a_warning(self):
+        for other in ("tab.new", {"command": "tab.new"}):
+            g, out = self.install({key: other for key in COMMANDS})
+            self.assertEqual(g, {key: other for key in COMMANDS})
+            self.assertEqual(out.splitlines(), [f"warning: {key} already bound to {other}; not changed" for key in COMMANDS])
 
     def test_the_older_keys_move(self):
         for old in (OLDER,

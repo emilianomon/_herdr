@@ -6,7 +6,7 @@ import { checking, exec, shared, setShared, terminals, watchFolder } from "herdr
 import { HERDR_DIR, HERDR_STATE } from "./config.js";
 import { runsAgent } from "./terminal-icon.js";
 import { hasOrchestrator, inOrchestratorHome, refreshSettings } from "./settings.js";
-import { questionsOpen, normLater } from "./questions.js";
+import { toggleQuestions, normLater } from "./questions.js";
 
 export const FEEDBACKS_OPEN = "herdr-feedbacks.open"; // { overlay, seen }: the dialog's flag, as questions.js OPEN
 export const FEEDBACK_CARDS = "herdr-feedbacks.cards"; // { items, at }: the last scan, written only on a change
@@ -19,16 +19,7 @@ const FEEDBACK_TICK_MS = 2000, FEEDBACK_RETRY_MS = 6000, FEEDBACK_BACK_MS = 6000
 
 // Open the Feedbacks dialog (a phone, or a layout with no panel child), or close it when it is open; `api` as
 // questions.js toggleQuestions.
-export function toggleFeedbacks(api) {
-  const flag = questionsOpen(api.shared(FEEDBACKS_OPEN));
-  if (flag) {
-    api.setShared(FEEDBACKS_OPEN, null);
-    if (flag.overlay) api.closeOverlay(flag.overlay);
-    return;
-  }
-  const overlay = api.openOverlay({ mod: "herdr-feedbacks", kind: "dialog", modal: true, ...api.box });
-  api.setShared(FEEDBACKS_OPEN, { overlay: overlay ?? null, seen: Date.now() });
-}
+export const toggleFeedbacks = (api) => toggleQuestions(api, FEEDBACKS_OPEN, "herdr-feedbacks");
 
 export const feedbackDrafts = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 export function withDraft(store, id, text) {

@@ -296,7 +296,7 @@ export default class TabNamer extends View {
         case "next-notice": {
           const first = shownNotices(noticeList(shared(NOTICES)), shared(SORT), noticePlace(spaces(), panes()))[0];
           if (!first) break;
-          try { openNotice(run, panes(), first, spaces(), setShared); }
+          try { openNotice(run, panes(), first); }
           finally { this.notices((list) => dropNotice(list, first.terminal)); }
           break;
         }

@@ -4,7 +4,9 @@
 // maps "<verb> <args>" to the JSON a fake provider answers (providerJson). The values are neutral examples (project
 // "acme"), never the values of a real workspace.
 "use strict";
+const fs = require("fs");
 const path = require("path");
+const vm = require("vm");
 
 function withHelpers(values) {
   const homes = values.ORC_HOMES ?? [];
@@ -49,13 +51,22 @@ exports.element = (asset = null) => {
       else if (key === "id") node.key = args[0];
       else if (["child", "trigger", "content"].includes(key)) node.items.push(args[0]);
       else if (key === "children") node.items.push(...args[0]);
-      else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
+      else if (key.startsWith("on_")) {
+        node.handlers[key] = args.at(-1);
+        if (typeof args[0] === "string") node.handlers[`${key}:${args[0]}`] = args.at(-1);
+      }
       else node.style[key] = args;
       return proxy;
     };
   } });
   return proxy;
 };
-const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? []).flatMap(nodes)];
+const nodes = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? node.children ?? []).flatMap(nodes)];
 exports.nodes = nodes;
-exports.find = (root, key) => nodes(root).find((node) => node.key === key) ?? null;
+exports.spaceSquare = (context) => {
+  const source = fs.readFileSync(path.join(__dirname, "space-icon.js"), "utf8").replace(/^import .*$|^export \{.*$/gm, "").replace(/^export /gm, "");
+  return Object.assign(context, vm.runInContext(`((HERDR_DIR) => { ${source}\nreturn { spaceColor, keepSpaceColors, spaceAvatar }; })("")`, context));
+};
+exports.squares = (root) => nodes(root).filter((n) => n.style?.size?.[0] === 18 || n.style?.w?.[0] === 18)
+  .map((n) => (n.asset ? [n.asset] : [n.style.bg[0], ...n.items]));
+exports.find = (root, key) => nodes(root).find((node) => node.key === key || node.id === key) ?? null;

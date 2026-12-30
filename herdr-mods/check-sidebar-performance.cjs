@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { integration } = require("./integration-fixture.cjs");
+const { integration, nodes: tree, find: pick, squares } = require("./integration-fixture.cjs");
 const { execFile, execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -118,8 +118,6 @@ test("space-less terminals are one linear pass, with no parent walk", () => {
 });
 
 // _herdr RESPONSIVE MODES (references/responsive.md): the Spaces list in phone mode and in a narrow list.
-const tree = (node) => !node || typeof node !== "object" ? [] : [node, ...(node.items ?? []).flatMap(tree)];
-const pick = (root, key) => tree(root).find((n) => n.key === key) ?? null;
 const words = (node) => tree(node).flatMap((n) => (n.items ?? []).filter((x) => typeof x === "string"));
 const cx = { stop_propagation() {}, notify() {} };
 const fresh = () => { const m = workspace(0); m.spacesList.follow.viewport = 10000; return m; };
@@ -347,6 +345,7 @@ test("worktree rows: a linked worktree sits under the first row of its main chec
     const drawn = tree(g.list.render()).filter((n) => /^space-(tree|plain|sub|main|second)$/.test(n.key));
     assert.deepEqual(drawn.map((n) => n.key), ["space-plain", "space-sub", "space-tree", "space-second", "space-main"]);
     assert.deepEqual(drawn.map((n) => tree(n).some((x) => x.asset === "mods/workspace-chrome/branch.svg")), [false, false, true, true, false]);
+    assert.deepEqual(drawn.map((n) => squares(n).length), [1, 1, 0, 0, 1]);
     g.leave("sub");
     assert.deepEqual(g.order(), ["plain", "main", "tree ├─", "second └─"]);
     g.leave("main");

@@ -38,9 +38,10 @@ export class Overseer {
     } catch (e) { this.log(`notes view: ${String(e?.message ?? e)}`); }
     if (this.running || (!ORCHESTRATOR_DIR && !terminal)) return;
     this.worked ||= all.some((t) => t.address !== terminal && t.status === "working");
+    if (terminal ? now - this.ranAt < RUN_MS : now < this.nextAt) return;
     const sig = this.signature(all, terminal);
     const due = (this.waiting && now >= this.againAt) || (this.lookAt > 0 && this.worked && now >= this.lookAt);
-    if (terminal ? (sig === this.told && !due) || now - this.ranAt < RUN_MS : now < this.nextAt) return;
+    if (terminal && sig === this.told && !due) return;
     this.run(sig, now);
   }
 
@@ -48,9 +49,10 @@ export class Overseer {
   // and whether it waits; and its own turn, so the state keeps the session it is in now (a /clear starts another).
   signature(all, terminal) {
     const local = all.filter((t) => t.state === "live" && !t.address.includes("/") && t.address !== terminal && runsAgent(t));
-    const { leads } = questionOwners(all);
+    const sp = spaces();
+    const { leads } = questionOwners(all, undefined, sp);
     return JSON.stringify([ORCHESTRATOR_DIR, terminal, all.find((t) => t.address === terminal)?.turn ?? null,
-      spaces().filter((s) => !s.machine).map((s) => [s.id, s.name]),
+      sp.filter((s) => !s.machine).map((s) => [s.id, s.name]),
       local.map((t) => [t.address, leads(t.address) ? t.turn ?? null : null, t.status === "blocked"])]);
   }
 

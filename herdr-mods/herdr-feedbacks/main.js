@@ -14,13 +14,13 @@
 // PANEL VIEWS: contained only, as Questions (panel-body child "feedbacks", props.view "panel"); the dialog is for a phone
 // and a layout with no panel child. The Feedbacks button in the tab bar (herdr-tabs) opens it. Source:
 // _herdr/herdr-mods/herdr-feedbacks, installed by bin/tab-namer-install.sh.
-import { View, div, image } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, theme, shared, setShared, exec, props, closeOverlay } from "herdr";
 import { terminalIcon, displayProgram } from "./terminal-icon.js";
 import { spacePriorities } from "./tab-pins.js";
 import { openNotice } from "./notices.js";
-import { spaceIcon } from "./space-icon.js";
+import { spaceIcon, spaceColor, spaceAvatar } from "./space-icon.js";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js";
 import { copyShown, panelRoot, panelCopyClose, panelCloseButton, closePanel, wantsFocus, focusLater } from "./responsive.js";
 import { BEAT_MS, questionsOpen, groupItems, keepHead, flatItems, moveCursor, jumpItem, keepCursor, edgeLine, textBeforeEnter, age, tabOf,
@@ -32,12 +32,6 @@ const MOD = "herdr-feedbacks";
 const PENDING_MS = 2000; // this copy's own write counts until the shared state reads it back, at most this long
 const SENDING_DIM = "#0000008c";
 const parse = (text) => { try { return JSON.parse(text ?? "null"); } catch { return null; } };
-// The space colors of the Spaces list (herdr-spaces MARK, shared `space.colors`, default ansi6): the letter avatar.
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-const spaceColor = (t, s) => {
-  const c = (shared("space.colors") ?? {})[s?.id] ?? "ansi6";
-  return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
-};
 
 export default class Feedbacks extends View {
   init(_props, cx) {
@@ -270,7 +264,7 @@ export default class Feedbacks extends View {
     if (item.gone) return;
     this.closeSelf();
     if (this.inPanel && props()?.panelOverlay) closePanel(); // PANEL OVERLAY: the card goes with the terminal shown
-    openNotice(run, panes(), { terminal: item.terminal }, spaces(), setShared);
+    openNotice(run, panes(), { terminal: item.terminal });
   }
 
   keyDown(e, cx, flat) {
@@ -372,12 +366,8 @@ export default class Feedbacks extends View {
   groupHeader(t, g) {
     const s = (g.space && this.spaceById.get(g.space)) || null;
     const name = s?.name || g.name;
-    const icon = s ? spaceIcon(s, this.allPanes) : null;
-    const avatar = icon ? image(icon).w(18).h(18).flex_none().rounded(5)
-      : h_flex().size(18).flex_none().rounded(5).bg(spaceColor(t, s)).items_center().justify_center()
-        .text_size(10.5).font_bold().text_color("#ffffff").child([...(name ?? "")][0]?.toUpperCase() ?? "?");
     return h_flex().id(`fgroup-${g.key}`).flex_none().gap(8).pt(4).items_center()
-      .child(avatar)
+      .child(spaceAvatar(spaceIcon(s, this.allPanes), name, () => spaceColor(t, s)))
       .child(div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(name))
       .when(g.priority <= 5, (el) => el.child(div().flex_none().px(5).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(`P${g.priority}`)))
       .child(div().flex_1().h(1).bg(t.border));

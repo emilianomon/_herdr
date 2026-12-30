@@ -2,7 +2,7 @@
 // the Review dialog fits the window (RESPONSIVE MODES, fitDialog() of responsive.js, loaded for real) with the space's
 // chat (REVIEW CHAT, review-chat.js, loaded for real).
 const assert = require("node:assert/strict");
-const { integration } = require("../integration-fixture.cjs");
+const { integration, element } = require("../integration-fixture.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -13,23 +13,76 @@ const strip = (file) => fs.readFileSync(path.join(__dirname, file), "utf8")
 
 const m = { size: null, overlays: [], closed: [], priorities: new Map(), set: [] };
 const ctx = vm.createContext({
-  View: class {}, props: () => ({ tab: "space", target: { id: "s1" }, overlay: "ov1" }),
+  View: class {}, div: element, svg: element, v_flex: element, h_flex: element, props: () => ({ tab: "space", target: { id: "s1" }, overlay: "ov1" }),
   closeOverlay: (id) => m.closed.push(id), openOverlay: (o) => m.overlays.push(o), run() {}, keys: () => [],
   terminals: () => m.terminals ?? [], spaces: () => [], panes: () => [], exec: async (...a) => (m.exec ? m.exec(...a) : { code: 1 }), theme: () => ({}),
   focused: () => null, ...integration("/w/_herdr"),
-  closePane() {}, closeTab() {}, closeSpace() {},
-  // SPACE PRIORITIES and RIGHT-CLICK ACTIONS (./tab-pins.js, ./hover-summary.js), stubbed.
+  closePane() {}, closeSpace() {},
+  // SPACE PRIORITIES (./tab-pins.js), stubbed.
   PRIORITIES: [1, 2, 3, 4, 5], spacePriorities: () => m.priorities, setSpacePriority: (space, p) => m.set.push([space.id, p]),
-  rowActions: async () => null, rowActionItems: () => [], rowOrc: () => null,
   layout: () => ({ id: "root", children: [] }), settings: () => ({ zoom: 1 }), shared: (k) => m.shared?.[k] ?? null, setShared: (k, v) => { (m.shared ??= {})[k] = v; },
   window: Object.assign(() => ({ platform: "macos" }), { viewport_size: () => m.size }),
 });
 vm.runInContext(strip("../responsive.js"), ctx);
 vm.runInContext(strip("../terminal-icon.js"), ctx);
 vm.runInContext(strip("../review-chat.js"), ctx);
+vm.runInContext(strip("../hover-summary.js"), ctx);
 const Menu = vm.runInContext(`${strip("main.js").replace("class Menu extends View", "class Menu")}\nglobalThis.items = items;\nMenu`, ctx);
 
 const plain = (v) => JSON.parse(JSON.stringify(v));
+
+function open(props, actions = []) {
+  ctx.props = () => ({ ...props, overlay: "ov1" });
+  const menu = Object.assign(new Menu(), { at: 0, actions, handle: {} });
+  const rows = menu.render({}).items.map((group) => ({ line: group.items.length > 1, row: group.items.at(-1) }));
+  const label = ({ row }) => row.items[1].items[0];
+  return { rows: rows.map((r) => [r.line, r.row.items[0].asset.match(/([^/]+)\.svg$/)[1], label(r), r.row.items[2].items[0]]),
+    choose: (text) => rows.find((r) => label(r) === text).row.handlers.on_click({}, {}) };
+}
+
+test("the terminal menu: pane items only for a terminal in a tab, the right-click switch, Send back for a kept sub-agent", () => {
+  const { panes, run, closePane, keys } = ctx, ran = [], target = { pane: "p1", terminal: "t1" };
+  Object.assign(ctx, { panes: () => [{ pane: "p1" }], run: (...a) => ran.push(plain(a)), closePane: (id) => ran.push(["closePane", id]),
+    keys: () => [{ section: "global", action: "pane.split:right", keys: "cmd-d" }, { section: "global", action: "pane.zoom", keys: "cmd-z" }, { section: "other", action: "pane.rename", keys: "r" }] });
+  m.terminals = [{ address: "t1", parent: "t0" }, { address: "t0", name: "lead" }];
+  try {
+    const menu = open({ tab: "pane", target });
+    assert.deepEqual(menu.rows, [[false, "square-pen", "Rename", ""], [false, "panel-right", "Split right", "cmd-d"], [false, "panel-bottom", "Split down", ""],
+      [false, "square", "Zoom", "cmd-z"], [false, "terminal", "Send right-clicks to pane", ""], [false, "terminal", "Send back to lead", ""], [true, "x", "Close pane", ""]]);
+    m.closed = [];
+    for (const [, , text] of menu.rows) menu.choose(text);
+    assert.deepEqual(ran, [["pane.rename", { pane: "p1" }], ["pane.split", { direction: "right", pane: "p1" }], ["pane.split", { direction: "down", pane: "p1" }],
+      ["pane.zoom", { pane: "p1" }], ["terminal.right_click", { terminal: "t1", to: "program" }], ["terminal.park", { terminal: "t1" }], ["closePane", "p1"]]);
+    assert.deepEqual(m.closed, Array(7).fill("ov1"));
+    ctx.panes = () => [];
+    m.terminals = [{ address: "t1", labels: { "herdr.right-click": "program" } }];
+    const alone = open({ tab: "pane", target });
+    assert.deepEqual(alone.rows.map((r) => r[2]), ["Use Herdr right-click menu"]);
+    alone.choose("Use Herdr right-click menu");
+    assert.deepEqual(ran.at(-1), ["terminal.right_click", { terminal: "t1", to: "menu" }]);
+  } finally {
+    Object.assign(ctx, { panes, run, closePane, keys });
+    m.terminals = [];
+  }
+});
+
+test("the space menu's icons, and its lines after the actions, after Review, before the priorities and before Close", () => {
+  const { spaces, closeSpace } = ctx, closed = [], actions = [{ label: "Go to x", icon: "mods/herdr-tabs/crown.svg", run() {} }, { label: "Open app", icon: "mods/x/link.svg", run() {} }];
+  const lines = (id, own) => open({ tab: "space", target: { id } }, own).rows.map(([line, icon, label]) => `${line ? "- " : ""}${label} (${icon})`);
+  ctx.spaces = () => [{ id: "s1", name: "[acme1] x" }, { id: "r1", name: "remote", machine: "box" }];
+  m.priorities = new Map([["s1", 2]]);
+  try {
+    assert.deepEqual(lines("s1", actions), ["Go to x (crown)", "Open app (link)", "- Review (git-compare)", "- Rename (square-pen)",
+      "- P1 (layers)", "P2 (check)", "P3 (layers)", "P4 (layers)", "P5 (layers)", "No priority (minus)", "- Close (x)"]);
+    assert.deepEqual(lines("r1"), ["Rename (square-pen)", "- Close (x)"]);
+    ctx.closeSpace = (id) => closed.push(id);
+    open({ tab: "space", target: { id: "s1" } }).choose("Close");
+    assert.deepEqual(closed, ["s1"]);
+  } finally {
+    Object.assign(ctx, { spaces, closeSpace });
+    m.priorities = new Map();
+  }
+});
 
 // SPACE PRIORITIES: a local space's menu lists P1 ... P5 (the current one checked) and "No priority" once one is set.
 test("a local space's menu sets and clears its priority; a remote space has no priority items", () => {
@@ -165,13 +218,15 @@ test("the Review opens at once with the card; a listed chat is confirmed first",
 test("the space menu waits for its actions, then drops a late answer", async () => {
   ctx.spaces = () => [{ id: "s1", name: "[acme1] x" }];
   ctx.props = () => ({ tab: "space", target: { id: "s1" }, overlay: "ov1" });
-  let answer, timer;
-  ctx.rowActions = () => new Promise((r) => { answer = r; });
+  let answer, timer, asked, wait;
+  ctx.rowActions = (...args) => { asked = args; return new Promise((r) => { answer = r; }); };
   ctx.rowActionItems = (a) => (a ? [{ key: "orc", label: "Go to x", icon: "i", run() {} }] : []);
   const menu = Object.create(Menu.prototype);
   const jobs = [];
-  menu.init({}, { focus_handle: () => ({ focus() {} }), spawn: (fn) => jobs.push(fn({ notify() {} })), timer: { after: (_ms, fn) => { timer = fn; } } });
+  menu.init({}, { focus_handle: () => ({ focus() {} }), spawn: (fn) => jobs.push(fn({ notify() {} })), timer: { after: (ms, fn) => { wait = ms; timer = fn; } } });
   assert.equal(menu.actions, null);
+  assert.deepEqual(plain(asked.slice(0, 2)), ["space:s1", "s1"]);
+  assert.equal(wait, 400);
   const closed = m.closed.length;
   menu.choose(0);
   assert.equal(m.closed.length, closed); // nothing chosen while reading
@@ -182,4 +237,9 @@ test("the space menu waits for its actions, then drops a late answer", async () 
   answer({ orc: {} });
   await Promise.all(jobs);
   assert.deepEqual(plain(menu.actions.map((a) => a.label)), ["Go to x"]); // the late answer is dropped
+  ctx.spaces = () => [{ id: "s1", name: "remote", machine: "box" }];
+  ctx.rowActions = () => assert.fail("a remote space has none");
+  const remote = Object.create(Menu.prototype);
+  remote.init({}, { focus_handle: () => ({ focus() {} }), spawn: (fn) => fn({ notify() {} }), timer: { after() {} } });
+  assert.deepEqual(plain(remote.actions), []);
 });

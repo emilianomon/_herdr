@@ -11,31 +11,19 @@
 // with Ctrl, a forwarded step); with none by 500 ms the press was a quick tap.
 // Source: _herdr/herdr-mods/tab-switcher, installed by bin/tab-namer-install.sh.
 import { terminalIcon, isOrchestratorTerminal, displayProgram, isAgentPane } from "./terminal-icon.js";
-import { View, div, image } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
 import { spaces, panes, run, theme, props, closeOverlay, shared, setShared } from "herdr";
-import { spaceIcon } from "./space-icon.js";
-import { viewport } from "./responsive.js"; // RESPONSIVE MODES
+import { spaceIcon, spaceColor, spaceAvatar } from "./space-icon.js";
+import { cardWidth } from "./responsive.js"; // RESPONSIVE MODES
 
 const HOLD_MS = 500;
 const ROW = 34, MAX_ROWS = 12;
 // RESPONSIVE MODES: the overlay is 0.96 of the window (mod.json); the card is 520 px at most, centered, so a 360-480 px
 // window still fits it. A press beside the card closes the switcher with no switch.
-const CARD = 520, SHARE = 0.96;
-function cardWidth() {
-  const v = viewport();
-  return v ? Math.min(CARD, Math.floor(v.width * SHARE)) : CARD;
-}
+const CARD = 520;
 const STEP = "tab-switcher.step", CLOSED = "tab-switcher.closed", HISTORY = "tab-namer.history";
-
-// Space letter colors: the same as the picker (shared "space.colors"; a new space gets a theme color).
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-function spaceColor(t, p) {
-  if (p.name === "~") return t.dim;
-  const c = (shared("space.colors") ?? {})[p.id] ?? "ansi6";
-  return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
-}
 
 export default class TabSwitcher extends View {
   init(_props, cx) {
@@ -113,12 +101,6 @@ export default class TabSwitcher extends View {
     return div().w(12).flex_none().text_color(t[st] ?? t.dim).child(st === "blocked" || st === "done" ? "●" : "");
   }
 
-  name(tab) {
-    if (!/^tb\d+$/.test(tab.name ?? "")) return tab.name;
-    const p = panes().find((x) => x.tab === tab.id && isAgentPane(x)) ?? panes().find((x) => x.tab === tab.id);
-    return displayProgram(p).name || "Terminal";
-  }
-
   render() {
     beginSpinners(this.spin); // _herdr
     const t = theme();
@@ -151,17 +133,14 @@ export default class TabSwitcher extends View {
       if (!tabPanes.has(pane.tab)) tabPanes.set(pane.tab, []);
       tabPanes.get(pane.tab).push(pane);
     }
-    const avatar = (w) => {
-      const icon = spaceIcon(w, ps);
-      if (icon) return image(icon).w(18).h(18).flex_none().rounded(5);
-      return h_flex().size(18).flex_none().rounded(5).bg(spaceColor(t, w)).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...(w.name ?? "")][0]?.toUpperCase() ?? "?");
-    };
+    const avatar = (w) => spaceAvatar(spaceIcon(w, ps), w.name, () => (w.name === "~" ? t.dim : spaceColor(t, w)));
     // The visible window of rows keeps the selection in view.
     const n = this.rows.length, shown = Math.min(n, MAX_ROWS);
     const first = Math.max(0, Math.min(this.at - Math.floor(shown / 2), n - shown));
     const row = ({ tab, space }, i) => {
       const on = i === this.at, here = tab.active && space.active;
       const pane = iconPanes.get(tab.id);
+      const name = /^tb\d+$/.test(tab.name ?? "") ? displayProgram(pane).name || "Terminal" : tab.name;
       // The crown for a tab with any Orchestrator pane (ORCHESTRATOR BY CHILDREN), drawn with that pane's icon.
       const orcPane = isOrchestratorTerminal(pane, tab) ? pane : (tabPanes.get(tab.id) ?? []).find((p) => isOrchestratorTerminal(p, tab));
       const crown = orcPane ? terminalIcon(displayProgram(orcPane), 14, t.foreground, true) : null;
@@ -170,12 +149,12 @@ export default class TabSwitcher extends View {
         .on_click(() => this.go(i))
         .child(avatar(space))
         .when(Boolean(crown), el => el.child(crown))
-        .child(div().flex_1().truncate().text_color(t.foreground).when(on, (d) => d.font_semibold()).child(this.name(tab)))
+        .child(div().flex_1().truncate().text_color(t.foreground).when(on, (d) => d.font_semibold()).child(name))
         .when(here, (el) => el.child(div().text_size(11).text_color(t.dim).child("here")))
         .child(div().max_w(150).truncate().text_size(11).text_color(t.dim).child(space.name))
         .child(this.glyph(t, tab.status));
     };
-    const narrowCard = cardWidth() < CARD;
+    const narrowCard = cardWidth(CARD) < CARD;
     return root.child(
       v_flex().id("tab-switcher-card").w_full().max_w(CARD).py(6).gap(2).bg(t.popover).border_1().border_color(t.border).rounded_lg().shadow_lg().overflow_hidden().text_size(13)
         .on_mouse_down_out(() => this.dismiss())

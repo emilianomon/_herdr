@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import datetime as dt
 import fcntl
+import functools
 import importlib.util
 import json
 import os
@@ -266,11 +267,6 @@ def load_agent():
     return module
 
 
-def run_profile(job):
-    """The job's own harness, model and effort: usage never switches it (AGENTS.md, NO AUTO HARNESS SWITCH)."""
-    return {"profile_settings": {"harness": job["harness"], "model": job["model"], "effort": job.get("effort", "")}}
-
-
 def append_run(runtime, run):
     runtime.setdefault("history", []).append(run)
     active = [r for r in runtime["history"] if r["id"] == runtime.get("active")]
@@ -304,7 +300,10 @@ class Store:
             job.pop("fallback", None)  # removed (NO AUTO HARNESS SWITCH); the next save drops it
         self.state = read(STATE, {"jobs": {}})
         self.saved_state = json.dumps(self.state, sort_keys=True)
-        self.agent = load_agent()
+
+    @functools.cached_property
+    def agent(self):
+        return load_agent()
 
     def persist(self):
         current = json.dumps(self.state, sort_keys=True)
@@ -418,14 +417,15 @@ class Store:
             raise ValueError(retired(job) + ": edit the job to another harness")
         if runtime.get("active"):
             raise ValueError("Job already has an active run")
-        run = {"id": str(uuid.uuid4()), "at": when, "started": time.time(), "status": "starting",
-               "config": dict(job), **run_profile(job)}
+        launch = self.agent.start
+        run = {"id": str(uuid.uuid4()), "at": when, "started": time.time(), "status": "starting", "config": dict(job),
+               "profile_settings": {"harness": job["harness"], "model": job["model"], "effort": job.get("effort", "")}}
         runtime["active"] = run["id"]
         append_run(runtime, run)
         runtime.pop("pending", None)
         self.persist()
         try:
-            self.agent.start(job, runtime, run)
+            launch(job, runtime, run)
             run["status"] = "awaiting-status"
         except Exception as error:
             run["status"] = "needs-review"
@@ -436,8 +436,9 @@ class Store:
         for job in self.registry["jobs"]:
             runtime = self.state["jobs"].get(job["id"], {})
             if runtime.get("active"):
+                agent = self.agent
                 try:
-                    self.agent.reconcile(job, runtime)
+                    agent.reconcile(job, runtime)
                 except Exception as error:
                     for record in runtime.get("history", []):
                         if record["id"] == runtime["active"]:
@@ -584,9 +585,7 @@ def flag_job(store, args, old=None):
     prompt = Path(args.prompt_file).expanduser().read_text() if args.prompt_file else args.prompt
     if old and args.harness and args.harness != old["harness"] and not args.model:
         raise ValueError("Changing the harness needs --model too")
-    data = {key: value for key, value in (old or {"permission": "normal", "timeout": 0,
-                                                  "enabled": True, "effort": ""}).items()
-            if key not in ("timing", "created", "folder", "fresh")}
+    data = dict(old or {"permission": "normal", "timeout": 0, "enabled": True, "effort": ""})
     if old and args.model and args.model != old["model"] and args.effort is None:
         data["effort"] = ""
     updates = {"name": args.name, "prompt": prompt, "harness": args.harness,

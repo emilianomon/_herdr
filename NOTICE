@@ -21,7 +21,7 @@ herdr-pr-flow (https://github.com/jjangsky/herdr-pr-flow, MIT License)
   herdr-mods/pr-flow/UPSTREAM.
 
 VS Code's fuzzy scorer (https://github.com/microsoft/vscode, MIT License)
-  herdr-mods/fuzzy.js is a port of fuzzyScorer.ts.
+  herdr-mods/pr-flow/fuzzy.js is a port of fuzzyScorer.ts.
 
 Lucide (https://lucide.dev, ISC License, see LICENSES/lucide-ISC.txt)
   These icons are Lucide icons or drawn after them: herdr-mods/app-link/handoff.svg, link.svg, more.svg;

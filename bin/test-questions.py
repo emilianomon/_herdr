@@ -13,6 +13,7 @@ import questions as Q  # noqa: E402
 
 ORC = "/w/orchestrator"  # the Settings Orchestrator folder of these checks
 Q.S.integration.in_orchestrator_home = lambda p: bool(p) and (p.rstrip("/") == ORC or p.startswith(ORC + "/"))
+Q.S.HC = Q.S.HERDR_APP = "/nonexistent"
 
 RULE = "─" * 80
 

@@ -98,13 +98,109 @@ test("a card click opens its edit form; Run now on the card does not", async () 
   click("job-run-beta");
   await settled();
   assert.equal(panel.form, null);
-  assert.deepEqual(calls.slice(0, 2), [["run", "--id", "beta"], ["list"]]);
+  assert.deepEqual(calls, [["run", "--id", "beta"]]);
   click("job-beta");
   assert.equal(panel.form.original.id, "beta");
   assert.ok(containsText(panel.render(), "Edit job"));
   assert.ok(byId(panel.render(), "job-run-beta"));
   assert.equal(byId(panel.render(), "refresh-context"), null);
   assert.equal(byId(panel.render(), "show-live"), null);
+  click("remove-beta");
+  assert.ok(byId(panel.render(), "remove-confirm-beta"));
+  click("job-run-beta");
+  await settled();
+  assert.equal(byId(panel.render(), "remove-confirm-beta"), null);
+  assert.equal(panel.form.original.id, "beta");
+  assert.deepEqual(calls.filter(([name]) => name === "run"), [["run", "--id", "beta"], ["run", "--id", "beta"]]);
+});
+
+test("a card names the active run, else the missed window, else the last run, however long the history", async () => {
+  const { context, panel, values } = removalFixture();
+  const controller = new context.Panel();
+  const run = (id, status) => ({ id, at: 1, status });
+  const old = Array.from({ length: 30 }, (_, i) => run(`r${i}`, "failed"));
+  const text = async (runtime) => {
+    const data = JSON.parse(JSON.stringify(values["herdr-jobs.data"]));
+    data.jobs[1].runtime = runtime;
+    context.exec = async () => ({ code: 0, stdout: JSON.stringify(data) });
+    let job;
+    controller.refresh({ notify() {}, spawn(fn) { job = fn({ notify() {} }); } });
+    await job;
+    return byId(panel.render(), "job-beta").children[1].raw.children[0];
+  };
+  assert.equal(await text({ history: [...old, run("last", "completed")] }), "Enabled · Last run: Completed");
+  assert.equal(await text({ active: "now", history: [run("now", "working"), ...old, run("last", "skipped")] }), "Enabled · Running");
+  assert.equal(await text({ active: "gone", history: old }), "Enabled · Last run: Failed");
+  assert.match(await text({ pending: 900, history: old }), /^Enabled · Missed window: 1\/1\/1970, 12:15:00\sAM$/);
+  assert.equal(await text({ history: [] }), "Enabled · Never run");
+  assert.equal(await text({}), "Enabled · Never run");
+});
+
+test("Run all and Skip all decide one missed window after the other; an error stops there and stores nothing", async () => {
+  for (const [button, action] of [["run-all", "accept"], ["skip-all", "skip"]]) {
+    const { context, panel, values, jobs, click, events, settled } = removalFixture();
+    for (const job of jobs) job.runtime.pending = 900;
+    jobs.push({ ...jobs[0], id: "gamma", runtime: {} });
+    panel.mode = "missed";
+    const before = values["herdr-jobs.data"], calls = [];
+    const answer = JSON.stringify({ ...before, jobs: jobs.map(job => ({ ...job, runtime: {} })) });
+    let refused = "beta";
+    context.exec = async (_python, [_script, ...args]) => {
+      calls.push(args);
+      return args[2] === refused ? { code: 1, stdout: '{"error":"Job already has an active run"}' } : { code: 0, stdout: answer };
+    };
+    const both = [[action, "--id", "alpha"], [action, "--id", "beta"]];
+    const press = byId(panel.render(), button).handlers.on_click;
+    press(null, events);
+    press(null, events);
+    await settled();
+    assert.deepEqual(calls, both);
+    assert.ok(containsText(panel.render(), "Error: Job already has an active run"));
+    assert.equal(values["herdr-jobs.data"], before);
+    refused = null;
+    calls.length = 0;
+    click(button);
+    await settled();
+    assert.deepEqual(calls, both);
+    assert.equal(containsText(panel.render(), "Error: Job already has an active run"), false);
+    assert.equal(byId(panel.render(), "job-accept-alpha"), null);
+    assert.equal(byId(panel.render(), button).handlers.on_click, undefined, "nothing left to decide");
+  }
+});
+
+test("Save sends the form, shows the new list and closes the form; a refused save keeps the form", async () => {
+  const { context, panel, values, jobs, click, events, settled } = removalFixture();
+  let draws = 0;
+  click("job-beta");
+  await settled();
+  panel.form.inputs.name.set_value("Renamed");
+  panel.preview = [1000];
+  events.notify = () => { draws++; };
+  const before = values["herdr-jobs.data"], calls = [];
+  const list = JSON.stringify({ ...before, revision: 2, jobs: [jobs[0], { ...jobs[1], name: "Renamed" }] });
+  let refused = true;
+  context.exec = async (_python, [_script, ...args]) => {
+    calls.push(args);
+    if (refused) return { code: 1, stdout: '{"error":"Jobs changed. Reload before saving."}' };
+    return { code: 0, stdout: args[0] === "save" ? '{"id":"beta"}' : list };
+  };
+  click("save");
+  await settled();
+  assert.equal(panel.form.inputs.name.value(), "Renamed");
+  assert.ok(containsText(panel.render(), "Error: Jobs changed. Reload before saving."));
+  assert.equal(draws, 1);
+  assert.equal(values["herdr-jobs.data"], before);
+  refused = false;
+  calls.length = 0;
+  click("save");
+  await settled();
+  assert.deepEqual(calls.map(([name]) => name), ["save", "list"]);
+  const sent = JSON.parse(calls[0][2]);
+  assert.deepEqual([calls[0][1], sent.id, sent.name, sent.revision], ["--data", "beta", "Renamed", 1]);
+  assert.equal(panel.form, null);
+  assert.equal(containsText(panel.render(), "Error: Jobs changed. Reload before saving."), false);
+  panel.filter.set_value("");
+  assert.ok(containsText(byId(panel.render(), "job-beta").children[0], "Renamed"));
 });
 
 test("a missed window shows Run and Skip on the card", () => {
@@ -167,6 +263,23 @@ test("remove from the edit form respects active runs and reports backend errors"
   await settled();
   assert.match(panel.error, /Stop the active job first/);
   assert.ok(byId(panel.render(), "remove-cancel-beta"));
+});
+
+test("a check stores its answer only when it differs, its time included, and asks for no redraw of its own", async () => {
+  const { context, values } = removalFixture();
+  const controller = new context.Panel(), writes = [], set = context.setShared, before = JSON.stringify(values["herdr-jobs.data"]);
+  context.setShared = (key, value) => { writes.push(key); set(key, value); };
+  const check = async (checked) => {
+    context.exec = async () => ({ code: 0, stdout: JSON.stringify({ ...JSON.parse(before), checked }) });
+    let job;
+    controller.refresh({ spawn(fn) { job = fn({ notify() { throw new Error("redrawn"); } }); } });
+    await job;
+    return [values["herdr-jobs.data"].checked, writes.splice(0)];
+  };
+  assert.deepEqual(await check(undefined), [undefined, []]);
+  assert.deepEqual(await check(10), [10, ["herdr-jobs.data"]]);
+  assert.deepEqual(await check(10), [10, []]);
+  assert.deepEqual(await check(20), [20, ["herdr-jobs.data"]]);
 });
 
 test("a delayed poll cannot restore a removed job", async () => {
@@ -241,15 +354,12 @@ test("a delayed removal response preserves a newer jobs list", async () => {
   assert.equal(values["herdr-jobs.data"], newer);
 });
 
-test("the form sends no folder and no conversation option", () => {
+test("the form has no folder and no conversation option", () => {
   const { context } = fixture();
-  const job = { id: "j", name: "Job", folder: "/old", fresh: true, prompt: "x", harness: "claude", model: "model-a", effort: "",
-    enabled: true, timing: { kind: "daily", zone: "UTC", time: "09:00" } };
-  assert.equal("folder" in new context.Form({ zone: "UTC", revision: 4, models }, job, () => {}).payload(), false);
-  assert.equal("fresh" in new context.Form({ zone: "UTC", revision: 4, models }, job, () => {}).payload(), false);
   const form = new context.Form({ zone: "UTC", revision: 4, models }, null, () => {});
   assert.equal(byId(form.render(context.theme()), "fresh-false"), null);
   const payload = form.payload();
+  assert.deepEqual(["folder" in payload, "fresh" in payload, payload.enabled], [false, false, true]);
   assert.equal(payload.revision, 4);
   assert.equal(payload.effort, "");
   assert.equal(payload.model, "");

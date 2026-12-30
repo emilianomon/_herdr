@@ -4,18 +4,17 @@
 // account in turn (active first); the one that reads the repo is remembered there. Writes use only that account.
 import { exec, shared, setShared, notify } from "herdr";
 import { acquireOperation, GH_URL_USER } from "./git-operation.js";
+import { ghAs, ghLogins, parseRemote } from "./gh.js";
 import { cheapModel, cheapEffort } from "./models.js"; // _herdr: models.json
 import { INTEGRATION_BRANCHES } from "./settings.js"; // _herdr: INTEGRATION CONTRACT workflow values
 
 const ACCOUNTS_KEY = "pr-flow.accounts";
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
-const WITH_ACCOUNT = 't=$(gh auth token --user "$1") || exit 1; shift; GH_TOKEN="$t" exec gh "$@"';
-
-// owner/name from a GitHub remote URL (https or ssh), else null.
-export function repoSlug(url) {
-  const m = /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(url.trim());
-  return m ? { owner: m[1], slug: `${m[1]}/${m[2]}` } : null;
-}
+// _herdr: which gh account reads which owner, shared so the viewer pane uses it too.
+export const sharedAccounts = {
+  get: (owner) => (shared(ACCOUNTS_KEY) ?? {})[owner] ?? null,
+  set: (owner, login) => setShared(ACCOUNTS_KEY, { ...(shared(ACCOUNTS_KEY) ?? {}), [owner]: login }),
+};
 
 // The main branch and the PR base for `branch`, from the origin refs. null base = no PR from this branch.
 export async function baseFor(root, branch) {
@@ -28,29 +27,18 @@ export async function baseFor(root, branch) {
   return { main, base: INTEGRATION_BRANCHES.find((b) => refs.includes(b)) ?? main };
 }
 
-const accounts = () => shared(ACCOUNTS_KEY) ?? {};
-const remember = (owner, login) => setShared(ACCOUNTS_KEY, { ...accounts(), [owner]: login });
-const as = (login, args) => (login ? exec("sh", ["-c", WITH_ACCOUNT, "sh", login, ...args]) : exec("gh", args));
 const out = (r, what) => { if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh ${what} failed`); return r.stdout; };
-
-async function logins() {
-  const r = await exec("gh", ["auth", "status", "--json", "hosts"]).catch(() => null);
-  try {
-    return (JSON.parse(String(r?.stdout ?? "{}")).hosts?.["github.com"] ?? [])
-      .filter((a) => a.state === "success").sort((a, b) => Number(b.active) - Number(a.active)).map((a) => a.login);
-  } catch { return []; }
-}
 
 // The open PR of `branch` ({number, url, baseRefName}) or null. Finds and remembers the account for `owner`.
 export async function findPr({ owner, slug }, branch) {
   const args = ["pr", "list", "-R", slug, "--head", branch, "--state", "open", "--limit", "1", "--json", "number,url,baseRefName"];
-  const key = owner.toLowerCase(), known = accounts()[key] ?? null;
-  let first = await as(known, args);
+  const key = owner.toLowerCase(), known = sharedAccounts.get(key);
+  let first = await ghAs(exec, known, args);
   if (first.code !== 0) {
-    for (const login of await logins()) {
+    for (const login of await ghLogins(exec)) {
       if (login === known) continue;
-      const r = await as(login, args);
-      if (r.code === 0) { remember(key, login); first = r; break; }
+      const r = await ghAs(exec, login, args);
+      if (r.code === 0) { sharedAccounts.set(key, login); first = r; break; }
     }
   }
   return JSON.parse(out(first, "pr list"))[0] ?? null;
@@ -58,7 +46,7 @@ export async function findPr({ owner, slug }, branch) {
 
 // A gh write with the account remembered for `owner` (findPr runs first and sets it).
 export async function ghWrite({ owner }, args) {
-  return out(await as(accounts()[owner.toLowerCase()] ?? null, args), args.slice(0, 2).join(" "));
+  return out(await ghAs(exec, sharedAccounts.get(owner.toLowerCase()), args), args.slice(0, 2).join(" "));
 }
 
 // The cheap model (models.json cheapModel) writes the PR title + body: commits and diff against origin/<base>,
@@ -101,16 +89,6 @@ export async function prText(root, base) {
   return { title: title.slice(0, 200), body };
 }
 
-export async function prInfoFor(root, branch) {
-  const git = (args) => exec("git", [...READ, ...args], { cwd: root });
-  const remote = await git(["remote", "get-url", "origin"]);
-  const repo = remote.code === 0 ? repoSlug(remote.stdout) : null;
-  const { base } = repo ? await baseFor(root, branch) : { base: null };
-  if (!base) return null;
-  const count = await git(["rev-list", "--count", `origin/${base}..HEAD`]);
-  return { repo, base, commits: count.code === 0 ? Number(count.stdout.trim()) || 0 : 0 };
-}
-
 export async function readPrContext(cwd, on) {
   if (!cwd) return { reason: "No folder selected" };
   const git = (args) => exec("git", [...READ, ...args], { cwd, on: on ?? undefined });
@@ -121,22 +99,25 @@ export async function readPrContext(cwd, on) {
     git(["symbolic-ref", "--quiet", "--short", "HEAD"]), git(["remote", "get-url", "origin"]),
   ]);
   const branch = head.code === 0 ? head.stdout.trim() : null;
-  const repo = remote.code === 0 ? repoSlug(remote.stdout) : null;
-  if (!branch || !repo) return { root, branch, reason: !branch ? "Select a branch to create a PR" : "No GitHub origin configured" };
-  const info = !on ? await prInfoFor(root, branch) : null;
-  return { root, on, branch, repo, info, reason: on ? "PR creation is available for local repositories only" : !info ? "No PR base for this branch" : !info.commits ? "No commits to open a PR with" : null };
-}
-
-export async function pushRepo(root, on, upstream) {
-  const args = upstream ? ["push"] : ["push", "-u", "origin", "HEAD"];
-  const r = await exec("sh", ["-c", 'GIT_TERMINAL_PROMPT=0 exec git "$@"', "sh", ...GH_URL_USER, ...args], { cwd: root, on, timeout: 600_000 });
-  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+  const slug = remote.code === 0 ? parseRemote(remote.stdout) : null;
+  if (!branch || !slug) return { root, branch, reason: !branch ? "Select a branch to create a PR" : "No GitHub origin configured" };
+  const context = { root, on, branch, repo: { owner: slug.split("/")[0], slug }, info: null };
+  if (on) return { ...context, reason: "PR creation is available for local repositories only" };
+  const { base } = await baseFor(root, branch);
+  if (!base) return { ...context, reason: "No PR base for this branch" };
+  const count = await exec("git", [...READ, "rev-list", "--count", `origin/${base}..HEAD`], { cwd: root });
+  const commits = count.code === 0 ? Number(count.stdout.trim()) || 0 : 0;
+  return { ...context, info: { base, commits }, reason: commits ? null : "No commits to open a PR with" };
 }
 
 export async function performPrAction({ root, on, branch, repo, base }, timer, progress) {
   const lock = acquireOperation({ root, on }, timer);
   const step = (label) => { lock.renew(); progress(label); };
   const git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
+  const network = async (...args) => {
+    const r = await exec("sh", ["-c", 'GIT_TERMINAL_PROMPT=0 exec git "$@"', "sh", ...GH_URL_USER, ...args], { cwd: root, on, timeout: 600_000 });
+    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+  };
   const verify = async () => {
     lock.verify();
     const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
@@ -152,11 +133,10 @@ export async function performPrAction({ root, on, branch, repo, base }, timer, p
     if (upstream.code !== 0 || Number(ahead.stdout.trim()) > 0) {
       step("Pushing…");
       await verify();
-      await pushRepo(root, on, upstream.code === 0);
+      await network(...(upstream.code === 0 ? ["push"] : ["push", "-u", "origin", "HEAD"]));
     }
     step("Writing PR…");
-    const fetched = await exec("sh", ["-c", 'GIT_TERMINAL_PROMPT=0 exec git "$@"', "sh", ...GH_URL_USER, "fetch", "--quiet", "origin", base], { cwd: root, on, timeout: 600_000 });
-    if (fetched.code !== 0) throw new Error((fetched.stderr || fetched.stdout).trim());
+    await network("fetch", "--quiet", "origin", base);
     await verify();
     const { title, body } = await prText(root, base);
     await verify();

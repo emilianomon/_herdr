@@ -172,10 +172,7 @@ function workTerminals(address, spaceId, snapshot) {
   }).map((p) => p.terminal);
 }
 
-function workAddresses(key, addresses, context = {}, snapshot = sidebarSnapshot()) {
-  const source = context.terminals ?? (key.startsWith("agent:") ? [key.slice(6)] : addresses);
-  return [...new Set(source.flatMap((a) => workTerminals(a, context.spaceId, snapshot)))];
-}
+const workAddresses = (space, snapshot) => spaceTerminals(space, snapshot.panes).flatMap((a) => workTerminals(a, space.id, snapshot));
 
 function openUrl(url) {
   const platform = appWindow()?.platform;
@@ -363,26 +360,25 @@ async function locate(cwd) {
 }
 
 // RIGHT-CLICK ACTIONS: what a row's or tab's right-click menu offers, read once when the menu
-// opens. `key`: "space:<id>" or "agent:<terminal>", `spaceId`: the row's space, `context`: { terminals, spaceId } overrides (workAddresses).
+// opens. `key`: "space:<id>" or "agent:<terminal>", `spaceId`: the row's space.
 // { orc: the space's Orchestrator tab (not on the Orchestrator's own row), links: the space's links (SPACE LINKS),
 // pr: the open PR of an agent row's repo + branch, prs: a space row's PRs (SPACE PRS) }.
-export async function rowActions(key, spaceId, context = {}) {
+async function rowActions(key, spaceId) {
   const snapshot = sidebarSnapshot();
   const orc = rowOrc(key, spaceId, snapshot);
-  const space = snapshot.bySpace.get(spaceId ?? context.spaceId);
+  const space = snapshot.bySpace.get(spaceId);
   const own = key.startsWith("agent:") ? key.slice(6) : null;
-  const addresses = workAddresses(key, space ? spaceTerminals(space, snapshot.panes) : [], { spaceId, ...context }, snapshot);
+  const addresses = own ? [own] : space ? workAddresses(space, snapshot) : [];
   const [at, , links] = await Promise.all([
-    locateAll([...addresses, ...(own ? [own] : [])], snapshot),
+    locateAll(addresses, snapshot),
     readCachedPrs(),
     space && !space.machine && !isOrcSpace(space) ? linksOf(space.name).catch(() => []) : [],
   ]);
-  const branches = workBranches(addresses, at);
   const mine = own ? at(own) : null;
   const prs = shared("pr-flow.branches");
   const listed = mine?.repo && mine.branch && Array.isArray(prs) ? prs.find((x) => x.repo === mine.repo && x.branch === mine.branch) : null;
   const pr = listed?.url ? { url: listed.url, number: listed.number, title: listed.title ?? "" } : null;
-  return { orc, links, pr, prs: key.startsWith("space:") ? spacePrs(branches, prs) : [] };
+  return { orc, links, pr, prs: own ? [] : spacePrs(workBranches(addresses, at), prs) };
 }
 
 // SPACE PRS: herdr-spaces starts the background read as it opens a space row's menu. The menu is a popup whose pending
@@ -391,7 +387,7 @@ export async function refreshSpacePrsFor(spaceId) {
   const snapshot = sidebarSnapshot();
   const space = snapshot.bySpace.get(spaceId);
   if (!space || space.machine) return;
-  const addresses = workAddresses(`space:${spaceId}`, spaceTerminals(space, snapshot.panes), { spaceId }, snapshot);
+  const addresses = workAddresses(space, snapshot);
   const [at] = await Promise.all([locateAll(addresses, snapshot), readCachedPrs()]);
   refreshSpacePrs(workBranches(addresses, at));
 }
@@ -446,14 +442,14 @@ function spacePrs(branches, live) {
 
 // The Orchestrator part of rowActions, read at once (no git or file reads): a menu whose other actions are slow still
 // offers it.
-export function rowOrc(key, spaceId, snapshot = sidebarSnapshot()) {
+function rowOrc(key, spaceId, snapshot = sidebarSnapshot()) {
   const found = spaceId ? orchestratorOf(spaceId, snapshot) : null;
   return found && key !== `agent:${found.terminal}` ? { spaceId, pane: found.pane, name: found.name } : null;
 }
 
 // The menu items of rowActions' result: { key, label, icon (svg path), run }. The Orchestrator is looked up again at the
 // click (the menu may be older than a closed or renamed Orchestrator tab).
-export function rowActionItems(actions) {
+function rowActionItems(actions) {
   if (!actions) return [];
   const { orc, links = [], pr, prs = [] } = actions;
   const items = [];
@@ -468,6 +464,23 @@ export function rowActionItems(actions) {
     label: `${several ? `${x.repo.split("/").pop()} · ` : ""}${x.title ? `#${x.number} · ${x.title}` : `PR #${x.number}`}`,
     icon: "mods/herdr-tabs/rocket.svg", run: () => openUrl(x.url) }));
   return items;
+}
+
+// A right-click menu's actions, read once when it opens, into `view.actions` (null: still reading). The menu shows "…"
+// until they are read (at most ACTIONS_WAIT_MS), then its full list once: a later answer is dropped, so no item moves
+// under the pointer or the keyboard selection. An actions-only menu waits for them.
+const ACTIONS_WAIT_MS = 400;
+export function loadRowActions(view, cx, key, spaceId, actionsOnly = false) {
+  view.actions = null;
+  cx.spawn(async (cx) => {
+    const found = rowActionItems(await rowActions(key, spaceId).catch(() => null));
+    if (view.actions !== null) return;
+    view.actions = found;
+    cx.notify();
+  });
+  if (!actionsOnly) cx.timer?.after?.(ACTIONS_WAIT_MS, (cx) => { // too slow: the Orchestrator item alone (no reads)
+    if (view.actions === null) { view.actions = rowActionItems({ orc: rowOrc(key, spaceId) }); cx?.notify?.(); }
+  });
 }
 
 const ago = (ms) => {

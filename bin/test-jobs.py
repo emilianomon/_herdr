@@ -12,6 +12,10 @@ from unittest.mock import patch, Mock
 import jobs as J
 
 
+def setUpModule():
+    patch.object(J, "command", side_effect=AssertionError("this test would start a real program")).start()
+
+
 def stamp(value):
     return dt.datetime.fromisoformat(value).timestamp()
 
@@ -278,6 +282,80 @@ class ChatTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "active run"):
             store.start(job, runtime, 2)
 
+    def test_a_run_uses_the_jobs_own_harness_model_and_effort(self):
+        _, job = self.add("Nightly", "--effort", "high")
+        store = J.Store()
+        job, runtime = store.item(job["id"])
+        launched = Mock(returncode=0, stdout='{"address":"t9"}')
+        with patch.object(store.agent, "orchestrator_space", return_value="sp1"), patch.object(store.agent, "place"), \
+                patch.object(J, "command", return_value=launched) as command:
+            store.start(job, runtime, 1)
+        argv = [str(x) for x in command.call_args.args[0]]
+        self.assertTrue(any(x.endswith("/herdr-claude") for x in argv))
+        self.assertEqual([argv[argv.index(flag) + 1] for flag in ("--model", "--effort")], ["claude-opus-5-5", "high"])
+        run = runtime["history"][-1]
+        self.assertEqual(run["profile_settings"], {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"})
+        self.assertEqual((run["status"], runtime["terminal"], runtime["active"]), ("awaiting-status", "t9", run["id"]))
+
+    def test_a_run_is_stored_before_its_launch_and_a_failure_leaves_it_for_review(self):
+        _, job = self.add()
+        store = J.Store()
+        job, runtime = store.item(job["id"])
+        old, stored = {"id": "old", "at": 1, "status": "completed"}, []
+        runtime.clear()
+        runtime.update(pending=5, history=[old])
+
+        def launch(*_args):
+            stored.append(json.loads(J.STATE.read_text())["jobs"][job["id"]])
+            raise RuntimeError("no window")
+        with patch.object(store.agent, "start", side_effect=launch), patch.object(J.time, "time", return_value=9):
+            store.start(job, runtime, 7)
+        run = runtime["history"][-1]
+        self.assertEqual({key: run[key] for key in ("at", "started", "status", "reason", "config")},
+                         {"at": 7, "started": 9, "status": "needs-review", "reason": "no window", "config": job})
+        self.assertEqual(stored, [{"active": run["id"], "history": [old, {**{k: v for k, v in run.items() if k != "reason"}, "status": "starting"}]}])
+        with self.assertRaisesRegex(ValueError, "already has an active run"):
+            store.start(job, runtime, 8)
+        with patch.object(store.agent, "reconcile", side_effect=OSError("hc is gone")):
+            store.reconcile()
+        self.assertEqual((run["status"], run["reason"], runtime["active"], old["status"]), ("needs-review", "hc is gone", run["id"], "completed"))
+
+    def test_only_an_active_run_or_a_start_loads_the_launcher(self):
+        _, job = self.add()
+        with patch.object(J, "load_agent") as load, patch.object(J, "command", return_value=Mock(returncode=0)):
+            store = J.Store()
+            for bootstrap in (True, False):
+                store.tick(bootstrap)
+            store.action("skip", job["id"])
+            store.save({**job, "name": "Renamed", "revision": store.registry["revision"]})
+            store.list()
+            load.assert_not_called()
+            store.start(*store.item(job["id"]), 1)
+            store.reconcile()
+            load.assert_called_once_with()
+
+    def test_a_launcher_that_cannot_load_changes_no_run(self):
+        """bin/job-agent.py or session.py half saved: the command fails, the next one goes on where this one stood."""
+        for name in ("Running", "Due"):
+            self.add(name)
+        store, now, run = J.Store(), J.time.time(), str(J.uuid.uuid4())
+        running, due = store.registry["jobs"]
+        due["timing"] = {"kind": "interval", "zone": "UTC", "minutes": 1, "anchor": now - 90}
+        J.atomic(J.REGISTRY, store.registry)
+        active = {running["id"]: {"active": run, "terminal": "t1", "history": [
+            {"id": run, "at": 1, "started": 1, "status": "working", "config": {"timeout": 0}}]}}
+        for jobs, calls in ((active, (["poll"], ["tick"], ["stop", "--id", running["id"]])),
+                            ({}, (["tick"], ["run", "--id", due["id"]]))):
+            J.atomic(J.STATE, {"jobs": {due["id"]: {"cursor": now - 90}, **jobs}, "online": True, "checked": now - 30})
+            before = J.STATE.read_text()
+            for argv in calls:
+                out = io.StringIO()
+                with self.subTest(argv=argv, active=bool(jobs)), patch.object(J, "load_agent", side_effect=SyntaxError("half saved")), \
+                        patch.object(J, "command", return_value=Mock(returncode=0)), \
+                        patch.object(J.sys, "argv", ["jobs.py", *argv]), contextlib.redirect_stdout(out):
+                    self.assertEqual((J.main(), json.loads(out.getvalue())), (1, {"error": "half saved"}))
+                    self.assertEqual(J.STATE.read_text(), before)
+
     def test_delete_keeps_the_orchestrators_of_past_runs(self):
         self.add()
         store = J.Store()
@@ -300,9 +378,10 @@ class ChatTests(unittest.TestCase):
         store = J.Store()
         store.registry["jobs"][0].update(folder="/old", fresh=True)
         data = J.flag_job(store, J.parse(["edit", "--job", "nightly", "--timeout", "5"]), store.registry["jobs"][0])
-        self.assertNotIn("folder", data)
-        self.assertNotIn("fresh", data)
-        self.assertNotIn("folder", store.build(data, J.time.time())[0])
+        job = store.build(data, J.time.time())[0]
+        self.assertNotIn("folder", job)
+        self.assertNotIn("fresh", job)
+        self.assertEqual(job["timeout"], 5)
 
     def test_lookup_by_id_name_and_prefix(self):
         jobs = [{"id": "aaaaaaaa-1111", "name": "Daily STATE cleanup"}, {"id": "bbbbbbbb-2222", "name": "Daily report"},
@@ -339,6 +418,10 @@ class ChatTests(unittest.TestCase):
                               (["--once", "tomorrow"], "Once")):
             with self.assertRaisesRegex(ValueError, message):
                 timing(*argv)
+
+    def test_a_job_without_options_is_enabled_with_normal_permission_and_no_limit(self):
+        _, job = self.add()
+        self.assertEqual([J.Store().item(job["id"])[0][key] for key in ("enabled", "permission", "timeout", "effort")], [True, "normal", 0, ""])
 
     def test_add_edit_merge_and_dry_run(self):
         self.add("Draft", "--dry-run")
@@ -467,8 +550,6 @@ class ChatTests(unittest.TestCase):
         self.assertNotIn("fallback", J.Store().registry["jobs"][0], "a saved fallback is dropped on load")
         self.run_chat("edit", "--job", "nightly", "--name", "Nightly 2")
         self.assertNotIn("fallback", json.loads(J.REGISTRY.read_text())["jobs"][0], "and gone after the next save")
-        job = {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"}
-        self.assertEqual(J.run_profile(job), {"profile_settings": job})
         for flags in (["--fallback-model", "gpt-6.2-sol"], ["--no-fallback"]):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 J.parse(["add", "--name", "x", "--prompt", "y", "--daily", "09:00", *flags])

@@ -17,9 +17,8 @@ export class JobForm {
     this.changed = changed;
     this.zoneOptions = [];
     this.openMenu = null;
-    const { folder: _folder, fresh: _fresh, ...definition } = job ?? {};
     this.values = { name: "", prompt: "", harness: "claude", model: "", effort: "",
-      permission: "normal", enabled: true, timeout: 0, ...definition };
+      permission: "normal", enabled: true, timeout: 0, ...job };
     this.spec = { kind: "daily", zone: data.zone, time: "09:00", weekdays: [1, 2, 3, 4, 5], day: 1, minutes: 60, cron: "0 9 * * *", at: "", ...job?.timing };
     const [date, clock] = (this.spec.at || "").split("T");
     const initial = { name: this.values.name, prompt: this.values.prompt, model: this.values.model,

@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 spec = importlib.util.spec_from_file_location("review_chat", Path(__file__).with_name("review-chat.py"))
 R = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(R)
+R.S.HC = R.S.HERDR_APP = "/nonexistent"
 
 HERDR = "/w/orchestrator"  # the Settings Orchestrator folder of these checks
 

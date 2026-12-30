@@ -22,10 +22,10 @@
 // _herdr: key commands "herdr-spaces.next" / ".prev" (Cmd+Option+Down / Up) step through the rows; "herdr-spaces.reveal"
 // shows a Notifications click's row (a folded space stays folded); an alias row asks herdr-tabs to show the alias here ("herdr-tabs.show-alias").
 
-import { View, div, svg, image } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, agents, terminals, focused, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, nextCommand, settings } from "herdr";
-import { KEY as FAVICONS, COLLECTOR, WORKSPACE, favicons, repoOf, repoIcon, spaceDirs, spaceIcon, isTaskSpace } from "./space-icon.js";
+import { KEY as FAVICONS, COLLECTOR, WORKSPACE, favicons, repoOf, repoIcon, spaceDirs, spaceIcon, isTaskSpace, spaceColor, keepSpaceColors, spaceAvatar } from "./space-icon.js";
 import { HoverSummaries, AGENT_INFO, sidebarSnapshot, naturalCompare, orchestratorOf, refreshSpacePrsFor } from "./hover-summary.js";
 import { terminalIcon, displayProgram, isAgentPane, isOrchestratorTerminal, agentLike, isReviewChat, isOverseer } from "./terminal-icon.js";
 // _herdr: the terminal rows (agent-rows.js), their spinners, pins (tab-pins.js) and the _herdr path.
@@ -67,10 +67,6 @@ const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const FALLBACK = 60000;
 // checkNew runs 4 times a second, so that it sees a short command end; new avatars can wait for every fourth look.
 const FAVICON_LOOKS = 4;
-
-// What a stored color name looks like on an avatar (the same in every mod
-// that draws space avatars): one strong color per hue, light and dark alike.
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
 // A space speaks up only when something in it needs you.
 export function glyph(status) {
@@ -140,12 +136,12 @@ export default class Spaces extends View {
     // _herdr: the rows as last drawn, for the next / prev keys (KEYBOARD NAVIGATION).
     this.rows = [];
     this.cursor = null;
-    cx.spawn?.(async () => {
+    cx.spawn?.(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "next") this.step(1);
         else if (c === "prev") this.step(-1);
-        else if (c === "reveal") this.reveal();
+        else if (c === "reveal") this.reveal(cx);
         else if (c === "auto-plans") setShared(AUTO_PLANS, shared(AUTO_PLANS) === false); // _herdr: flip the switch
       }
     });
@@ -177,12 +173,12 @@ export default class Spaces extends View {
     run("tab.select", { id: (dir > 0 ? tabs[0] : tabs[tabs.length - 1]).id });
   }
 
-  // _herdr: a Notifications click shows its terminal (notices.js openNotice) and asks here ("herdr-spaces.reveal",
-  // shared "herdr-spaces.reveal" = { space }) to show that terminal's row and let the keys continue from it. A folded
-  // space stays folded: its space row is the one kept in view.
-  reveal() {
-    if (shared("herdr-spaces.reveal")) setShared("herdr-spaces.reveal", null);
+  // _herdr: a Notifications click shows its terminal (notices.js openNotice) and asks here ("herdr-spaces.reveal") to
+  // show that terminal's row and let the keys continue from it. A folded space stays folded: its space row is the one
+  // kept in view.
+  reveal(cx) {
     this.cursor = null;
+    cx.notify();
   }
 
   // _herdr: show an alias row's Orchestrator in that task space, as its alias tab does (herdr-tabs "show-alias"),
@@ -845,10 +841,6 @@ export default class Spaces extends View {
 
   row({ w, i, g, tree }, t) {
     const on = w.active;
-    const colors = shared("space.colors") ?? {};
-    const color = colors[w.id] ?? "ansi6";
-    const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
-    const icon = spaceIcon(w, this.renderPanes ?? panes());
     const hovered = this.hoveredSpace === w.id; // _herdr
     const { foldable, job, badge, spin, git } = w.machine ? {} : this.spaceMarks(w, t, hovered); // _herdr
     const row = v_flex()
@@ -913,8 +905,7 @@ export default class Spaces extends View {
           .gap(9)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
-          .when(!tree && Boolean(icon), el => el.child(image(icon).w(18).h(18).flex_none().rounded(5)))
-          .when(!tree && !icon, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
+          .when(!tree, (el) => el.child(spaceAvatar(spaceIcon(w, this.renderPanes), w.name, () => spaceColor(t, w, this.colors))))
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(w.name))
           .when(Boolean(job), (el) => el.child(job)) // SPACE JOB BADGE
           .when(Boolean(badge), (el) => el.child(badge)) // FOLDED MARKS: needs you
@@ -951,7 +942,6 @@ export default class Spaces extends View {
       return this.fold.view({ t, id: "spaces-section", title: "Spaces", actions: [autoPlans(), add()], body: null });
     }
     this.renderPanes = panes();
-    const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
     const snapshot = sidebarSnapshot(sp, this.renderPanes);
     this.summaries.begin(snapshot);
@@ -971,16 +961,7 @@ export default class Spaces extends View {
     this.tabPins = pins();
     // A step's focus change lands within 500 ms: the cursor then holds while the focus stays there.
     if (this.cursor && Date.now() - this.cursor.at < 500) this.cursor.landed = focusKey(this.focus);
-    const ids = new Set(sp.map(p => p.id));
-    const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
-    let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
-    for (const p of sp) {
-      if (kept[p.id] || p.name === "~") continue;
-      const uses = c => Object.values(kept).filter(v => v === c).length;
-      kept[p.id] = palette.reduce((best, c) => uses(c) < uses(best) ? c : best);
-      changed = true;
-    }
-    if (changed) setShared("space.colors", kept);
+    this.colors = keepSpaceColors(sp);
     const spaceRows = this.grouped(t);
     const rows = [...spaceRows, ...this.looseRows(snapshot, t, spaceRows.length > 0)];
     const active = sp.find((s) => s.active);

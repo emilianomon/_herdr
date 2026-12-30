@@ -29,14 +29,14 @@
 // sent or leaves the feed (questions.js). CARD SUMMARIES: under its head row each card shows its terminal's hover-card
 // summary (hover-summary.js), written without a hover for the cards shown. Source: _herdr/herdr-mods/herdr-questions,
 // installed by bin/tab-namer-install.sh.
-import { View, div, image } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, ScrollHandle } from "gpui-base";
 import { spaces, panes, terminals, run, theme, shared, setShared, exec, props, closeOverlay, window } from "herdr";
 import { HERDR_DIR } from "./config.js";
 import { terminalIcon, displayProgram } from "./terminal-icon.js";
 import { spacePriorities } from "./tab-pins.js";
 import { openNotice } from "./notices.js";
-import { spaceIcon } from "./space-icon.js";
+import { spaceIcon, spaceColor, spaceAvatar } from "./space-icon.js";
 import { HoverSummaries } from "./hover-summary.js"; // CARD SUMMARIES
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // SENDING LAYER: the stepped spinner (spinner.js)
 // PANEL VIEWS (responsive.js)
@@ -53,12 +53,6 @@ const DETAIL_LINES = 14; // plan text and screens: the lines shown before "Show 
 const MOD = "herdr-questions";
 const SENDING_DIM = "#0000008c"; // SENDING LAYER: about the dim Herdr draws behind a dialog (core does not expose it)
 const parse = (text) => { try { return JSON.parse(text ?? "null"); } catch { return null; } };
-// The space colors of the Spaces list (herdr-spaces MARK, shared `space.colors`, default ansi6): the letter avatar.
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-const spaceColor = (t, s) => {
-  const c = (shared("space.colors") ?? {})[s?.id] ?? "ansi6";
-  return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
-};
 
 export default class Questions extends View {
   init(_props, cx) {
@@ -413,7 +407,7 @@ export default class Questions extends View {
   showTerminal(item) {
     this.closeSelf();
     if (this.inPanel && props()?.panelOverlay) closePanel(); // PANEL OVERLAY: the card goes with the terminal shown
-    openNotice(run, panes(), { terminal: item.terminal }, spaces(), setShared);
+    openNotice(run, panes(), { terminal: item.terminal });
   }
 
   keyDown(e, cx, flat) {
@@ -528,12 +522,8 @@ export default class Questions extends View {
   groupHeader(t, g) {
     const s = (g.space && this.spaceById?.get(g.space)) || null;
     const name = s?.name || g.name;
-    const icon = s ? spaceIcon(s, this.allPanes ?? panes()) : null;
-    const avatar = icon ? image(icon).w(18).h(18).flex_none().rounded(5)
-      : h_flex().size(18).flex_none().rounded(5).bg(spaceColor(t, s)).items_center().justify_center()
-        .text_size(10.5).font_bold().text_color("#ffffff").child([...(name ?? "")][0]?.toUpperCase() ?? "?");
     return h_flex().id(`qgroup-${g.key}`).flex_none().gap(8).pt(4).items_center()
-      .child(avatar)
+      .child(spaceAvatar(spaceIcon(s, this.allPanes), name, () => spaceColor(t, s)))
       .child(div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(name))
       .when(g.priority <= 5, (el) => el.child(div().flex_none().px(5).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(`P${g.priority}`)))
       .child(div().flex_1().h(1).bg(t.border));

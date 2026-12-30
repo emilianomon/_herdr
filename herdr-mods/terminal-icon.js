@@ -66,9 +66,9 @@ export function keepWorkPane(f = focused()) {
   if (!f?.pane || !f.terminal || (last?.pane === f.pane && last.tab === f.tab)) return;
   if (panes().filter((p) => p.tab === f.tab && p.terminal).length > 1) setShared(WORK_PANE, { tab: f.tab, pane: f.pane });
 }
-export function workFocus(f = focused()) {
-  if (!f?.terminal || f.terminal !== overseerTerminal()) return f;
-  const own = panes().filter((p) => p.tab === f.tab && p.terminal);
+export function workFocus(f = focused(), all, ps) {
+  if (!f?.terminal || f.terminal !== overseerTerminal(all)) return f;
+  const own = (ps ?? panes()).filter((p) => p.tab === f.tab && p.terminal);
   const last = shared(WORK_PANE)?.pane, pane = own.find((p) => p.pane === last) ?? own[0];
   return { ...f, pane: pane?.pane ?? null, terminal: pane?.terminal ?? null, cwd: pane?.cwd ?? null, shown: null, agent: null };
 }

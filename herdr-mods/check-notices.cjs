@@ -87,20 +87,12 @@ test("space order follows the Spaces list order, then the tab order, then newest
   assert.deepEqual(ids(list), ["t1", "t2", "t3", "t4", "t5", "t6"]);
 });
 
-test("open shows the terminal's pane, else the agent", () => {
+test("open shows the terminal's pane and asks the Spaces list to show its row, else the agent", () => {
   const runs = [];
-  const run = (command, args) => runs.push([command, { ...args }]);
+  const run = (command, args) => runs.push([command, args ? { ...args } : null]);
   n.openNotice(run, [{ terminal: "t1", pane: "p1" }], item("t1"));
   n.openNotice(run, [{ terminal: "t1", pane: "p1" }], item("t2"));
-  assert.deepEqual(runs, [["pane.focus", { pane: "p1" }], ["agent.focus", { terminal: "t2" }]]);
-});
-
-test("open asks the Spaces list to show the terminal's row", () => {
-  const runs = [], shared = {};
-  const run = (command, args) => runs.push([command, args ? { ...args } : null]);
-  n.openNotice(run, [{ terminal: "t1", pane: "p1", tab: "tb" }], item("t1"), [{ id: "sp", tabs: [{ id: "tb" }] }], (k, v) => { shared[k] = v; });
-  assert.deepEqual(runs, [["pane.focus", { pane: "p1" }], ["herdr-spaces.reveal", null]]);
-  assert.deepEqual(JSON.parse(JSON.stringify(shared)), { "herdr-spaces.reveal": { space: "sp" } });
+  assert.deepEqual(runs, [["pane.focus", { pane: "p1" }], ["herdr-spaces.reveal", null], ["agent.focus", { terminal: "t2" }]]);
 });
 
 // RESPONSIVE MODES: a short window (under 560 px high) shows at most 2 rows; the block's height follows.

@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const { element, nodes, find } = require("./integration-fixture.cjs");
+const { element, nodes, find, spaceSquare, squares } = require("./integration-fixture.cjs");
 
 const strip = (file) => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^import .*;.*$/gm, "").replace(/^export /gm, "");
 const context = vm.createContext({ JSON, Date, Math, Map, Set, Object, Number, String, Boolean, Array, Infinity });
@@ -378,17 +378,17 @@ test("free text area: Enter over a selection keeps the selected text", () => {
 
 // CARD SUMMARIES: the view itself (herdr-questions/main.js) over stub elements, with the summaries it asks for recorded.
 function view({ panel = true, summaries = {} } = {}) {
-  const m = { shown: true, visible: true, filled: [], sent: [], shared: {}, summaries, jobs: [] };
+  const m = { shown: true, visible: true, filled: [], sent: [], shared: {}, summaries, jobs: [], panes: [], calls: [] };
   const input = new Proxy({}, { get: (_t, key) => () => (key === "value" ? "" : null) });
   const ctx = vm.createContext({ JSON, Date, Math, Map, Set, Object, Number, String, Boolean, Array, Infinity,
     View: class {}, div: element, image: element, v_flex: element, h_flex: element, Textarea: { new: element }, TextareaState: { new: () => input },
     ScrollHandle: { new: () => input }, HERDR_DIR: "/w/herdr",
-    spaces: () => [{ id: "s1", name: "[acme1] one", tabs: [] }, { id: "s2", name: "[acme2] two", tabs: [] }], panes: () => [],
+    spaces: () => [{ id: "s1", name: "[acme1] one", tabs: [] }, { id: "s2", name: "[acme2] two", tabs: [{ id: "c2" }] }], panes: () => m.panes,
     terminals: () => [{ address: "t1" }, { address: "t2" }], theme: () => ({}), run() {},
     shared: (key) => m.shared[key], setShared: (key, value) => { m.shared[key] = value; },
-    props: () => ({ view: panel ? "panel" : "dialog" }), closeOverlay() {}, window: () => ({ visible: m.visible }),
+    props: () => (panel ? { view: "panel" } : { view: "dialog", overlay: "ov1" }), closeOverlay: (id) => m.calls.push(["close", id]), window: () => ({ visible: m.visible }),
     exec: async (_command, args) => { m.sent.push(args); return { code: 0, stdout: JSON.stringify(args[1] === "scan" ? { items: m.items } : { ok: true }) }; },
-    terminalIcon: () => null, displayProgram: () => null, spacePriorities: () => new Map([["s1", 1]]), openNotice() {}, spaceIcon: () => null,
+    terminalIcon: () => null, displayProgram: () => null, spacePriorities: () => new Map([["s1", 1]]), openNotice: (_run, _panes, notice) => m.calls.push(["open", notice.terminal]), spaceIcon: (s, ps) => (ps.length && m.icons?.[s?.id]) || null,
     spinner: element, SpinPool: class { stop() {} }, beginSpinners() {}, copyShown: () => m.shown, panelRoot: (x) => x, panelCopyClose() {},
     panelCloseButton: element, closePanel() {}, wantsFocus: () => null, focusLater() {},
     HoverSummaries: class {
@@ -396,6 +396,7 @@ function view({ panel = true, summaries = {} } = {}) {
       terminalSummary(address) { return m.summaries[address] ?? { text: "", error: "" }; }
       close() { m.closed = true; }
     } });
+  spaceSquare(ctx);
   vm.runInContext(strip("questions.js"), ctx);
   const source = fs.readFileSync(path.join(__dirname, "herdr-questions/main.js"), "utf8")
     .replace(/^import [^;]*;.*$/gm, "").replace("export default class Questions", "globalThis.Questions = class Questions");
@@ -410,6 +411,27 @@ function view({ panel = true, summaries = {} } = {}) {
   return m;
 }
 const words = (n) => (typeof n === "string" ? n : (n?.items ?? []).map(words).filter(Boolean).join(" "));
+
+test("a group's header: the space's icon, else its letter on its color; the letter of the scan's text when the space is not known here", async () => {
+  const m = view();
+  m.shared["space.colors"] = { s1: "#123456" };
+  m.panes = [{ pane: "p3", tab: "c2", terminal: "t3" }];
+  m.items = [item("t1:a", "question", "[acme1] one / invite users"), item("t2:a", "question", "old space / tidy menus"), item("t3:a", "question", "zeta / before")];
+  await m.scan();
+  const headers = () => nodes(m.view.render()).filter((n) => String(n.key ?? "").startsWith("qgroup-")).map((g) => squares(g)[0]);
+  assert.deepEqual(headers(), [["#123456", "["], ["#22a99a", "O"], ["#22a99a", "["]]);
+  m.icons = { s2: "two.svg" };
+  assert.deepEqual(headers(), [["#123456", "["], ["#22a99a", "O"], ["two.svg"]]);
+});
+
+test("Open shows the card's terminal; the dialog closes for it, the panel stays", async () => {
+  for (const panel of [true, false]) {
+    const m = view({ panel });
+    await m.scan();
+    find(m.view.render(), "qopen-t2:a").handlers.on_click({}, m.cx);
+    assert.deepEqual(m.calls, [...(panel ? [] : [["close", "ov1"]]), ["open", "t2"]]);
+  }
+});
 
 test("CARD SUMMARIES: the summary sits between the tab title and the question; pending and failed keep its place", async () => {
   const m = view({ summaries: { t1: { text: "Let existing users join.", error: "" } } });

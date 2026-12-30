@@ -1,11 +1,11 @@
-import { View, div, svg } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { exec, theme, props, shared, setShared, openOverlay, closeOverlay, nextCommand, settings } from "herdr";
 import { HERDR_DIR } from "./config.js";
 import { JobForm } from "./form.js";
 import { button, primaryButton } from "./controls.js";
 // RESPONSIVE MODES: the panel's on-demand × and fitted dialogs (responsive.js, copied by bin/tab-namer-install.sh)
-import { panelOnDemand, closePanel, fitDialog, panelShows, panelCopyInit, panelCopyClose, panelRoot, panelViewLoad, panelViewSave } from "./responsive.js";
+import { panelCloseButton, fitDialog, panelShows, panelCopyInit, panelCopyClose, panelRoot, panelViewLoad, panelViewSave } from "./responsive.js";
 
 const DATA = "herdr-jobs.data";
 // NO OS BACKGROUND JOBS: the controller is the job runner. jobs.py tick (due runs, run reconcile)
@@ -103,7 +103,7 @@ export default class Jobs extends View {
     if (this.busy) return;
     const startup = Boolean(this.starting);
     this.busy = true;
-    cx.spawn(async cx => {
+    cx.spawn(async () => {
       try {
         const at = Date.now(), due = startup || at - (this.lastTick ?? 0) >= TICK_MS;
         const { app_started: appStarted, ...data } = await api(startup ? "bootstrap" : due ? "tick" : "poll", {}, due ? TICK_TIMEOUT : undefined);
@@ -127,23 +127,21 @@ export default class Jobs extends View {
         this.lastPoll = Date.now();
       } catch (error) {
         if (!String(error).includes("temporarily unavailable") && shared("herdr-jobs.error") !== String(error)) setShared("herdr-jobs.error", String(error));
-      } finally { this.busy = false; cx.notify(); }
+      } finally { this.busy = false; }
     });
   }
 
-  perform(action, cx, id, data) {
+  perform(action, cx, ids, data) {
     if (this.busy) return;
     this.busy = true;
     this.error = "";
     cx.spawn(async cx => {
       try {
-        const result = await api(action, { id, data });
-        if (action === "delete") {
-          if (result.revision > (shared(DATA)?.revision ?? -1)) setShared(DATA, result);
-        } else {
-          setShared(DATA, await api("list"));
-        }
-        if (action === "save" || (action === "delete" && this.form?.original?.id === id)) this.form = null;
+        let result;
+        for (const id of [ids].flat()) result = await api(action, { id, data });
+        if (action === "save") result = await api("list");
+        if (result.revision >= (shared(DATA)?.revision ?? -1)) setShared(DATA, result);
+        if (action === "save" || (action === "delete" && this.form?.original?.id === ids)) this.form = null;
         this.confirm = null;
       } catch (error) { this.error = String(error); }
       finally { this.busy = false; cx.notify(); }
@@ -265,17 +263,7 @@ export default class Jobs extends View {
 
   missed(data, t) {
     const pending = data.jobs.filter(r => r.runtime.pending);
-    const all = (action, cx) => {
-      if (this.busy) return;
-      this.busy = true;
-      cx.spawn(async cx => {
-        try {
-          for (const job of pending) await api(action, { id: job.id });
-          setShared(DATA, await api("list"));
-        } catch (error) { this.error = String(error); }
-        finally { this.busy = false; cx.notify(); }
-      });
-    };
+    const all = (action, cx) => this.perform(action, cx, pending.map(r => r.id));
     return v_flex().size_full().p(16).gap(12).bg(t.surface)
       .child(div().text_size(18).child("Missed jobs"))
       .child(div().text_size(12).text_color(t.muted).child("One pending window per job. Choose what to run."))
@@ -310,8 +298,7 @@ export default class Jobs extends View {
       // RESPONSIVE MODES: the panel's width, for the form's dropdown popovers (controls.js popoverWidth).
       .on_size_change(size => { this.width = size.width / (Number(settings()?.zoom) || 1); });
     // RESPONSIVE MODES (panels.md, PANEL ALWAYS OPEN exception): outside wide mode the head ends with a × that hides the panel.
-    const close = panelOnDemand() ? [h_flex().id("panel-close").size(26).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
-      .hover(s => s.bg(t.hover)).tooltip("Close the panel").on_click(() => closePanel()).child(svg("mods/pane/close.svg").size(13).text_color(t.muted))] : [];
+    const close = [panelCloseButton(t)].filter(Boolean);
     const content = v_flex().flex_1().min_h(0).p(10).gap(10);
     if (this.error || shared("herdr-jobs.error")) content.child(div().text_size(12).text_color(t.ansi1).child(this.error || shared("herdr-jobs.error")));
     if (this.form) { this.form.panelWidth = this.width; if (data.models) this.form.models = data.models; }

@@ -9,15 +9,15 @@ export const questionsOpen = (flag, now = Date.now()) => (flag && typeof flag.se
 
 // The Questions dialog (herdr-tabs, PANEL VIEWS: Cmd+Shift+E, the Questions button, Cmd+Shift+P): open it, or close it when it is open. `api`: { shared, setShared, openOverlay,
 // closeOverlay, box } (box: the overlay size, fitDialog() or the phone's full window).
-export function toggleQuestions(api) {
-  const flag = questionsOpen(api.shared(OPEN));
+export function toggleQuestions(api, key = OPEN, mod = "herdr-questions") {
+  const flag = questionsOpen(api.shared(key));
   if (flag) {
-    api.setShared(OPEN, null);
+    api.setShared(key, null);
     if (flag.overlay) api.closeOverlay(flag.overlay);
     return false;
   }
-  const overlay = api.openOverlay({ mod: "herdr-questions", kind: "dialog", modal: true, ...api.box });
-  api.setShared(OPEN, { overlay: overlay ?? null, seen: Date.now() }); // open at once: a quick second press closes it
+  const overlay = api.openOverlay({ mod, kind: "dialog", modal: true, ...api.box });
+  api.setShared(key, { overlay: overlay ?? null, seen: Date.now() }); // open at once: a quick second press closes it
   return true;
 }
 

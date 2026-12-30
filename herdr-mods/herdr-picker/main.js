@@ -18,11 +18,12 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
 import { agents, spaces, terminals, panes, run, hc, exec, notify, knownAgents, theme, settings, props, closeOverlay, shared, setShared } from "herdr";
-import { spaceIcon } from "./space-icon.js";
+import { spaceIcon, spaceColor, keepSpaceColors, spaceAvatar } from "./space-icon.js";
 import { AGENTS, defaultAgent, otherAgent, setDefaultAgent } from "./default-agent.js";
 import { displayProgram, notesIcon, workFocus } from "./terminal-icon.js";
+import { inGitRepo } from "./git-head.js";
 import { closeTab } from "./tab-pins.js"; // _herdr: Ctrl+D records the tab (CLOSED TERMINALS); an Orchestrator asks first (ORCHESTRATOR CLOSE CONFIRM)
-import { openPanel, FORCE, viewport } from "./responsive.js"; // _herdr: RESPONSIVE MODES
+import { openPanel, FORCE, cardWidth } from "./responsive.js"; // _herdr: RESPONSIVE MODES
 import { hasOrchestrator, refreshSettings } from "./settings.js"; // _herdr: the Settings Orchestrator folder
 import { openSettings } from "./settings-frame.js"; // _herdr: SETTINGS DIALOG
 
@@ -39,15 +40,6 @@ export function layoutMatch(a, f) {
 // show-<item>: the item in its view (contained in the side panel or its dialog, the one used last), never closed by the
 // action; the Review is shown only while the shown tab's terminal is in a git repo (this.git, checked as the picker
 // opens).
-// REVIEW DIALOG: true when `cwd` sits in a git work tree (the Review action shows only there, as Cmd+Shift+R).
-export async function inGitRepo(cwd) {
-  if (!cwd) return false;
-  try {
-    const r = await exec("git", ["rev-parse", "--is-inside-work-tree"], { cwd });
-    return r?.code === 0 && String(r.stdout ?? "").trim() === "true";
-  } catch { return false; }
-}
-
 const ACTIONS = [
   { id: "pr", label: "Open pull requests", keys: "pr", icon: { svg: "mods/herdr-tabs/rocket.svg" } },
   { id: "jobs", label: "Open Jobs", icon: { svg: "mods/herdr-jobs/clock.svg" } },
@@ -99,11 +91,7 @@ function actionList() {
 const MAX_LIST = 560;
 // _herdr: RESPONSIVE MODES: the overlay is 0.96 of the window with no frame (mod.json); the view draws its own card,
 // 640 px at most (the shipped popup width), centered, so a 360-480 px window still fits it. A press beside it closes.
-const CARD = 640, SHARE = 0.96;
-const cardWidth = (max = CARD) => {
-  const v = viewport();
-  return v ? Math.min(max, Math.floor(v.width * SHARE)) : max;
-};
+const CARD = 640;
 const isPick = (r) => r && (r.kind === "ctx" || r.kind === "new" || r.kind === "space" || r.kind === "action" || r.kind === "goto" || r.kind === "earlier");
 // _herdr: the row a filter selects, as the shipped picker does: the first matching tab, else the first row (an empty
 // filter keeps the first row, the first action).
@@ -115,32 +103,6 @@ function openApp(app, path) {
   exec("open", ["-a", app, path])
     .then((r) => { if (r.code !== 0) notify({ title: `Open in ${app} failed`, body: r.stderr || r.stdout, level: "error" }); })
     .catch((e) => notify({ title: `Open in ${app} failed`, body: String(e), level: "error" }));
-}
-
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-
-// Space colors, kept by space id in shared "space.colors": a theme
-// color name ("ansi6") or a picked #rrggbb. A space seen without one gets
-// the theme color fewest spaces use, once; every mod does the same in the
-// same order, so they agree, and adding or renaming spaces moves nothing.
-const PROJECT_COLORS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
-function spaceColors() {
-  const ids = new Set(spaces().map((p) => p.id));
-  const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
-  let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
-  for (const p of spaces()) {
-    if (kept[p.id] || p.name === "~") continue;
-    const uses = (c) => Object.values(kept).filter((v) => v === c).length;
-    kept[p.id] = PROJECT_COLORS.reduce((best, c) => (uses(c) < uses(best) ? c : best));
-    changed = true;
-  }
-  if (changed) setShared("space.colors", kept);
-  return kept;
-}
-function spaceColor(t, p) {
-  if (p.name === "~") return t.dim;
-  const c = spaceColors()[p.id] ?? PROJECT_COLORS[0];
-  return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
 }
 
 export default class Picker extends View {
@@ -319,7 +281,7 @@ export default class Picker extends View {
     refreshSettings();
     beginSpinners(this.spin); // _herdr
     const t = theme();
-    const cardW = cardWidth(), narrowCard = cardW < CARD;
+    const cardW = cardWidth(CARD), narrowCard = cardW < CARD;
     const rows = this.rows();
     const pickable = rows.filter(isPick);
     // _herdr: opens on the first row of the list (the first action); the arrows move it.
@@ -351,10 +313,9 @@ export default class Picker extends View {
 
     // _herdr: a space's favicon in place of its letter (space-icon.js).
     const ps = panes();
-    const icons = new Map(spaces().map((w) => [w.id, spaceIcon(w, ps)]));
-    const avatar = (w) => icons.get(w.id)
-      ? image(icons.get(w.id)).w(18).h(18).flex_none().rounded(5)
-      : h_flex().size(18).flex_none().rounded(5).bg(spaceColor(t, w)).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...(w.name ?? "")][0]?.toUpperCase() ?? "?");
+    const sp = spaces(), icons = new Map(sp.map((w) => [w.id, spaceIcon(w, ps)]));
+    let colors = null;
+    const avatar = (w) => spaceAvatar(icons.get(w.id), w.name, () => (w.name === "~" ? t.dim : spaceColor(t, w, (colors ??= keepSpaceColors(sp)))));
     const pick = (r, id, gap = 10) => h_flex().id(id).mx(4).px(10).h(32).items_center().rounded(7).gap(gap)
       .cursor_pointer().when(r === sel, (el) => el.bg(t.hover)).hover((s) => s.bg(t.hover)).on_click(() => this.go(r));
     const row = (r) => {

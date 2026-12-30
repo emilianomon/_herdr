@@ -221,13 +221,7 @@ export function createTracker({ gh, remoteOf, store, settings, now = Date.now, w
   }
 
   // _herdr: redraw after each batch of refreshes, so rows fill in as they load.
-  async function refreshBatches(entries) {
-    for (let i = 0; i < entries.length; i += CONCURRENCY) {
-      await Promise.all(entries.slice(i, i + CONCURRENCY).map((e) => refresh(e.url)));
-      saveLive();
-      try { onProgress(); } catch { /* the view only redraws */ }
-    }
-  }
+  const refreshBatches = (entries) => inBatches(entries, (e) => refresh(e.url), () => { saveLive(); onProgress(); });
 
   // One round: `list` is what the app says about its agents right now.
   async function tick(list) {

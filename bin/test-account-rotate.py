@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 spec = importlib.util.spec_from_file_location("account_rotate", Path(__file__).with_name("account-rotate.py"))
 R = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(R)
+R.S.HC = R.S.HERDR_APP = "/nonexistent"
 
 NOW = 1_800_000_000_000
 M, H, D = R.MINUTE, 60 * R.MINUTE, 24 * 60 * R.MINUTE

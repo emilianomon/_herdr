@@ -21,7 +21,6 @@ from pathlib import Path
 
 # The same home-based path as account-rotate.py, claude-account.py and the t3-limits mod (no HERDR_APP_HOME there).
 CONFIG = Path.home() / ".config/herdr-app/data/t3-limits/rotation/config.json"
-HARNESSES = ("claude", "codex")
 FEATURES = {
     "claude": ("enabled", "resume", "resetCredits", "ccSwitch", "approveMoves"),
     "codex": ("enabled", "resume", "resetCredits"),
@@ -56,7 +55,7 @@ def save(harness, feature, value, path=None):
 
 def as_json(path=None):
     data = load(path)
-    return {h: {f: (data.get(h) or {}).get(f) is True for f in FEATURES[h]} for h in HARNESSES}
+    return {h: {f: (data.get(h) or {}).get(f) is True for f in names} for h, names in FEATURES.items()}
 
 
 def main(argv):

@@ -1,6 +1,6 @@
 // Modified from Herdr's `menu` mod (Apache-2.0); see NOTICE.
 // herdr-menu: _herdr clone of Herdr's shipped "menu" (context menus), the layout's terminal_menu and the Spaces list
-// menu (herdr-spaces). Opened as a popup with props { tab: "pane" | "tab" | "space" | "global", target }.
+// menu (herdr-spaces). Opened as a popup with props { tab: "pane" | "space", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args].
 // _herdr: NO WORKTREE ITEMS: the space menu has no New / Open / Remove worktree; the tab bar's
 // + menu keeps its worktree entries.
@@ -11,7 +11,7 @@
 // (./tab-pins.js; the current one shows a check). herdr-spaces groups the list by it.
 // _herdr: RIGHT-CLICK ACTIONS: a local space's menu starts with the actions its hover card had
 // ("Go to <Orchestrator tab>", the links the Orchestrator provider gives for the space), read when the menu opens
-// (./hover-summary.js rowActions).
+// (./hover-summary.js loadRowActions).
 // _herdr: REVIEW DIALOG: a local space's menu offers "Review" after those actions: the
 // git-graph dialog (role "review") with one tab per project of the space, each listing what its branch adds over its target.
 // PANEL VIEWS: for the shown space it runs herdr-tabs show-review (contained or the dialog, the view used
@@ -20,14 +20,13 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, theme, keys, terminals, spaces, panes } from "herdr";
-import { closePane, closeTab, closeSpace, PRIORITIES, spacePriorities, setSpacePriority } from "./tab-pins.js";
-import { rowActions, rowActionItems, rowOrc } from "./hover-summary.js"; // _herdr: RIGHT-CLICK ACTIONS
+import { closePane, closeSpace, PRIORITIES, spacePriorities, setSpacePriority } from "./tab-pins.js";
+import { loadRowActions } from "./hover-summary.js"; // _herdr: RIGHT-CLICK ACTIONS
 import { openReviewWithChat } from "./review-chat.js"; // REVIEW CHAT: the Review dialog with its chat (fitted in the dialog margin: RESPONSIVE MODES)
 
 // _herdr: the close items, recorded (./tab-pins.js).
 const CLOSE = {
   "pane.close": (args) => closePane(args.pane),
-  "tab.close": (args) => closeTab(args.id),
   "space.close": (args) => closeSpace(args.id),
 };
 
@@ -65,12 +64,6 @@ function items(p, actions = []) {
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
     }
-    case "tab":
-      return [
-        ["Rename", "tab.rename", { id: tg.id }],
-        ["New tab", "tab.new", { space: tg.space }],
-        ["Close", "tab.close", { id: tg.id }],
-      ];
     case "space": {
       // _herdr: SPACE PRIORITIES, local spaces only (the Spaces list groups only those).
       const all = spaces();
@@ -89,14 +82,7 @@ function items(p, actions = []) {
       ];
     }
     default:
-      return [
-        ["New space", "space.new", {}],
-        ["Shortcuts", "mod.open", { name: "herdr-help" }], // _herdr: the herdr-help sheet (Cmd+/), not the shipped app.help
-        ["Theme: graphite", "app.theme", { name: "graphite" }],
-        ["Theme: ink", "app.theme", { name: "ink" }],
-        ["Theme: moss", "app.theme", { name: "moss" }],
-        ["Theme: atom one dark", "app.theme", { name: "atom-one-dark" }],
-      ];
+      return [];
   }
 }
 
@@ -104,7 +90,7 @@ function menuIcon(command, args) {
   if (command === "action") return args.icon; // _herdr: RIGHT-CLICK ACTIONS
   if (command === "review") return "mods/workspace-chrome/git-compare.svg"; // _herdr: REVIEW DIALOG
   if (command === "priority") return `mods/workspace-chrome/${args?.on ? "check" : args?.p ? "layers" : "minus"}.svg`; // _herdr
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -123,9 +109,6 @@ function openReview(space) {
   openReviewWithChat(space);
 }
 
-// _herdr: RIGHT-CLICK ACTIONS: how long a menu waits for its actions before it shows without them.
-const ACTIONS_WAIT_MS = 400;
-
 export default class Menu extends View {
   init(_props, cx) {
     this.at = 0;
@@ -135,20 +118,7 @@ export default class Menu extends View {
     const p = props();
     const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
     // _herdr: RIGHT-CLICK ACTIONS, local spaces only (the hover card was local only too).
-    // The menu shows "…" until they are read (at most ACTIONS_WAIT_MS), then its full list once: a later answer is
-    // dropped, so no item moves under the pointer or the keyboard selection.
-    if (space && !space.machine) {
-      this.actions = null;
-      cx.spawn(async (cx) => {
-        const found = rowActionItems(await rowActions(`space:${space.id}`, space.id).catch(() => null));
-        if (this.actions !== null) return;
-        this.actions = found;
-        cx.notify();
-      });
-      cx.timer?.after?.(ACTIONS_WAIT_MS, (cx) => { // too slow: the Orchestrator item alone (no reads)
-        if (this.actions === null) { this.actions = rowActionItems({ orc: rowOrc(`space:${space.id}`, space.id) }); cx?.notify?.(); }
-      });
-    }
+    if (space && !space.machine) loadRowActions(this, cx, `space:${space.id}`, space.id);
   }
 
   choose(i, cx) {
@@ -190,7 +160,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || (it[1] === "priority" && list[i - 1][1] !== "priority") || (it[1] !== "action" && list[i - 1][1] === "action") || list[i - 1][1] === "review" || it[1] === "app.help" || it[1] === "mod.open" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[1].endsWith(".close") || (it[1] === "priority" && list[i - 1][1] !== "priority") || (it[1] !== "action" && list[i - 1][1] === "action") || list[i - 1][1] === "review"), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(31)

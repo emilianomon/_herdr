@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import contextlib
+import io
 import json
 import os
 import re
@@ -28,7 +30,6 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(M.default_for("codex"), data["p2Model"])
         self.assertIsNone(M.default_for("grok"))
         self.assertEqual(M.harness_args("grok"), [])
-        self.assertEqual(M.cheap_model(), data["cheapModel"]["model"])
         self.assertEqual(M.cheap_args(), ["--model", data["cheapModel"]["model"], "--effort", data["cheapModel"]["effort"]])
         self.assertNotEqual(data["cheapFallbackModel"]["model"], M.default_for("codex")["model"])
 
@@ -240,6 +241,39 @@ class SyncAgentsTests(unittest.TestCase):
     def test_role_without_frontmatter_is_refused(self):
         with self.assertRaises(ValueError):
             M.claude_role_set("no frontmatter\n", "m", "high")
+
+
+class SyncCommandTests(unittest.TestCase):
+    def sync(self, *argv, rows=((True, "one"), (True, "two")), error=None):
+        calls, out = [], io.StringIO()
+
+        def recorder(name):
+            def run(check=False, root=None):
+                calls.append((name, check, root))
+                if error:
+                    raise error
+                return list(rows)
+            return run
+        with patch.object(M, "sync_user", recorder("user")), patch.object(M, "sync_agents", recorder("agents")), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as end:
+            M.main(list(argv))
+        return calls, out.getvalue(), end.exception.code
+
+    def test_each_command_runs_its_sync_once_and_prints_the_rows(self):
+        for argv, call in ((["sync-user"], ("user", False, None)), (["sync-user", "--check"], ("user", True, None)),
+                           (["sync-agents"], ("agents", False, None)), (["sync-agents", "--check"], ("agents", True, None)),
+                           (["sync-agents", "--dir", "/home"], ("agents", False, "/home")),
+                           (["sync-agents", "--check", "--dir", "home"], ("agents", True, os.path.abspath("home")))):
+            self.assertEqual(self.sync(*argv), ([call], "✅ one\n✅ two\n", 0))
+            self.assertEqual(self.sync(*argv, rows=((True, "one"), (False, "two")))[1:], ("✅ one\n❌ two\n", 1))
+
+    def test_a_failed_sync_is_one_row(self):
+        for argv, what in ((["sync-user"], "user CLI default models"), (["sync-agents"], "reviewer roles"), (["sync-agents", "--dir", "/x"], "reviewer roles")):
+            self.assertEqual(self.sync(*argv, error=ValueError("no slot"))[1:], (f"❌ {what}: no slot\n", 1))
+
+    def test_other_arguments_print_the_usage(self):
+        for argv in (["sync-user", "--dir", "/x"], ["sync-agents", "--dir"], ["sync-agents", "--dir", "/x", "--check"], ["sync-agents", "x", "--dir", "/x"], ["sync-agents", "/x"], ["sync"], []):
+            self.assertEqual(self.sync(*argv), ([], "", M.__doc__), argv)
 
 
 class HarnessTests(unittest.TestCase):

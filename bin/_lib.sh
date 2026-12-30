@@ -16,13 +16,6 @@ HERDR_APP="${HERDR_APP:-$HERDR_DIR/bin/shim/herdr-app}"
 
 die() { echo "error: $*" >&2; exit 1; }
 
-put() {
-  local dir="${*: -1}" f
-  for f in "${@:1:$#-1}"; do
-    cmp -s "$f" "$dir/${f##*/}" || cp "$f" "$dir/" || return
-  done
-}
-
 # Print the Herdr.app bundle path: $HERDR_APP_BUNDLE, else the app Spotlight finds by its bundle id; nothing when none.
 herdr_app_bundle() {
   if [ -n "${HERDR_APP_BUNDLE:-}" ]; then echo "$HERDR_APP_BUNDLE"; return; fi

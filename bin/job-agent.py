@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 import datetime as dt
 import json
-from pathlib import Path
-import shutil
 import subprocess
 import time
 
@@ -11,19 +9,16 @@ import jobs as J
 import models
 import session
 
-HC = shutil.which("hc") or str(Path.home() / ".local/bin/hc")  # on PATH first, as session.py
-HERDR_APP = Path.home() / ".local/bin/herdr-app"
-
 
 def core(*args):
-    result = J.command([HC, *args, "--json"], timeout=20)
+    result = J.command([session.HC, *args, "--json"], timeout=20)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout).strip())
     return json.loads(result.stdout)
 
 
 def get(address):
-    result = J.command([HC, "get", address, "--json"])
+    result = J.command([session.HC, "get", address, "--json"])
     if result.returncode == 3:
         return None
     if result.returncode:
@@ -33,11 +28,6 @@ def get(address):
 
 def owned(info, identity):
     return info and info.get("labels", {}).get("job.id") == identity
-
-
-def status(info):
-    value = info.get("status") or {}
-    return value.get("state") if isinstance(value, dict) else value
 
 
 def codex_turn_outcome(run, sid):
@@ -123,7 +113,7 @@ PLACEHOLDER_TAB = "_new"
 
 
 def app(*args, timeout=15):
-    result = J.command([HERDR_APP, *args], timeout=timeout)
+    result = J.command([session.HERDR_APP, *args], timeout=timeout)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout).strip() or "herdr-app " + args[0] + " failed")
     return result.stdout
@@ -178,14 +168,14 @@ def place(address, title):
 
 def start(job, runtime, run):
     """A new Orchestrator in its own tab of the Orchestrator space, with the job prompt as its first prompt."""
-    profile = J.model_settings(run.get("profile_settings") or job)
+    profile = J.model_settings(job)
     run["harness"] = profile["harness"]
     sid = orchestrator_space()
     prompt = ("This is a Herdr job run: you are a new Orchestrator started by the job \"" + job["name"] + "\". "
               "Follow your folder's instructions as any Orchestrator. Your tab is already named; keep its title. "
               "Do not commit, stage, push, or add comments unless explicitly requested in the job prompt. "
               "Report the result when the work is done.\n\n" + job["prompt"])
-    result = J.command([HC, "run", "--json", "--bg", "--no-parent", "--no-notify", "--cwd", integration.ORCHESTRATOR_DIR,
+    result = J.command([session.HC, "run", "--json", "--bg", "--no-parent", "--no-notify", "--cwd", integration.ORCHESTRATOR_DIR,
                         "--label", "herdr.space=" + sid, "--label", "job.id=" + job["id"],
                         "--label", "job.run=" + run["id"], "--label", "agent.harness=" + profile["harness"],
                         "--", *argv(job, profile), prompt], timeout=25)
@@ -197,7 +187,6 @@ def start(job, runtime, run):
         raise RuntimeError("Core did not return a terminal address")
     runtime["terminal"] = address
     run["terminal"] = address
-    run["baseline_turn"] = -1
     run["delivered"] = True
     try:
         place(address, tab_title(job["name"]))
@@ -249,7 +238,8 @@ def reconcile(job, runtime):
             run["codex_session"] = sid
     if run["status"] == "needs-review":
         return
-    current = status(info)
+    current = info.get("status") or {}
+    current = current.get("state") if isinstance(current, dict) else current
     outcome = codex_turn_outcome(run, sid) if current == "idle" and harness == "codex" else None
     if current in ("working", "blocked"):
         run["status"] = current
@@ -257,12 +247,12 @@ def reconcile(job, runtime):
     elif current == "error":
         run.update(status="failed", ended=time.time(), reason="Agent reported an error")
         end(runtime)
-    elif outcome or (current == "done" and (run.get("seen_working") or info.get("turn", 0) > run.get("baseline_turn", 0))):
+    elif outcome or current == "done":
         run.update(status=outcome or "completed", ended=time.time())
         end(runtime)
         if "output" not in run:
             try:
-                result = J.command([HC, "read", address, "--lines", "150"], timeout=10)
+                result = J.command([session.HC, "read", address, "--lines", "150"], timeout=10)
                 run["output"] = result.stdout[-24000:] if result.returncode == 0 else "Output unavailable"
             except (OSError, subprocess.TimeoutExpired):
                 run["output"] = "Output unavailable"
@@ -286,7 +276,7 @@ def stop(runtime, identity):
         raise RuntimeError("Refusing to stop a terminal owned by another task")
     for record in runtime.get("history", []):
         if record.get("terminal") == address and not record.get("output") and not record.get("archived"):
-            response = J.command([HC, "read", address, "--lines", "150"], timeout=10)
+            response = J.command([session.HC, "read", address, "--lines", "150"], timeout=10)
             if response.returncode == 0:
                 record["output"] = response.stdout[-24000:]
     if info.get("state") == "live":

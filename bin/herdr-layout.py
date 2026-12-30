@@ -35,6 +35,16 @@ def find(node, node_id):
     return None
 
 
+def block(node_id, mod, px=None, **props):
+    return {"id": node_id, "type": "block", **({"size": {"px": px}} if px else {}),
+            "content": {"mod": mod, **({"props": props} if props else {})}}
+
+
+def put(parent, *blocks, drop=()):
+    gone = [*drop, *(b["id"] for b in blocks)]
+    parent["children"] = [c for c in parent.get("children", []) if c.get("id") not in gone] + list(blocks)
+
+
 def preserve_sizes(tree, previous):
     for node_id in SIZE_NODES:
         old, new = find(previous, node_id), find(tree, node_id)
@@ -90,18 +100,13 @@ def build(source, workspace=None, previous=None):
     # herdr-menu: the terminal right-click menu; its Close pane is recorded for Cmd+Shift+T (CLOSED TERMINALS).
     tree["terminal_menu"] = "herdr-menu"
     side = find(tree, "sidebar") or tree
-    side["children"] = [c for c in side.get("children", []) if c.get("id") != "tab-namer"]
-    side["children"] = [c for c in side["children"] if c.get("id") != "t3-limits"]
-    # t3-limits: usage bars, last in the lists column under Spaces; props.node lets it fit (and hide) its own block.
-    # The shipped agents list (the old Orchestrators list, herdr-agents) is removed.
+    put(side, drop=("t3-limits",))
+    # The lists column: Spaces, then herdr-notices (the Notifications list: agent events, in its sort menu's order), then
+    # t3-limits (usage bars); both size and hide their own block. The shipped agents list is removed.
     lists = find(tree, "sidebar-lists") or side
-    lists["children"] = [c for c in lists.get("children", []) if c.get("id") not in ("notices", "t3-limits", "agents")]
+    put(lists, block("notices", "herdr-notices", 33), block("t3-limits", "t3-limits", 33, node="t3-limits"), drop=("agents",))
     for c in lists["children"]:
         if c.get("id") == "spaces": c["min"] = 32
-    # herdr-notices: the Notifications list (agent events, in its sort menu's order) right above Usage; it sizes and hides its own block.
-    lists["children"].append({"id": "notices", "type": "block", "size": {"px": 33}, "content": {"mod": "herdr-notices"}})
-    lists["children"].append({"id": "t3-limits", "type": "block", "size": {"px": 33}, "content": {"mod": "t3-limits", "props": {"node": "t3-limits"}}})
-    side["children"].append({"id": "tab-namer", "type": "block", "size": {"px": 1}, "content": {"mod": "tab-namer"}})
     placed = {"spaces": swap(tree, ("spaces",), ({"mod": "spaces"}, {"mod": "sheet-side", "props": {"part": "spaces"}}), "herdr-spaces"),
               "tabs": swap(tree, ("tabs",), ({"mod": "tabs"}, {"mod": "sheet-tabs"}), "herdr-tabs")}
     # herdr-chrome: the sidebar header (logo, resume-limited button, search, sidebar toggle; RESUME LIMITED BUTTON).
@@ -112,80 +117,34 @@ def build(source, workspace=None, previous=None):
         for key, readers in SHEET_OPTIONS.items():
             if all(placed[r] for r in readers):
                 options.pop(key, None)
-    # pr-flow: the PR panel, a third child of the side panel stack (button "PR" in herdr-tabs). It lists every open PR
-    # of the workspace repos (props.workspace when given, else the Settings workspace) and every open PR of each logged-in
-    # gh account (props.mine), grouped by owner.
+    # The side panel stack (the buttons of herdr-tabs). pr-flow lists every open PR of the workspace repos (props.workspace
+    # when given, else the Settings workspace) and of each logged-in gh account (props.mine), grouped by owner. PANEL VIEWS:
+    # the contained views of the Review (also a dialog) and the Questions, beside Notes and the Orchestrators' warnings
+    # (ORCHESTRATOR FEEDBACKS; the tab bar offers them only with an Orchestrator folder).
+    # The panels of drop are removed (Diff, Files, Git, Board, Browser, Schedules): a stack left on one shows PR or Jobs.
     body = find(tree, "panel-body")
     if body is not None:
-        # The shipped Diff ("changes") and Files ("files") panels are removed.
-        body["children"] = [c for c in body.get("children", []) if c.get("id") not in ("changes", "files")]
-        if body.get("active") in ("changes", "files", "graph"): body["active"] = "pr"
-    if body is not None:
-        body["children"] = [c for c in body.get("children", []) if c.get("id") != "pr"]
-        pr_props = {"mine": True, **({"workspace": workspace} if workspace else {})}
-        body["children"].append({"id": "pr", "type": "block", "content": {"mod": "pr-flow", "props": pr_props}})
+        put(body, block("pr", "pr-flow", mine=True, **({"workspace": workspace} if workspace else {})), block("notes", "space-notes"),
+            block("review", "git-graph", role="review", view="panel"), block("questions", "herdr-questions", view="panel"),
+            block("feedbacks", "herdr-feedbacks", view="panel"), block("jobs", "herdr-jobs"),
+            drop=("changes", "files", "graph", "board", "browser", "schedules"))
+        if body.get("active") in ("changes", "files", "graph", "board", "browser"): body["active"] = "pr"
+        if body.get("active") == "schedules": body["active"] = "jobs"
     else:
         print("warning: no panel-body stack in layout main; pr-flow not set")
-    # git-graph: no Git panel (removed): an old "graph" block is dropped; the mod's Review shows
-    # in the "review" child below (PANEL VIEWS) and as the Review dialog (Cmd+Shift+R, a space row's right-click Review).
-    if body is not None:
-        body["children"] = [c for c in body["children"] if c.get("id") != "graph"]
-    # space-notes: the Notes panel (one Markdown note; button "Notes" left of Questions in herdr-tabs). Its controller copy
-    # puts the permanent Orchestrator's terminal beside the panel's stack (NOTES VIEW, herdr-mods/notes-view.js).
-    if body is not None:
-        body["children"] = [c for c in body["children"] if c.get("id") != "notes"]
-        body["children"].append({"id": "notes", "type": "block", "content": {"mod": "space-notes"}})
-    # PANEL VIEWS: the contained views of the Review (git-graph role "review") and the
-    # Questions feed (herdr-questions), beside Notes, and the Orchestrators' warnings (herdr-feedbacks: ORCHESTRATOR
-    # FEEDBACKS; the tab bar offers it only with an Orchestrator folder); the Review also opens expanded as its dialog. The Board's "board"
-    # child (removed) is dropped.
-    if body is not None:
-        body["children"] = [c for c in body["children"] if c.get("id") not in ("board", "review", "questions", "feedbacks")]
-        if body.get("active") == "board":
-            body["active"] = "pr"
-        body["children"].append({"id": "review", "type": "block", "content": {"mod": "git-graph", "props": {"role": "review", "view": "panel"}}})
-        body["children"].append({"id": "questions", "type": "block", "content": {"mod": "herdr-questions", "props": {"view": "panel"}}})
-        body["children"].append({"id": "feedbacks", "type": "block", "content": {"mod": "herdr-feedbacks", "props": {"view": "panel"}}})
-    side["children"] = [c for c in side["children"] if c.get("id") != "notes-controller"]
-    if body is not None:
-        body["children"] = [c for c in body.get("children", []) if c.get("id") not in ("jobs", "schedules")]
-        if body.get("active") == "schedules": body["active"] = "jobs"
-        body["children"].append({"id": "jobs", "type": "block", "content": {"mod": "herdr-jobs"}})
-    # The Browser panel (browser-tabs, added and removed: it could not show pages in Herdr): an old "browser"
-    # child of the side panel stack is dropped; a stack left on it shows PR.
-    if body is not None:
-        body["children"] = [c for c in body["children"] if c.get("id") != "browser"]
-        if body.get("active") == "browser":
-            body["active"] = "pr"
-    side["children"] = [c for c in side["children"] if c.get("id") not in ("job-controller", "schedule-controller")]
-    side["children"].append({"id": "job-controller", "type": "block", "size": {"px": 1}, "content": {"mod": "herdr-jobs", "props": {"mode": "controller"}}})
-    # herdr-responsive: RESPONSIVE MODES controller (window width -> wide / medium / tablet / phone; the only writer of the
-    # mode). A copy starts only when its block first shows, so a second copy sits in `work`: it runs while the sidebar is
-    # hidden (a restart in the phone terminal or panel region, a hidden sidebar), the sidebar copy otherwise.
-    side["children"] = [c for c in side["children"] if c.get("id") != "responsive-controller"]
-    side["children"].append({"id": "responsive-controller", "type": "block", "size": {"px": 1}, "content": {"mod": "herdr-responsive"}})
+    # The mods that run without a view, 1 px each. A copy starts only when its block first shows, so what must run while the
+    # sidebar is hidden (a restart in the phone terminal or panel region too) sits in `work`: mem-guard, the space-notes
+    # controller (keeps the permanent Orchestrator running and in the Notes view, herdr-mods/notes-view.js), the git-graph
+    # PUSH RUNNER (runs every Review Push, so the Review dialog closes while one runs; it never closes), the t3-limits rotation
+    # runner (NO OS BACKGROUND JOBS) and a second RESPONSIVE MODES controller (window width -> wide / medium / tablet / phone;
+    # the only writer of the mode; the sidebar copy runs otherwise).
+    put(side, block("tab-namer", "tab-namer", 1), block("job-controller", "herdr-jobs", 1, mode="controller"),
+        block("responsive-controller", "herdr-responsive", 1), drop=("notes-controller", "schedule-controller"))
     work = find(tree, "work")
     if work is not None and isinstance(work.get("children"), list):
-        work["children"] = [c for c in work["children"] if c.get("id") != "responsive-controller-work"]
-        work["children"].append({"id": "responsive-controller-work", "type": "block", "size": {"px": 1},
-                                 "content": {"mod": "herdr-responsive", "props": {"host": "work"}}})
-        # t3-limits rotation runner (NO OS BACKGROUND JOBS): ticks even when an app start keeps the sidebar hidden; it sits
-        # right before responsive-controller-work, which stays last.
-        work["children"] = [c for c in work["children"] if c.get("id") != "rotation-runner"]
-        work["children"].insert(len(work["children"]) - 1, {"id": "rotation-runner", "type": "block", "size": {"px": 1},
-                                 "content": {"mod": "t3-limits", "props": {"role": "rotation-runner"}}})
-        # git-graph PUSH RUNNER: runs every Review Push, so the Review dialog closes while one
-        # runs (push-runner.js); it never closes. Right before rotation-runner.
-        work["children"] = [c for c in work["children"] if c.get("id") != "push-runner"]
-        work["children"].insert(len(work["children"]) - 2, {"id": "push-runner", "type": "block", "size": {"px": 1},
-                                 "content": {"mod": "git-graph", "props": {"role": "push-runner"}}})
-        # space-notes controller: keeps the permanent Orchestrator running and in the Notes view. Right before push-runner.
-        work["children"] = [c for c in work["children"] if c.get("id") != "notes-controller"]
-        work["children"].insert(len(work["children"]) - 3, {"id": "notes-controller", "type": "block", "size": {"px": 1},
-                                 "content": {"mod": "space-notes", "props": {"mode": "controller"}}})
-        work["children"] = [c for c in work["children"] if c.get("id") != "mem-guard"]
-        work["children"].insert(len(work["children"]) - 4, {"id": "mem-guard", "type": "block", "size": {"px": 1},
-                                 "content": {"mod": "mem-guard"}})
+        put(work, block("mem-guard", "mem-guard", 1), block("notes-controller", "space-notes", 1, mode="controller"),
+            block("push-runner", "git-graph", 1, role="push-runner"), block("rotation-runner", "t3-limits", 1, role="rotation-runner"),
+            block("responsive-controller-work", "herdr-responsive", 1, host="work"))
     if isinstance(side.get("max"), (int, float)):
         side["max"] = SIDEBAR_MAX
     # SIDEBAR OPEN OR HIDDEN: a fixed `min`, so Herdr never squeezes it under 336 px (the toggle hides it instead).

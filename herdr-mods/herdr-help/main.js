@@ -8,7 +8,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { keys, props, closeOverlay, theme } from "herdr";
-import { viewport } from "./responsive.js"; // RESPONSIVE MODES
+import { cardWidth } from "./responsive.js"; // RESPONSIVE MODES
 
 const LABELS = {
   // _herdr
@@ -173,11 +173,7 @@ function listHeight(groups) {
 
 // RESPONSIVE MODES: the overlay is 0.96 of the window with no frame (mod.json); the sheet draws its own card, 640 px at
 // most (the shipped popup width), centered; a press beside it closes. Under 480 px the key column narrows to 88.
-const CARD = 640, SHARE = 0.96, NARROW = 480;
-function cardWidth() {
-  const v = viewport();
-  return v ? Math.min(CARD, Math.floor(v.width * SHARE)) : CARD;
-}
+const CARD = 640, NARROW = 480;
 const keyColumn = (width) => (width < NARROW ? 88 : 120);
 
 export default class Help extends View {
@@ -194,7 +190,7 @@ export default class Help extends View {
   render() {
     const t = theme();
     const groups = grouped(this.rows, this.filter);
-    const keyW = keyColumn(cardWidth());
+    const keyW = keyColumn(cardWidth(CARD));
     // The card: the look of Herdr's popup frame, drawn here (mod.json frame "none").
     const card = v_flex()
       .id("herdr-help")
