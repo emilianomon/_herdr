@@ -5,9 +5,8 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 
-test("Jobs follows PR and uses a clock icon", () => {
+test("Jobs uses a clock icon", () => {
   const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
-  assert.ok(source.indexOf('panelButton("jobs"') > source.indexOf('panelButton("pr"'));
   assert.match(source, /mods\/herdr-jobs\/clock\.svg/);
 });
 
@@ -48,7 +47,7 @@ function fixture(storage = opened(), values = integration("/w/herdr", {}, "/w/or
     { id: "main", type: "stack", active: "task-view", children: [
       { id: "task-view", type: "block", content: { tab: "active", pane: { header: { height: 30 } } } },
     ] },
-    { id: "panel", hidden: true, children: [{ id: "panel-body", active: "pr" }] },
+    { id: "panel", hidden: true, children: [{ id: "panel-body", active: "notes" }] },
   ] };
   const env = {
     View: class {}, div: element, svg: element, image: element, h_flex: element, v_flex: element,
@@ -65,14 +64,14 @@ function fixture(storage = opened(), values = integration("/w/herdr", {}, "/w/or
     agents: () => m.agents ?? [], focused: () => m.focus, layout: () => plain(m.layout),
     props: () => m.activeProps, keys: () => m.keys ?? [], settings: () => ({ zoom: 1 }),
     theme: () => ({ border: "border", chrome: "chrome", raised: "raised", selected: "selected", foreground: "foreground", accent: "accent" }),
-    window: () => ({ platform: m.platform ?? "macos" }),
+    window: () => ({ platform: m.platform ?? "macos" }), appWindow: () => ({ platform: m.platform ?? "macos" }),
     shared: (key) => m.shared[key] ?? null,
     setShared: (key, value) => { m.shared[key] = value; },
     localStorage: { getItem: (key) => storage[key] ?? null, setItem: (key, value) => { storage[key] = value; }, removeItem: (key) => { delete storage[key]; } },
     nextCommand: () => new Promise((resolve) => m.commands.push(resolve)),
-    exec: async (cmd, args, ...rest) => (cmd === "python3" && args?.[1] === "ensure" && m.chat ? { code: 0, stdout: JSON.stringify({ terminal: m.chat }) }
+    exec: async (cmd, args, ...rest) => (m.chat && cmd === "hc" && args[0] === "get" ? { code: 0, stdout: JSON.stringify({ address: m.chat, state: "live" }) }
       : m.exec ? m.exec(cmd, args, ...rest) : { code: 0, stdout: "" }),
-    readTextFile: async () => "{}",
+    readTextFile: async (file) => (file.endsWith("/space-prs.json") && m.prCache ? JSON.stringify(m.prCache) : "{}"),
     watchFolder: () => new Promise(() => {}), checking: () => true, // no FeedbackReader (check-feedbacks.cjs runs it)
     openOverlay: (spec) => { m.overlays.push(plain(spec)); return `ov${m.overlays.length}`; },
     closeOverlay: (id) => { m.closed.push(id); },
@@ -120,6 +119,7 @@ function fixture(storage = opened(), values = integration("/w/herdr", {}, "/w/or
   vm.runInContext(source("../hover-summary.js") + "\nglobalThis.lookup = orchestratorsOf; globalThis.primary = orchestratorOf;", context);
   vm.runInContext(source("../agent-rows.js"), context); // agentNameBadge, cardBadges
   vm.runInContext(source("../questions.js"), context); // QUESTIONS FEED (the Questions button)
+  vm.runInContext(source("../card-reader.js"), context);
   vm.runInContext(source("../feedbacks.js"), context); // ORCHESTRATOR FEEDBACKS (the Feedbacks button)
   vm.runInContext(source("../review-chat.js"), context); // REVIEW CHAT (the Review dialog's chat)
   vm.runInContext(source("main.js") + "\nglobalThis.Tabs = Tabs;", context);
@@ -680,11 +680,11 @@ test("the + button opens herdr-new-menu, the new-menu clone with the Orchestrato
   assert.deepEqual({ mod, kind }, { mod: "herdr-new-menu", kind: "popup" });
 });
 
-test("the item buttons sit before PR, outside the strip; no Board button and no board command", async () => {
+test("the item buttons sit before Jobs, outside the strip; no PR or Board button and no board command", async () => {
   const m = fixture();
-  find(m.layout, "panel-body").children = ["pr", "jobs"].map(id => ({ id }));
+  find(m.layout, "panel-body").children = ["pr", "jobs"].map(id => ({ id })); // an old layout still holds the PR panel
   const bar = m.tabs.render();
-  assert.deepEqual(bar.items.map((n) => n.key).filter(Boolean).slice(0, 6), ["space-logo", "tab-new", "tab-questions", "tab-feedbacks", "tab-review", "panel-pr"]);
+  assert.deepEqual(bar.items.map((n) => n.key).filter(Boolean).slice(0, 6), ["space-logo", "tab-new", "tab-questions", "tab-feedbacks", "tab-review", "panel-jobs"]);
   assert.equal(find(bar, "tab-board"), null);
   for (const command of ["board", "toggle-board", "show-board", "expand-board"]) await m.command(command);
   assert.equal(m.overlays.length, 0);
@@ -1061,10 +1061,10 @@ test("SPACE GIT BADGE: a space row shows the Git icon while an agent row of it h
 
 test("no Git button or file count badge: the Git panel is removed (the Review dialog, Cmd+Shift+R)", () => {
   const m = fixture();
-  find(m.layout, "panel-body").children = [{ id: "graph" }, { id: "pr" }];
+  find(m.layout, "panel-body").children = [{ id: "graph" }, { id: "jobs" }];
   const bar = m.tabs.render();
   assert.equal(find(bar, "panel-graph"), null);
-  assert.ok(find(bar, "panel-pr"));
+  assert.ok(find(bar, "panel-jobs"));
   m.tabs.openPanelMenu();
   assert.deepEqual(plain(m.overlays.at(-1).props), { panelMenu: true });
 });
@@ -1336,63 +1336,96 @@ test("Orchestrator crowns appear on aliases and original tabs but not workers", 
 });
 
 
-test("saved Diff and Git selections migrate to PR and the panel never hides", () => {
-  const storage = { panels: JSON.stringify({ task: "changes", other: "graph", home: null }) };
-  const m = fixture(storage);
-  assert.deepEqual(JSON.parse(storage.panels), { task: "pr", other: "pr", home: null });
-  find(m.layout, "panel-body").active = "graph";
+// PANEL ON CLICK: Herdr's own commands on the fixture's layout.
+const apply = (m) => { m.runs = { push([command, args]) {
+  if (command === "layout.show" || command === "layout.hide") find(m.layout, args.id).hidden = command === "layout.hide";
+  if (command === "layout.select") find(m.layout, args.stack).active = args.child;
+} }; };
+const goTo = (m, id) => { for (const s of m.spaces) s.active = s.id === id; m.tabs.render(); m.tabs.render(); };
+
+test("PANEL ON CLICK: a space change never opens the panel; an open one stays open and shows the panel of that space", () => {
+  const m = fixture({ panels: JSON.stringify({ task: "jobs", home: "notes" }) });
+  viewLayout(m, "jobs", true);
+  const panel = find(m.layout, "panel"), body = find(m.layout, "panel-body");
+  apply(m);
   m.tabs.render();
-  assert.ok(m.runs.some(([command, args]) => command === "layout.select" && args.child === "pr"));
-  assert.ok(m.runs.some(([command, args]) => command === "layout.show" && args.id === "panel"));
-  find(m.layout, "panel").hidden = false;
-  find(m.layout, "panel-body").active = "pr";
-  m.runs = [];
-  m.spaces[0].active = true; m.spaces[1].active = false;
-  m.tabs.render();
-  assert.ok(!m.runs.some(([command]) => command === "layout.hide" || command === "layout.select"));
-  assert.deepEqual(JSON.parse(storage.panels).home, "pr");
+  for (const id of ["home", "task"]) { goTo(m, id); assert.equal(panel.hidden, true, id); }
+  panel.hidden = false;
+  goTo(m, "home");
+  assert.deepEqual([panel.hidden, body.active], [false, "notes"]);
+  goTo(m, "task");
+  assert.deepEqual([panel.hidden, body.active], [false, "jobs"]);
 });
 
-test("PANEL ALWAYS OPEN: the shown panel's button does not close it; another button switches", () => {
-  const m = fixture();
-  find(m.layout, "panel").hidden = false;
-  find(m.layout, "panel-body").children = ["pr", "jobs"].map(id => ({ id }));
-  m.tabs.render();
-  m.runs = [];
-  click(find(m.tabs.render(), "panel-pr"));
-  assert.deepEqual(m.runs, []);
-  click(find(m.tabs.render(), "panel-jobs"));
-  assert.deepEqual(plain(m.runs), [["layout.select", { stack: "panel-body", child: "jobs" }], ["layout.show", { id: "panel" }]]);
-  find(m.tabs.render(), "panel-jobs").handlers.on_click({}, { stop_propagation() {}, notify: () => assert.fail("Herdr redraws after the command") });
-  find(m.layout, "panel").hidden = true;
-  m.runs = [];
-  m.tabs.render();
-  assert.ok(m.runs.some(([command, args]) => command === "layout.show" && args.id === "panel"));
-});
-
-test("a window still showing a removed panel (Files, Git) moves to PR; its button is lit in the same redraw", () => {
-  for (const mode of ["wide", "phone"]) {
+test("PANEL ON CLICK: an app start closes the panel Herdr kept open; a new copy in the same app leaves it", async () => {
+  for (const [mode, before, hidden] of [["wide", "41", true], ["phone", "41", true], ["wide", "42", false]]) {
     const m = fixture();
-    if (mode === "phone") setMode(m, mode);
-    find(m.layout, "panel").hidden = false;
-    Object.assign(find(m.layout, "panel-body"), { active: "files", children: ["pr", "jobs"].map((id) => ({ id })) });
-    m.shared["pr-flow.open"] = 3;
-    m.runs = { push([command, args]) { if (command === "layout.select") find(m.layout, args.stack).active = args.child; } };
-    const bar = m.tabs.render();
-    assert.equal(find(m.layout, "panel-body").active, "pr", mode);
-    if (mode === "phone") continue;
-    assert.deepEqual(["panel-pr", "panel-jobs"].map((id) => find(bar, id).style.bg[0]), ["selected", "chrome"]);
-    assert.ok(labels(find(bar, "panel-pr")).includes("3"));
-    m.shared["pr-flow.open"] = 12;
-    assert.ok(labels(find(m.tabs.render(), "panel-pr")).includes("9+"));
+    if (mode === "phone") setMode(m, mode, { region: "panel" });
+    viewLayout(m, "jobs");
+    m.shared["herdr-tabs.app"] = before;
+    m.exec = async () => ({ code: 0, stdout: "42\n" });
+    apply(m);
+    m.tabs.init({}, { spawn: (fn) => m.jobs.push(fn({ notify() {} })) });
+    await flush();
+    m.tabs.render();
+    assert.equal(find(m.layout, "panel").hidden, hidden, `${mode} ${before}`);
+    if (mode === "phone") assert.equal(m.shared["herdr.responsive"].region, "terminal");
   }
 });
 
-test("panel order is PR Jobs with no Files, Diff or Git button", () => {
+test("PANEL ON CLICK: a saved panel that is gone (PR, Diff, Git) does not open", () => {
+  for (const gone of ["pr", "changes", "graph"]) {
+    const m = fixture({ panels: JSON.stringify({ task: gone }) });
+    viewLayout(m, gone, true);
+    apply(m);
+    m.tabs.render();
+    assert.deepEqual([find(m.layout, "panel").hidden, find(m.layout, "panel-body").active], [true, "notes"], gone);
+  }
+});
+
+test("PANEL ON CLICK: the shown panel's button closes it, in wide too; another button switches", () => {
   const m = fixture();
-  find(m.layout, "panel-body").children = ["files", "changes", "graph", "pr", "jobs"].map(id => ({ id }));
+  viewLayout(m, "notes");
+  m.tabs.render();
+  m.runs = [];
+  click(find(m.tabs.render(), "panel-jobs"));
+  assert.deepEqual(plain(m.runs), [["layout.select", { stack: "panel-body", child: "jobs" }], ["layout.show", { id: "panel" }]]);
+  find(m.tabs.render(), "panel-jobs").handlers.on_click({}, { stop_propagation() {}, notify: () => assert.fail("Herdr redraws after the command") });
+  for (const [key, id] of [["panel-jobs", "jobs"], ["panel-notes", "notes"], ["tab-questions", "questions"], ["tab-feedbacks", "feedbacks"]]) {
+    find(m.layout, "panel-body").active = id;
+    m.runs = [];
+    click(find(m.tabs.render(), key));
+    assert.deepEqual(plain(m.runs), [["layout.hide", { id: "panel" }]], key);
+  }
+  find(m.layout, "panel").hidden = true;
+  m.runs = [];
+  m.tabs.render();
+  assert.deepEqual(m.runs, [], "a redraw does not open it again");
+});
+
+test("a window still showing a removed panel (Files, PR) closes it; the shown panel's button is lit", () => {
+  for (const gone of ["files", "pr"]) {
+    for (const mode of ["wide", "phone"]) {
+      const m = fixture();
+      if (mode === "phone") setMode(m, mode, { region: "panel" });
+      Object.assign(find(m.layout, "panel-body"), { active: gone, children: ["notes", "jobs"].map((id) => ({ id })) });
+      find(m.layout, "panel").hidden = false;
+      apply(m);
+      const bar = m.tabs.render();
+      assert.deepEqual([find(m.layout, "panel-body").active, find(m.layout, "panel").hidden], ["notes", true], `${gone} ${mode}`);
+      if (mode === "phone") continue;
+      assert.deepEqual(["panel-notes", "panel-jobs"].map((id) => find(bar, id).style.bg[0]), ["chrome", "chrome"]);
+      find(m.layout, "panel").hidden = false;
+      assert.deepEqual(["panel-notes", "panel-jobs"].map((id) => find(m.tabs.render(), id).style.bg[0]), ["selected", "chrome"]);
+    }
+  }
+});
+
+test("panel order is Notes Jobs with no Files, Diff, Git or PR button", () => {
+  const m = fixture();
+  find(m.layout, "panel-body").children = ["files", "changes", "graph", "pr", "notes", "jobs"].map(id => ({ id }));
   const buttons = nodes(m.tabs.render()).filter(node => node.key?.startsWith("panel-"));
-  assert.deepEqual(buttons.map(node => node.key), ["panel-pr", "panel-jobs"]);
+  assert.deepEqual(buttons.map(node => node.key), ["panel-notes", "panel-jobs"]);
 });
 
 test("a working orchestrator shortcut shows its spinner and the arrow only on hover", () => {
@@ -1439,13 +1472,16 @@ test("TAB MENU: the row actions come first, then the tab's own items; each close
   const m = fixture();
   m.keys = [["cmd-r", "tab.rename"], ["cmd-t", "tab.new"], ["cmd-w", "tab-namer.close-tab"], ["cmd-f4", "tab.close"]]
     .map(([keys, action]) => ({ section: "global", keys, action }));
-  m.exec = async (cmd, args) => ({ code: 0, stdout: cmd === "git" && args.includes("get-url") ? "git@github.com:acme/server.git\n" : "" });
+  const execs = [], prReads = () => execs.filter(([, script]) => String(script).endsWith("/space-prs.py")).map(([, , , branches]) => JSON.parse(branches));
+  m.exec = async (cmd, args) => { execs.push([cmd, ...args]); return { code: 0, stdout: cmd === "git" && args.includes("get-url") ? "git@github.com:acme/server.git\n" : "" }; };
   m.branch = "fix-10";
-  m.shared["pr-flow.branches"] = [{ repo: "acme/server", branch: "fix-10", number: 7, url: "https://github.com/acme/server/pull/7" }];
+  m.prCache = { prs: [{ repo: "acme/server", branch: "fix-10", state: "OPEN", number: 7, url: "https://github.com/acme/server/pull/7" }] };
   find(m.tabs.render(), "tab-worker").handlers["on_mouse_down:right"]({}, { stop_propagation() {} });
   const menu = openMenu(m, m.overlays.at(-1).props.tabMenu);
   assert.deepEqual([menu.texts(), menu.redraws], [["…"], 0]);
   await Promise.all(menu.jobs);
+  await flush();
+  assert.deepEqual(prReads(), [[{ repo: "acme/server", branch: "fix-10" }]], "the bar's copy reads the PRs of the tab's branch");
   assert.deepEqual(menu.keys(), ["action-orc", "action-pr", "rename", "pin", "new", "close"]);
   assert.deepEqual([menu.texts(), menu.redraws], [["Go to alpha", "Open PR #7", "Rename", "cmd-r", "Pin tab", "New tab", "cmd-t", "Close", "cmd-w"], 1]);
   m.spaces[0].tabs[0].name = "gamma";
@@ -1453,8 +1489,8 @@ test("TAB MENU: the row actions come first, then the tab's own items; each close
   assert.deepEqual([menu.texts()[0], menu.redraws], ["Go to alpha", 1], "read in time: the 400 ms change nothing");
   m.runs = [];
   for (const row of menu.rows()) click(row);
-  assert.deepEqual(plain(m.runs), [["pane.focus", { pane: "orc-pane-a" }], ["pr-flow.show", null], ["layout.select", { stack: "panel-body", child: "pr" }], ["layout.show", { id: "panel" }],
-    ["tab.rename", { id: "worker" }], ["tab.new", { space: "task" }], ["closeTab", "worker"]]);
+  assert.ok(execs.some((x) => x.at(-1) === "https://github.com/acme/server/pull/7"), "Open PR #7 opens GitHub");
+  assert.deepEqual(plain(m.runs), [["pane.focus", { pane: "orc-pane-a" }], ["tab.rename", { id: "worker" }], ["tab.new", { space: "task" }], ["closeTab", "worker"]]);
   assert.deepEqual(m.closed, Array(6).fill("menu"));
   const panes = m.panes;
   Object.defineProperty(m, "panes", { configurable: true, get() { throw Error("Herdr reloads"); } });
@@ -1497,21 +1533,21 @@ const labels = (node) => nodes(node).flatMap((n) => n.items).filter((x) => typeo
 test("RESPONSIVE medium: the hidden panel is not forced open; a panel button opens it over the terminals, again hides it", () => {
   const m = fixture();
   setMode(m, "medium");
-  find(m.layout, "panel-body").children = ["pr", "jobs"].map(id => ({ id, content: { mod: id === "pr" ? "pr-flow" : id } }));
+  find(m.layout, "panel-body").children = ["notes", "jobs"].map(id => ({ id, content: { mod: id === "jobs" ? "herdr-jobs" : "space-notes" } }));
   find(m.layout, "panel").hidden = true;
   m.tabs.render();
   assert.ok(!m.runs.some(([command, args]) => command === "layout.show" && args.id === "panel"));
   m.runs = [];
-  click(find(m.tabs.render(), "panel-pr"));
+  click(find(m.tabs.render(), "panel-jobs"));
   // PANEL OVERLAY: the layout panel stays hidden (the terminals keep their width); the panel opens as a full-window dimmed dialog.
-  assert.deepEqual(plain(m.runs), [["layout.select", { stack: "panel-body", child: "pr" }]]);
+  assert.deepEqual(plain(m.runs), [["layout.select", { stack: "panel-body", child: "jobs" }]]);
   assert.equal(m.overlays.at(-1).kind, "dialog");
-  assert.equal(m.overlays.at(-1).mod, "pr-flow");
+  assert.equal(m.overlays.at(-1).mod, "herdr-jobs");
   m.runs = [];
-  click(find(m.tabs.render(), "panel-pr"));
+  click(find(m.tabs.render(), "panel-jobs"));
   assert.deepEqual(m.closed, [`ov${m.overlays.length}`], "the shown panel's button closes the overlay");
   assert.equal(m.shared["herdr.responsive.panel"], null);
-  assert.ok(!labels(find(m.tabs.render(), "panel-pr")).includes("PR"), "ICONS ONLY: medium too");
+  assert.ok(!labels(find(m.tabs.render(), "panel-jobs")).includes("Jobs"), "ICONS ONLY: medium too");
 });
 
 // ICONS ONLY: every width.
@@ -1519,10 +1555,9 @@ test("ICONS ONLY: panel and item buttons show icons only at every width, with th
   for (const mode of ["wide", "tablet"]) {
     const m = fixture();
     if (mode !== "wide") setMode(m, mode);
-    find(m.layout, "panel-body").children = ["notes", "pr", "jobs"].map(id => ({ id }));
+    find(m.layout, "panel-body").children = ["notes", "jobs"].map(id => ({ id }));
     const bar = m.tabs.render();
-    for (const [key, label] of [["panel-notes", "Overseer"], ["tab-questions", "Questions"], ["tab-review", "Review"],
-      ["panel-pr", "PR"], ["panel-jobs", "Jobs"]]) {
+    for (const [key, label] of [["panel-notes", "Overseer"], ["tab-questions", "Questions"], ["tab-review", "Review"], ["panel-jobs", "Jobs"]]) {
       assert.ok(!labels(find(bar, key)).includes(label), `${mode}: ${key} has no label`);
     }
     assert.deepEqual(find(bar, "panel-jobs").style.tooltip, ["Jobs"]);
@@ -1532,7 +1567,7 @@ test("ICONS ONLY: panel and item buttons show icons only at every width, with th
 
 test("OVERSEER SPINNER: the Overseer button shows the spinner in place of its crown only while the Overseer works", () => {
   const m = fixture();
-  find(m.layout, "panel-body").children = ["notes", "pr", "jobs"].map(id => ({ id }));
+  find(m.layout, "panel-body").children = ["notes", "jobs"].map(id => ({ id }));
   const overseer = { address: "ov", state: "live", status: "idle", labels: { "herdr.overseer": "1" } };
   m.terminals.push(overseer);
   const crown = () => nodes(find(m.tabs.render(), "panel-notes")).some((n) => n.asset === "mods/space-notes/crown-outline.svg");
@@ -1561,23 +1596,21 @@ test("RESPONSIVE phone: the Panels menu opens a panel region; the panel bar goes
   const m = fixture();
   setMode(m, "phone");
   find(m.layout, "panel-body").children = ["notes", "graph", "pr", "jobs"].map(id => ({ id }));
-  m.shared["pr-flow.open"] = 12;
   click(find(m.tabs.render(), "phone-panels"));
   assert.deepEqual(m.overlays.at(-1).props, { panelMenu: true });
   m.activeProps = { panelMenu: true, overlay: "ov1" };
   const menu = m.tabs.render();
-  assert.deepEqual(["pm-notes", "pm-board", "pm-review", "pm-graph", "pm-pr", "pm-jobs"].map((k) => Boolean(find(menu, k))), [true, false, true, false, true, true]);
+  assert.deepEqual(["pm-notes", "pm-board", "pm-review", "pm-graph", "pm-pr", "pm-jobs"].map((k) => Boolean(find(menu, k))), [true, false, true, false, false, true]);
   assert.equal(find(menu, "pm-review").handlers.on_click, undefined, "Review is off outside a git terminal");
-  assert.ok(labels(find(menu, "pm-pr")).includes("9+"));
   m.runs = [];
-  click(find(menu, "pm-pr"));
+  click(find(menu, "pm-jobs"));
   assert.deepEqual(m.closed, ["ov1"]);
-  assert.deepEqual(plain(m.runs[0]), ["layout.select", { stack: "panel-body", child: "pr" }]);
+  assert.deepEqual(plain(m.runs[0]), ["layout.select", { stack: "panel-body", child: "jobs" }]);
   assert.ok(m.runs.some(([command, args]) => command === "layout.hide" && args.id === "main"));
   assert.equal(m.shared["herdr.responsive"].region, "panel");
   m.activeProps = {};
   const panelBar = m.tabs.render();
-  assert.ok(labels(panelBar).includes("Pull requests"));
+  assert.ok(labels(panelBar).includes("Overseer"));
   m.runs = [];
   click(find(panelBar, "phone-back"));
   assert.ok(m.runs.some(([command, args]) => command === "layout.show" && args.id === "main"));
@@ -1641,7 +1674,7 @@ test("palette presses an open Review dialog's Push, else opens the Actions picke
 });
 
 // REVIEW CHAT: the Review dialog is a layout (head, the Review beside or below its chat, foot); a space whose chat runs
-// (listed, then confirmed by bin/review-chat.py ensure --no-start) opens with that terminal, else at once with the card.
+// (listed, then confirmed by hc get) opens with that terminal, else at once with the card.
 const blocks = (node) => (!node ? [] : node.type === "block" ? [node.content] : (node.children ?? []).flatMap(blocks));
 const reviewOf = (o) => (o.mod === "git-graph" ? o : blocks(o.layout).find((c) => c?.mod === "git-graph" && c.props?.role === "review") ?? null);
 const chatOf = (o) => blocks(o.layout).find((c) => c?.terminal) ?? null;
@@ -1729,10 +1762,10 @@ test("REVIEW BUTTON: opens the Review; none on a remote space", async () => {
 
 // PANEL VIEWS (references/panels.md): Notes, Review and Questions show contained (their
 // panel child) or expanded (their dialog), in the view used last ("herdr-tabs.views", contained by default).
-const viewLayout = (m, active = "pr", hidden = false) => {
+const viewLayout = (m, active = "jobs", hidden = false) => {
   find(m.layout, "panel").hidden = hidden;
   const body = find(m.layout, "panel-body");
-  body.children = ["pr", "notes", "review", "questions", "feedbacks", "jobs"].map((id) => ({ id }));
+  body.children = ["notes", "review", "questions", "feedbacks", "jobs"].map((id) => ({ id }));
   body.active = active;
 };
 
@@ -1791,7 +1824,7 @@ test("ORCHESTRATOR FEEDBACKS: the button counts the open warnings, names its key
   m.shared["herdr-tabs.views"] = { feedbacks: "dialog" };
   await m.command("expand-feedbacks");
   assert.equal(m.overlays.length, 0);
-  find(m.layout, "panel-body").children = [{ id: "pr" }]; // a layout with no panel child
+  find(m.layout, "panel-body").children = [{ id: "jobs" }]; // a layout with no panel child
   await m.command("show-feedbacks");
   assert.equal(m.overlays.at(-1).mod, "herdr-feedbacks");
   await m.command("show-feedbacks");
@@ -1857,7 +1890,7 @@ test("PANEL KEYS: each key's own herdr-tabs command opens its panel and closes i
     await m.command(`toggle-${item}`); await flush();
     assert.ok(m.runs.length && !m.runs.some(([c, a]) => c === "layout.select" && a.child === item), `${item} closes`);
     assert.ok(!m.runs.some(([c]) => c.startsWith("tab-namer.")));
-    shown.active = "pr";
+    shown.active = "jobs";
   }
 });
 
@@ -1866,7 +1899,8 @@ test("ORCHESTRATOR FEEDBACKS: with no Orchestrator folder the button, the menu e
   viewLayout(m, "feedbacks");
   m.runs = [];
   assert.equal(find(m.tabs.render(), "tab-feedbacks"), null);
-  assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === "pr"), "a saved Feedbacks panel falls back to PR");
+  assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === "notes"), "a saved Feedbacks panel falls back to the Notes");
+  assert.ok(m.runs.some(([c, a]) => c === "layout.hide" && a.id === "panel"), "and closes");
   m.activeProps = { panelMenu: true, overlay: "ov1" };
   assert.equal(find(m.tabs.render(), "pm-feedbacks"), null);
   assert.ok(find(m.tabs.render(), "pm-questions"));
@@ -1889,11 +1923,11 @@ test("PANEL VIEWS: a button shows its item contained by default and asks its cop
   find(m.layout, "panel-body").active = "questions";
   assert.equal(find(m.tabs.render(), "tab-questions").style.bg[0], "selected");
   m.runs = [];
-  click(find(m.tabs.render(), "tab-questions")); // PANEL ALWAYS OPEN: its own button leaves the wide panel alone
-  assert.deepEqual(m.runs, []);
+  click(find(m.tabs.render(), "tab-questions")); // PANEL ON CLICK: its own button closes the panel
+  assert.deepEqual(plain(m.runs), [["layout.hide", { id: "panel" }]]);
   // An old saved "dialog" view and expand-questions are ignored: Questions shows only contained.
   m.shared["herdr-tabs.views"] = { questions: "dialog" };
-  find(m.layout, "panel-body").active = "pr";
+  find(m.layout, "panel-body").active = "jobs";
   click(find(m.tabs.render(), "tab-questions"));
   assert.equal(m.overlays.length, 0);
   assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === "questions"));
@@ -1902,30 +1936,30 @@ test("PANEL VIEWS: a button shows its item contained by default and asks its cop
   assert.equal(m.overlays.length, 0);
 });
 
-test("PANEL VIEWS: a toggle of the contained item: again, the panel shown before comes back", async () => {
+test("PANEL VIEWS: a toggle of the contained item: again, the panel closes", async () => {
   const m = fixture();
   viewLayout(m, "jobs");
   m.tabs.render();
   find(m.layout, "panel-body").active = "notes";
-  m.tabs.render(); // the panel shown before the notes: jobs
+  m.tabs.render();
   m.runs = [];
   await m.command("toggle-notes");
-  assert.deepEqual(plain(m.runs), [["layout.select", { stack: "panel-body", child: "jobs" }]]);
+  assert.deepEqual(plain(m.runs), [["layout.hide", { id: "panel" }]]);
   assert.equal(m.overlays.length, 0);
 });
 
-test("PANEL VIEWS: expand opens the dialog and gives the panel back; collapse closes the dialog and shows the panel child", async () => {
+test("PANEL VIEWS: expand opens the dialog and closes the panel; collapse closes the dialog and shows the panel child", async () => {
   const m = fixture();
-  viewLayout(m, "pr");
+  viewLayout(m);
   m.tabs.render();
   find(m.layout, "panel-body").active = "notes";
   m.tabs.render();
   m.runs = [];
   await m.command("expand-notes");
   assert.equal(m.shared["herdr-tabs.views"].notes, "dialog");
-  assert.deepEqual(plain(m.runs.filter(([c]) => c === "layout.select")), [["layout.select", { stack: "panel-body", child: "pr" }]]);
+  assert.deepEqual(plain(m.runs.filter(([c]) => c === "layout.hide" || c === "layout.select")), [["layout.hide", { id: "panel" }]]);
   assert.equal(m.shared["space-notes.dialog"].overlay, "ov1");
-  find(m.layout, "panel-body").active = "pr";
+  find(m.layout, "panel-body").active = "jobs";
   m.runs = [];
   await m.command("collapse-notes");
   assert.equal(m.shared["herdr-tabs.views"].notes, "panel");
@@ -1962,8 +1996,8 @@ test("PANEL VIEWS: show-<item> (Cmd+Shift+P) opens and never closes; a layout wi
   await m.command("show-review");
   assert.deepEqual(m.runs, []);
   assert.equal(m.shared["herdr-tabs.view-focus"].item, "review");
-  find(m.layout, "panel-body").children = ["pr", "jobs"].map((id) => ({ id }));
-  find(m.layout, "panel-body").active = "pr";
+  find(m.layout, "panel-body").children = ["jobs"].map((id) => ({ id }));
+  find(m.layout, "panel-body").active = "jobs";
   await m.command("show-questions");
   assert.equal(m.overlays.at(-1).mod, "herdr-questions");
   await m.command("show-questions");
@@ -1987,7 +2021,7 @@ test("PANEL VIEWS: close-<item> only closes; a contained item opened under anoth
   assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === "questions"));
   // A Review dialog whose Push runs stays: the item opens in its dialog, above it.
   m.shared["git-graph.review"] = { overlay: "ovr", space: "task", seen: Date.now(), busy: true };
-  find(m.layout, "panel-body").active = "pr";
+  find(m.layout, "panel-body").active = "jobs";
   const before = m.overlays.length;
   await m.command("show-notes");
   assert.equal(m.overlays.length, before + 1);
@@ -2013,12 +2047,13 @@ test("PANEL VIEWS: a contained Review whose Push runs is neither expanded nor hi
 });
 
 test("PANEL VIEWS: no contained copy calls focus() in render (Herdr refuses it; focusLater runs it after the frame)", () => {
-  const files = ["../herdr-questions/main.js", "../herdr-feedbacks/main.js", "../space-notes/main.js", "../git-graph/review.js"];
+  const files = ["../feed-view.js", "../space-notes/main.js", "../git-graph/review.js"];
   for (const f of files) {
     const lines = fs.readFileSync(path.join(__dirname, f), "utf8").split("\n");
+    assert.ok(lines.some((l) => /wantsFocus\(/.test(l)), f);
     lines.forEach((l, i) => {
       // The render-time branch: a focus request (event handlers inside render are fine).
-      if (!/wantsFocus\("/.test(l)) return;
+      if (!/wantsFocus\(/.test(l)) return;
       for (const near of lines.slice(i, i + 10)) {
         const bare = near.replace(/focusLater\([^;]*;?/g, "").replace(/this\.load\([^;]*;?/g, "");
         assert.ok(!/\.focus\(\)/.test(bare), `${f}:${i + 1}: focus() in render: ${near.trim()}`);
@@ -2041,7 +2076,7 @@ test("PERMANENT ORCHESTRATOR: show-overseer shows the Notes and gives its termin
   assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === "notes"));
   assert.deepEqual(plain(m.runs.at(-1)), ["pane.focus", { terminal: "p" }]);
   m.shared["herdr-tabs.views"] = { notes: "dialog" };
-  find(m.layout, "panel-body").active = "pr";
+  find(m.layout, "panel-body").active = "jobs";
   await m.command("show-overseer");
   assert.equal(m.overlays.at(-1).layout.children[1].content.props.view, "dialog");
   assert.deepEqual(plain(m.runs.at(-1)), ["pane.focus", { terminal: "p" }]);
@@ -2062,11 +2097,11 @@ test("OVERSEER KEY: opens with the keyboard in the terminal, closes again and gi
   assert.ok(m.runs.some(([c, a]) => c === "layout.select" && a.child === "notes"));
   assert.deepEqual(plain(m.runs.at(-1)), ["pane.focus", { terminal: "p" }]);
   find(m.layout, "panel-body").active = "notes";
-  m.tabs.render(); // the panel shown before the notes: jobs
+  m.tabs.render();
   m.focus = { space: "task", tab: "apps", pane: null, terminal: "p", cwd: "/w/orchestrator" };
   m.runs = [];
   await m.command("toggle-overseer");
-  assert.deepEqual(plain(m.runs), [["layout.select", { stack: "panel-body", child: "jobs" }], ["pane.focus", { pane: "two" }]]);
+  assert.deepEqual(plain(m.runs), [["layout.hide", { id: "panel" }], ["pane.focus", { pane: "two" }]]);
   // An Orchestrator alias over the tab: the keyboard goes back to it.
   click(find(m.tabs.render(), "alias-orc-a"));
   m.focus = { space: "task", tab: "apps", pane: null, terminal: "p", cwd: "/w/orchestrator" };
@@ -2080,6 +2115,30 @@ test("OVERSEER KEY: opens with the keyboard in the terminal, closes again and gi
   m.runs = [];
   await m.command("toggle-overseer");
   assert.ok(!m.runs.some(([c]) => c === "pane.focus"));
+});
+
+test("KEYBOARD BACK: the Jobs button and the phone bar's back button give the keyboard back too", () => {
+  for (const [mode, button] of [["wide", "panel-jobs"], ["phone", "phone-back"]]) {
+    const m = fixture();
+    if (mode === "phone") setMode(m, mode, { region: "panel" });
+    viewLayout(m, mode === "phone" ? "notes" : "jobs");
+    withOverseer(m);
+    m.tabs.render();
+    m.focus = { space: "task", tab: "apps", pane: null, terminal: "p", cwd: "/w/orchestrator" };
+    m.runs = [];
+    click(find(m.tabs.render(), button));
+    assert.deepEqual(plain(m.runs.at(-1)), ["pane.focus", { pane: "app-pane" }], button);
+  }
+});
+
+test("PANEL ON CLICK: the Feedbacks card over the terminals closes once no Orchestrator folder is set", () => {
+  const m = fixture({}, unregistered("/w/herdr"));
+  setMode(m, "medium");
+  viewLayout(m, "feedbacks", true);
+  m.shared["herdr.responsive.panel"] = { id: "ov9", child: "feedbacks" };
+  apply(m);
+  m.tabs.render();
+  assert.deepEqual([m.closed, m.shared["herdr.responsive.panel"], find(m.layout, "panel-body").active], [["ov9"], null, "notes"]);
 });
 
 test("OVERSEER KEY: with no terminal or no Orchestrator folder it opens the note, as the button", async () => {

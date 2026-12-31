@@ -21,7 +21,7 @@ Every command prints one JSON object ({"ok": true, ...} or {"ok": false, "error"
   list                       accounts, the live one, the live login when it is not stored, CC Switch accounts to import
   add [--label L]            makes a pending account folder; the caller runs `claude auth login` there, then `register`
   register <id>              takes the login written in the folder (a new account, or a new login of a stored one)
-  capture [--label L]        stores the live login as an account
+  capture                    stores the live login as an account
   switch <id>                makes the account live (approve-moves first)
   approve-moves [--check]    approves in Claude Code every session move between stored accounts of one organization
                              (ACCOUNT MOVES PRE-APPROVED; only while its switch is on); --check: exit 1 while one is
@@ -597,14 +597,14 @@ class Accounts(Store):
                     strip_account_keys(self.kc, service_of(d), now)
         return True
 
-    def capture(self, label):
+    def capture(self):
         with self.edit():
             accounts, live = self.load(), self.live()
             if not live or not has_login(self.kc.read(DEFAULT_SERVICE)):
                 raise Fail("Claude Code is not signed in")
             if any(a.get("key") == live[0] for a in accounts):
                 raise Fail("the live login is already stored")
-            a = self.adopt(accounts, live[0], live[1], label)
+            a = self.adopt(accounts, live[0], live[1])
             self.save(accounts)
             warning = self.approve_soft(accounts)
         return {"id": a["id"], **({"warning": warning} if warning else {})}
@@ -900,7 +900,7 @@ def self_test():
                                                   "projects": {"keep": True}})
         lst = acc.list()
         assert lst["unknownLive"]["key"] == "uuid-a:org-1" and not lst["accounts"]
-        a_id = acc.capture("A")["id"]
+        a_id = acc.capture()["id"]
         assert acc.list()["accounts"][0]["live"] and acc.list()["unknownLive"] is None
 
         # B signs in in its own folder (what `claude auth login` writes there).
@@ -1004,7 +1004,7 @@ def self_test():
         # Rename, move, remove.
         acc.rename(b["id"], "Bee")
         acc.move(b["id"], "up")
-        assert [x["label"] for x in acc.load()] == ["Bee", "A"]
+        assert [x["label"] for x in acc.load()] == ["Bee", "a@x"]
         acc.remove(b["id"])
         assert not b_dir.exists() and kc.read(service_of(b_dir)) is None and len(acc.load()) == 1
         assert kc.read(BACKUP_SERVICE) is None, "the backup copy of a removed account's login goes too"
@@ -1177,7 +1177,7 @@ def main(argv):
         elif cmd == "register" and rest:
             out = acc.register(rest[0])
         elif cmd == "capture":
-            out = acc.capture(option(rest, "--label"))
+            out = acc.capture()
         elif cmd == "switch" and rest:
             out = acc.switch(rest[0])
         elif cmd == "resets" and rest:

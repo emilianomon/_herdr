@@ -131,15 +131,6 @@ class DueTests(unittest.TestCase):
         J.process_due(self.job, runtime, 1180, False, False, Mock())
         self.assertEqual(runtime, {"cursor": 1180})
 
-    def test_grok_job_is_never_due(self):
-        """GROK REMOVED: a stored grok job never starts and never offers a missed window."""
-        self.job["harness"] = "grok"
-        runtime, start = {"pending": 1000}, Mock()
-        for now, online, continuous in ((1060, True, True), (1120, False, False), (1180, True, True)):
-            J.process_due(self.job, runtime, now, online, continuous, start)
-        start.assert_not_called()
-        self.assertEqual(runtime, {"cursor": 1180})
-
     def test_clock_moving_back_does_not_repeat_an_occurrence(self):
         runtime = {}
         start = Mock()
@@ -294,7 +285,6 @@ class ChatTests(unittest.TestCase):
         self.assertTrue(any(x.endswith("/herdr-claude") for x in argv))
         self.assertEqual([argv[argv.index(flag) + 1] for flag in ("--model", "--effort")], ["claude-opus-5-5", "high"])
         run = runtime["history"][-1]
-        self.assertEqual(run["profile_settings"], {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"})
         self.assertEqual((run["status"], runtime["terminal"], runtime["active"]), ("awaiting-status", "t9", run["id"]))
 
     def test_a_run_is_stored_before_its_launch_and_a_failure_leaves_it_for_review(self):
@@ -318,7 +308,13 @@ class ChatTests(unittest.TestCase):
             store.start(job, runtime, 8)
         with patch.object(store.agent, "reconcile", side_effect=OSError("hc is gone")):
             store.reconcile()
-        self.assertEqual((run["status"], run["reason"], runtime["active"], old["status"]), ("needs-review", "hc is gone", run["id"], "completed"))
+            self.assertEqual((run["status"], run["reason"], runtime["active"], old["status"]), ("needs-review", "no window", run["id"], "completed"))
+            runtime["terminal"] = "t9"
+            store.reconcile()
+            self.assertEqual((run["status"], run["reason"]), ("needs-review", "hc is gone"))
+            del runtime["terminal"], run["reason"]
+            store.reconcile()
+            self.assertEqual((run["status"], run["reason"]), ("needs-review", "hc is gone"))
 
     def test_only_an_active_run_or_a_start_loads_the_launcher(self):
         _, job = self.add()
@@ -469,33 +465,13 @@ class ChatTests(unittest.TestCase):
             self.assertIs(job["enabled"], enabled)
             self.assertIs(json.loads(J.REGISTRY.read_text())["jobs"][0]["enabled"], enabled)
 
-    def test_stored_grok_job_loads_paused_and_never_runs(self):
-        """GROK REMOVED: kept as stored, shown paused with the reason, never run, editable."""
+    def test_a_stored_job_that_cannot_run_shows_why(self):
         self.add()
         registry = json.loads(J.REGISTRY.read_text())
-        registry["jobs"][0].update(harness="grok", model="grok-4.7", effort="high")
+        registry["jobs"][0]["harness"] = "other"
         J.REGISTRY.write_text(json.dumps(registry))
-        reason = "Grok is no longer a Herdr harness"
-        store = J.Store()
-        listed = store.list()["jobs"][0]
-        self.assertEqual((listed["enabled"], listed["configuration_error"], listed["next"], listed["harness"]),
-                         (False, reason, [], "grok"))
-        self.assertTrue(store.registry["jobs"][0]["enabled"], "the stored job is not rewritten")
-        text, _ = self.run_chat("ls")
-        self.assertIn("paused", text)
-        self.assertIn(reason, text)
-        text, _ = self.run_chat("show", "--job", "nightly")
-        self.assertIn(reason, text)
-        agent = Mock()
-        with patch.object(J, "load_agent", return_value=agent):
-            with self.assertRaisesRegex(ValueError, reason):
-                self.run_chat("run", "--job", "nightly")
-            with self.assertRaisesRegex(ValueError, reason):
-                self.run_chat("enable", "--job", "nightly")
-        agent.start.assert_not_called()
-        self.assertEqual(J.Store().state["jobs"].get(store.registry["jobs"][0]["id"], {}).get("history", []), [])
-        _, job = self.run_chat("edit", "--job", "nightly", "--harness", "claude", "--model", "claude-opus-5-5")
-        self.assertEqual((job["harness"], job["enabled"], job["configuration_error"]), ("claude", True, None))
+        for command in (["ls"], ["show", "--job", "nightly"]):
+            self.assertIn("config error: Choose Claude", self.run_chat(*command)[0])
 
     def test_list_and_delete_text(self):
         self.add()
@@ -543,13 +519,7 @@ class ChatTests(unittest.TestCase):
     def test_no_fallback_runs_on_the_job_harness_only(self):
         """NO AUTO HARNESS SWITCH: no fallback field, flag or usage-based profile."""
         self.add("Nightly")
-        registry = json.loads(J.REGISTRY.read_text())
-        self.assertNotIn("fallback", registry["jobs"][0])
-        registry["jobs"][0]["fallback"] = {"harness": "codex", "model": "gpt-6.2-astra", "effort": ""}
-        J.REGISTRY.write_text(json.dumps(registry))
-        self.assertNotIn("fallback", J.Store().registry["jobs"][0], "a saved fallback is dropped on load")
-        self.run_chat("edit", "--job", "nightly", "--name", "Nightly 2")
-        self.assertNotIn("fallback", json.loads(J.REGISTRY.read_text())["jobs"][0], "and gone after the next save")
+        self.assertNotIn("fallback", json.loads(J.REGISTRY.read_text())["jobs"][0])
         for flags in (["--fallback-model", "gpt-6.2-sol"], ["--no-fallback"]):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 J.parse(["add", "--name", "x", "--prompt", "y", "--daily", "09:00", *flags])

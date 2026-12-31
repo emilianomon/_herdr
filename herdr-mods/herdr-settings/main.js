@@ -97,7 +97,7 @@ export default class Settings extends View {
 
   orchestratorTab(t) {
     return v_flex().gap(12)
-      .child(div().text_color(t.muted).child("Agents opened in this folder are Orchestrators: the crown, the New Orchestrator action, the PR panel's Fix, the menus' Orchestrator links and jobs use it. Leave it empty to turn these features off."))
+      .child(div().text_color(t.muted).child("Agents opened in this folder are Orchestrators: the crown, the New Orchestrator action, the menus' Orchestrator links and jobs use it. Leave it empty to turn these features off."))
       .child(h_flex().gap(8).items_center()
         .child(Input.new(this.folder).flex_1().h(34).px(10).rounded(8).border_1().border_color(t.accent).bg(t.background).text_color(t.foreground))
         .child(this.button("herdr-settings-browse", "Browse…", (cx) => this.browse(cx), t)))

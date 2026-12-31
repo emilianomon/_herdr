@@ -157,6 +157,6 @@ export function foldChevron(t, id, open, toggle) {
 }
 
 // The tree line in front of a nested row.
-export function treeLines(t) {
+export function treeLine(t) {
   return div().self_start().mt(-4).w(9).h(17).mr(4).flex_none().border_l(1.5).border_color(t.input).border_b(1.5).rounded_bl(6);
 }

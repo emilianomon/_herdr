@@ -9,10 +9,10 @@ function load(file, names, env = {}) {
   return vm.runInNewContext(`${source}\n({${names}})`, env);
 }
 
-const syntax = load("syntax.js", "lexLine, highlightRows, highlighter, rowSpans, languageOf, syntaxColors");
+const syntax = load("syntax.js", "lexLine, highlighter, rowSpans, languageOf, syntaxColors");
 const view = load("diff-view.js", "diffRows, wrapRows, rowWidths, sliceSpans", { rowSpans: syntax.rowSpans });
-const painted = (text, path) => syntax.highlightRows(view.diffRows(text), path);
-const { parseDiff } = load("pr-flow/diff.js", "parseDiff", view);
+const paint = (rows, path) => { syntax.highlighter(rows, path)?.step(Infinity); return rows; };
+const painted = (text, path) => paint(view.diffRows(text), path);
 
 const colored = (lang, line, state = null) => {
   const r = syntax.lexLine(line, lang, state);
@@ -99,22 +99,6 @@ test("unknown files and very long lines stay plain; tabs become four spaces", ()
   const cut = view.diffRows(`@@ -0,0 +1,3100 @@\n${Array.from({ length: 3100 }, (_, i) => `+l${i}`).join("\n")}`);
   assert.equal(cut.length, 3001);
   assert.equal(cut[3000].text, "… 101 more lines not shown");
-});
-
-test("the PR diff parser gives each file its status, counts and shared rows", () => {
-  const files = parseDiff([
-    "diff --git a/src/a.ts b/src/a.ts", "index 1..2 100644", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -1,2 +1,2 @@", " const a = 1", "-const b = 2", "+const b = 3",
-    "diff --git a/new.py b/new.py", "new file mode 100644", "--- /dev/null", "+++ b/new.py", "@@ -0,0 +1 @@", "+import os",
-    "diff --git a/old.md b/old.md", "deleted file mode 100644", "--- a/old.md", "+++ /dev/null", "@@ -1 +0,0 @@", "-# Title",
-    "diff --git a/x b/y", "similarity index 90%", "rename from x", "rename to y",
-    "diff --git a/i.png b/i.png", "Binary files a/i.png and b/i.png differ", ""].join("\n"));
-  assert.deepEqual([...files].map((f) => [f.path, f.status, f.add, f.del, f.binary]),
-    [["src/a.ts", "M", 1, 1, false], ["new.py", "A", 1, 0, false], ["old.md", "D", 0, 1, false], ["y", "R", 0, 0, false], ["i.png", "M", 0, 0, true]]);
-  assert.deepEqual([...files[0].rows].map((r) => `${r.kind}${r.number ?? ""}:${r.text}`), ["@:@@ -1,2 +1,2 @@", " 1:const a = 1", "-2:const b = 2", "+2:const b = 3"]);
-  assert.equal(files[1].rows[1].spans, undefined);
-  assert.equal(syntax.rowSpans(syntax.highlightRows(files[1].rows, files[1].path)[1])[0].kind, "keyword");
-  assert.equal(files[4].rows[0].text, "Binary file not shown.");
-  assert.equal(files[3].rows[0].text, "No text changes");
 });
 
 test("WORD WRAP: long diff rows split into visual rows that keep their source row and colors", () => {

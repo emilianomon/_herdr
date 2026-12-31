@@ -6,30 +6,22 @@
 // reviewFilesArgs, which may refresh .git/index once (STAT-ONLY REWRITES).
 export const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 export const STATUS = ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"];
-const objectId = (s) => typeof s === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
-
-function checkCommit(commit) {
-  if (!objectId(commit?.hash) || !Array.isArray(commit.parents) || !commit.parents.every(objectId)) {
-    throw new Error("Invalid commit identity");
-  }
-}
+export const objectId = (s) => typeof s === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
 
 // `git status --porcelain=v1 -z --no-renames`: one NUL-terminated "XY path" per file.
 export function parseStatus(text) {
   return text.split("\0").filter(Boolean).map((entry) => {
     const xy = entry.slice(0, 2), path = entry.slice(3);
     const status = xy === "??" ? "A" : xy.includes("U") || xy === "AA" || xy === "DD" ? "U" : xy.includes("D") ? "D" : xy.includes("A") ? "A" : "M";
-    // staged: the index differs from HEAD (conflicts aren't staged changes).
-    return { path, status, untracked: xy === "??", staged: status !== "U" && xy[0] !== " " && xy[0] !== "?" };
+    return { path, status, untracked: xy === "??" };
   }).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-// REVIEW DIALOG (references/panels.md): an uncommitted "commit" may carry `base`, the merge base of the branch and its
-// target: the working tree is then compared with that commit instead of HEAD (commits, staged, unstaged together).
-function baseOf(commit) {
-  if (commit?.base === undefined || commit.base === null) return "HEAD";
-  if (!objectId(commit.base)) throw new Error("Invalid commit identity");
-  return commit.base;
+// REVIEW DIALOG (references/panels.md): `base`, the merge base of the branch and its target: the working tree is then
+// compared with that commit instead of HEAD (commits, staged, unstaged together).
+function baseOf(base = null) {
+  if (base !== null && !objectId(base)) throw new Error("Invalid commit identity");
+  return base ?? "HEAD";
 }
 
 // The files the working tree changes against a review base: name-status and numstat, NUL-separated (-z: no quoted
@@ -43,7 +35,7 @@ export function reviewFilesArgs(base) {
   return { status: [...diff, "--name-status"], numstat: [...diff, "--numstat"] };
 }
 
-// joinFiles for -z output: name-status `S\0path\0`, numstat `add\tdel\tpath\0`.
+// For -z output: name-status `S\0path\0`, numstat `add\tdel\tpath\0`.
 export function joinFilesZ(statusText, numstatText) {
   const stats = new Map();
   for (const record of numstatText.split("\0").filter(Boolean)) {
@@ -59,22 +51,14 @@ export function joinFilesZ(statusText, numstatText) {
   return files;
 }
 
-export function diffArgs(commit, path) {
-  if (!commit.uncommitted) checkCommit(commit);
-  const opts = ["--no-color", "--no-ext-diff", "--no-textconv"];
-  if (commit.uncommitted) return ["diff", ...opts, baseOf(commit), "--", path];
-  if (!commit.parents.length) return ["show", ...opts, "--format=", commit.hash, "--", path];
-  return ["diff", ...opts, commit.parents[0], commit.hash, "--", path];
+export function diffArgs(base, path) {
+  return ["diff", "--no-color", "--no-ext-diff", "--no-textconv", baseOf(base), "--", path];
 }
 
 // The listed files' changes in one patch, no context lines, for the diff dialog's search.
-export function diffAllArgs(commit, paths) {
-  if (!commit.uncommitted) checkCommit(commit);
-  const opts = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", "--src-prefix=a/", "--dst-prefix=b/"], quote = ["-c", "core.quotePath=false"];
-  const only = ["--", ...paths.map((p) => `:(literal)${p}`)];
-  if (commit.uncommitted) return [...quote, "diff", ...opts, baseOf(commit), ...only];
-  if (!commit.parents.length) return [...quote, "show", ...opts, "--format=", commit.hash, ...only];
-  return [...quote, "diff", ...opts, commit.parents[0], commit.hash, ...only];
+export function diffAllArgs(base, paths) {
+  return ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", "--src-prefix=a/", "--dst-prefix=b/",
+    baseOf(base), "--", ...paths.map((p) => `:(literal)${p}`)];
 }
 
 // path -> its added and removed lines (lowercase, at most maxText characters) from a diffAllArgs patch,
@@ -100,9 +84,4 @@ export function diffContent(patch, wanted, maxText = 400000) {
   return new Map([...parts].map(([path, f]) => [path, f.lines.join("\n")]));
 }
 
-export function rawArgs(commit, file) {
-  const deleted = file.status === "D";
-  if (commit.uncommitted) return deleted ? ["show", `${baseOf(commit)}:${file.path}`] : null;
-  checkCommit(commit);
-  return ["show", `${deleted ? commit.parents[0] : commit.hash}:${file.path}`];
-}
+export const rawArgs = (base, file) => (file.status === "D" ? ["show", `${baseOf(base)}:${file.path}`] : null);

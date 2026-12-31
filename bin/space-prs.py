@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""The PRs of a space's branches (SPACE PRS, the space row menu of hover-summary.js), read-only.
+"""The PRs of the given branches (SPACE PRS, the space, agent and tab menus of hover-summary.js), read-only.
 
-  space-prs.py --branches '[{"repo": "<owner/repo>", "branch": "<branch>"}, ...]' [--accounts '{"<owner>": "<gh login>"}']
+  space-prs.py --branches '[{"repo": "<owner/repo>", "branch": "<branch>"}, ...]'
 
-ONE `gh pr list --state all` per GitHub repo, as the gh account `--accounts` names for its owner (shared
-pr-flow.accounts), else the active account, else each other logged-in account in turn (`gh auth status` read once,
-only after a failed read; one token per account). The whole run stops trying after BUDGET seconds.
+ONE `gh pr list --state all` per GitHub repo (its newest PRs; one branch: only that branch's; a branch missing from a full
+list: one more for it), as the active gh account, else each other logged-in account in turn
+(`gh auth status` read once, only after a failed read; one token per account). The whole run stops trying after BUDGET seconds.
 Prints {"prs": [...], "failed": [...]}: prs = [{repo, branch, state, number, url, title}] for the given
-branches, OPEN and MERGED PRs only (a CLOSED one does not count); failed = ["owner/repo", ...] whose read failed (the
-caller keeps their last PRs). The script never fails on one.
+branches, OPEN and MERGED PRs only (a CLOSED one does not count); failed = ["owner/repo" or "owner/repo:branch", ...]
+whose read failed (the caller keeps their last PRs). The script never fails on one.
 """
 import argparse
 import concurrent.futures
@@ -18,7 +18,7 @@ import subprocess
 import threading
 import time
 
-LIMIT = 100  # newest PRs per repo; an older branch PR falls out
+LIMIT = 100  # newest PRs per list
 TIMEOUT = 30
 BUDGET = 75  # the whole run, under the 90 s hover-summary.js gives it, so the repos read in time are still printed
 DEADLINE = None  # time.monotonic() end of this run (space_prs)
@@ -45,39 +45,50 @@ def logins():
 
 
 def as_account(login):
-    if not login:
-        return None
     code, token = run(["gh", "auth", "token", "--user", login])
     return dict(os.environ, GH_TOKEN=token.strip()) if code == 0 and token.strip() else None
 
 
-def repo_prs(slug, accounts, known_logins, env_of=as_account):
-    owner = slug.split("/")[0]
+def repo_prs(slug, branches, known_logins, env_of=as_account):
     args = ["gh", "pr", "list", "-R", slug, "--state", "all", "--limit", str(LIMIT), "--json", "number,state,headRefName,url,title"]
 
+    def read(env, *more):
+        code, out = run([*args, *more], env)
+        return json.loads(out) if code == 0 else None
+
+    def of_branches(env):
+        if len(branches) == 1:
+            prs = read(env, "--head", *branches)
+            return None if prs is None else (prs, [])
+        prs, unread = read(env), []
+        if prs is None:
+            return None
+        if len(prs) >= LIMIT:
+            for branch in sorted(set(branches) - {pr.get("headRefName") for pr in prs}):
+                older = read(env, "--head", branch)
+                if older is None:
+                    unread.append(branch)
+                prs += older or []
+        return prs, unread
+
     def candidates():  # lazy: the logged-in accounts are read only once the reads before them failed
-        yield accounts.get(owner)
         yield None  # the active account
         yield from (login for login, active in known_logins() if not active)
 
-    tried = set()
     for login in candidates():
-        if login in tried:
-            continue
-        tried.add(login)
         env = env_of(login) if login else None
         if login and env is None:
             continue
-        code, out = run(args, env)
-        if code == 0:
-            try:
-                return json.loads(out)
-            except ValueError:
-                return None
+        try:
+            found = of_branches(env)
+        except ValueError:
+            return None
+        if found is not None:
+            return found
     return None
 
 
-def space_prs(branches, accounts):
+def space_prs(branches):
     wanted = {}
     for b in branches:
         repo, branch = str(b.get("repo") or "").strip().lower(), b.get("branch")
@@ -101,11 +112,13 @@ def space_prs(branches, accounts):
 
     out, failed = [], []
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        found = dict(zip(wanted, pool.map(lambda s: repo_prs(s, accounts, known_logins, env_of), wanted)))
-    for slug, prs in found.items():
-        if not isinstance(prs, list):
+        found = dict(zip(wanted, pool.map(lambda s: repo_prs(s, wanted[s], known_logins, env_of), wanted)))
+    for slug, answer in found.items():
+        if answer is None:
             failed.append(slug)
             continue
+        prs, unread = answer
+        failed += [f"{slug}:{branch}" for branch in unread]
         for pr in prs:
             if isinstance(pr, dict) and pr.get("headRefName") in wanted[slug] and pr.get("state") in ("OPEN", "MERGED"):
                 out.append({"repo": slug, "branch": pr["headRefName"], "state": pr["state"], "number": pr.get("number"), "url": pr.get("url"),
@@ -116,15 +129,13 @@ def space_prs(branches, accounts):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--branches", required=True)
-    parser.add_argument("--accounts", default="{}")
     a = parser.parse_args()
     try:
         branches = json.loads(a.branches)
-        accounts = {str(k).lower(): v for k, v in (json.loads(a.accounts) or {}).items()}
-    except (ValueError, AttributeError):
-        branches, accounts = [], {}
+    except ValueError:
+        branches = []
     listed = lambda v: [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
-    print(json.dumps(space_prs(listed(branches), accounts)))
+    print(json.dumps(space_prs(listed(branches))))
 
 
 if __name__ == "__main__":

@@ -16,8 +16,6 @@ class SpacePrs(unittest.TestCase):
 
         def run(args, env=None):
             calls.append((args, env))
-            if args[:3] == ["gh", "auth", "token"]:
-                return 0, "tok\n"
             if args[:3] == ["gh", "pr", "list"]:
                 return 0, json.dumps([
                     {"number": 1, "state": "OPEN", "headRefName": "feature/a", "url": "u1"},
@@ -28,7 +26,7 @@ class SpacePrs(unittest.TestCase):
 
         with patch.object(S, "run", side_effect=run):
             out = S.space_prs([{"repo": "Owner/Repo", "branch": "feature/a"}, {"repo": "owner/repo", "branch": "feature/b"},
-                               {"repo": "not-a-repo", "branch": "x"}, {"repo": "owner/repo"}], {"owner": "me"})
+                               {"repo": "not-a-repo", "branch": "x"}, {"repo": "owner/repo"}])
         self.assertEqual([p["number"] for p in out["prs"]], [1, 3])
         self.assertEqual({p["repo"] for p in out["prs"]}, {"owner/repo"})
         self.assertEqual(out["prs"][1]["state"], "MERGED")
@@ -37,11 +35,38 @@ class SpacePrs(unittest.TestCase):
         self.assertEqual(len(gh), 1)
         self.assertFalse([c for c in calls if c[0][:3] == ["gh", "auth", "status"]], "no account list while the reads succeed")
         self.assertEqual(gh[0][0][4], "owner/repo")
-        self.assertEqual(gh[0][1]["GH_TOKEN"], "tok")
+        self.assertIsNone(gh[0][1], "the active account")
+
+    def test_one_branch_reads_only_its_prs_and_a_full_list_reads_the_missing_branch(self):
+        for wanted, full, heads in ((["a"], True, ["a"]), (["a", "b"], True, [None, "b"]), (["a", "b"], False, [None])):
+            asked = []
+
+            def run(args, env=None):
+                head = args[args.index("--head") + 1] if "--head" in args else None
+                asked.append(head)
+                newest = [{"number": 900 - n, "state": "MERGED", "headRefName": "a" if n == 0 else "other"} for n in range(S.LIMIT if full else 3)]
+                return 0, json.dumps([{"number": 1, "state": "OPEN", "headRefName": head}] if head else newest)
+
+            with patch.object(S, "run", side_effect=run):
+                out = S.space_prs([{"repo": "owner/repo", "branch": b} for b in wanted])
+            self.assertEqual(asked, heads)
+            self.assertEqual("b" in [p["branch"] for p in out["prs"]], "b" in heads)
+
+    def test_a_failed_read_of_one_missing_branch_keeps_the_rest(self):
+        def run(args, env=None):
+            head = args[args.index("--head") + 1] if "--head" in args else None
+            if head == "bad":
+                return 1, ""
+            return 0, json.dumps([{"number": 1, "state": "OPEN", "headRefName": head or "a"}] * (1 if head else S.LIMIT))
+
+        with patch.object(S, "run", side_effect=run):
+            out = S.space_prs([{"repo": "owner/repo", "branch": b} for b in ("a", "old", "bad")])
+        self.assertEqual({p["branch"] for p in out["prs"]}, {"a", "old"})
+        self.assertEqual(out["failed"], ["owner/repo:bad"])
 
     def test_a_failed_repo_is_listed_and_brings_no_pr(self):
         with patch.object(S, "run", return_value=(1, "")):
-            out = S.space_prs([{"repo": "owner/repo", "branch": "feature/a"}], {})
+            out = S.space_prs([{"repo": "owner/repo", "branch": "feature/a"}])
         self.assertEqual(out, {"prs": [], "failed": ["owner/repo"]})
 
     def test_failing_accounts_fall_back_and_the_read_fails_with_none(self):
@@ -53,7 +78,7 @@ class SpacePrs(unittest.TestCase):
             return 1, ""
 
         with patch.object(S, "run", side_effect=run):
-            self.assertIsNone(S.repo_prs("owner/repo", {"owner": "me"}, lambda: [("x", True)]))
+            self.assertIsNone(S.repo_prs("owner/repo", {"a"}, lambda: [("x", True), ("y", False)]))
 
     def test_fallback_reads_the_accounts_once_skips_the_active_one_and_reuses_tokens(self):
         calls = []
@@ -70,7 +95,7 @@ class SpacePrs(unittest.TestCase):
             return 1, ""
 
         with patch.object(S, "run", side_effect=run):
-            out = S.space_prs([{"repo": "owner/one", "branch": "b"}, {"repo": "owner/two", "branch": "b"}], {})
+            out = S.space_prs([{"repo": "owner/one", "branch": "b"}, {"repo": "owner/two", "branch": "b"}])
         self.assertEqual(sorted(p["repo"] for p in out["prs"]), ["owner/one", "owner/two"])
         kinds = [" ".join(c[0][:3]) for c in calls]
         self.assertEqual(kinds.count("gh auth status"), 1)

@@ -19,6 +19,7 @@ spec.loader.exec_module(R)
 R.S.HC = R.S.HERDR_APP = "/nonexistent"
 
 HERDR = "/w/orchestrator"  # the Settings Orchestrator folder of these checks
+TASK_OF = R.task_of
 
 
 def ls(chat_root):
@@ -58,7 +59,7 @@ class Base(unittest.TestCase):
             patch.object(R, "CHAT_ROOT", root),
             patch.object(R, "REPORTS", os.path.join(self.tmp.name, "reports")),
             patch.object(R, "queue_root", lambda: os.path.join(self.tmp.name, "queue")),
-            patch.object(R, "task_of", lambda name: {"slug": "mobile-layout"} if name == "[acme3] mobile layout" else None),
+            patch.object(R, "task_of", lambda name: "mobile-layout" if name == "[acme3] mobile layout" else None),
             patch.object(R.S, "herdr_ls", lambda: ls(root)),
             patch.object(R.integration, "in_orchestrator_home", lambda p: (p or "").rstrip("/") == HERDR),
             patch.object(R.integration, "ORCHESTRATOR_DIR", HERDR),
@@ -72,6 +73,50 @@ class Base(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+
+RUN_FAILURES = [((1, "said on stdout", "boom\n"), "^boom$"), ((1, " said on stdout ", ""), "^said on stdout$"), ((1, "", ""), "^hc run failed$"),
+                ((0, "{}", ""), "^hc run returned no terminal address$"), ((0, "no json", ""), "^hc run ")]
+
+
+class NewOrchestratorTests(Base):
+    TAB = {"id": "tab7", "terminals": [{"terminal": "tOther"}, {"terminal": "tNew"}]}
+
+    def start(self, answer, tabs=(TAB,)):
+        calls = []
+
+        def sh(argv, timeout=30):
+            calls.append((argv, timeout))
+            return answer if argv[1] == "run" else (0, "", "")
+        with patch.object(R.S, "sh", side_effect=sh), patch.object(R.time, "sleep"), \
+             patch.object(R, "spaces", return_value=[{"tabs": None}, {"tabs": [{"id": "tab1"}, *tabs]}]):
+            return R.start_orchestrator("spN", {"name": "notes"}, "/r/report.md", "Fix the Login page"), calls
+
+    def test_starts_in_the_orchestrator_folder_with_the_report_and_names_its_tab_once(self):
+        for reply in ({"address": "tNew"}, {"terminal": "tNew"}):
+            addr, calls = self.start((0, json.dumps(reply), ""))
+            self.assertEqual(addr, "tNew")
+            argv, timeout = calls[0]
+            self.assertEqual(argv[:-1], [R.S.HC, "run", "--json", "--bg", "--no-parent", "--no-notify", "--cwd", HERDR,
+                                         "--label", "herdr.space=spN", "--label", "agent.harness=claude",
+                                         "--", os.path.join(R.S.HERDR_DIR, "bin", "herdr-claude"), "--permission-mode", "auto"])
+            self.assertIn('the space "notes"', argv[-1])
+            self.assertIn("are in /r/report.md:", argv[-1])
+            self.assertEqual(timeout, 25)
+            self.assertEqual(calls[1:], [([R.S.HERDR_APP, "do", "tab.rename", "--id", "tab7", "--name", "fix the login"], 15)])
+
+    def test_a_tab_that_never_shows_up_is_left_unnamed(self):
+        addr, calls = self.start((0, '{"address": "tNew"}', ""), tabs=())
+        self.assertEqual((addr, len(calls)), ("tNew", 1))
+
+    def test_a_start_that_fails_names_the_reason(self):
+        for answer, text in RUN_FAILURES:
+            with self.assertRaisesRegex(R.Fail, text):
+                self.start(answer)
+        with patch.object(R.integration, "ORCHESTRATOR_DIR", None), patch.object(R.S, "sh") as sh:
+            with self.assertRaisesRegex(R.Fail, "^no Orchestrator folder set"):
+                R.start_orchestrator("spN", {"name": "notes"}, "/r/report.md", "")
+            sh.assert_not_called()
 
 
 class OrchestratorTests(Base):
@@ -119,7 +164,7 @@ class EnsureTests(Base):
         self.assertIn("Read", tools)
         self.assertNotIn("Edit", tools)
         self.assertEqual(argv[argv.index("--disallowedTools") + 1:], ["Edit", "Write", "NotebookEdit"])
-        self.assertEqual(argv[argv.index("--permission-mode") + 1], "default")
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--permission-mode"], ["auto"])
         self.assertIn("--strict-mcp-config", argv)  # no MCP servers (browser and others)
         self.assertFalse([t for t in tools if t.startswith("Bash(git")])  # git only through `review-chat.py git`
         ctx = json.loads(Path(self.root, "spT", "context.json").read_text())
@@ -130,6 +175,12 @@ class EnsureTests(Base):
         with patch.object(R.S, "sh", side_effect=lambda argv, timeout=30: seen.setdefault("argv", argv) and (0, '{"address":"tN"}', "")):
             R.ensure("spN")
         self.assertEqual(seen["argv"][seen["argv"].index("--name") + 1], "notes-review-chat")
+
+    def test_a_start_that_fails_names_the_reason(self):
+        for answer, text in RUN_FAILURES:
+            with patch.object(R.S, "sh", return_value=answer), patch.object(R, "git", return_value=(1, "", "")):
+                with self.assertRaisesRegex(R.Fail, text):
+                    R.ensure("spT")
 
     def test_no_start_never_runs_hc(self):
         with patch.object(R.S, "sh", side_effect=AssertionError("no hc run")):
@@ -204,6 +255,21 @@ class SendTests(Base):
             out = R.send("spN", "do it", start=True, title="Rename The Helper Now")
         self.assertEqual(out["action"], "started")
         self.assertEqual(start.call_args.args[2], out["report"])
+
+    def test_the_providers_task_is_named_in_the_brief_the_context_and_the_report(self):
+        for info, task in (({"task": "mobile-layout"}, "mobile-layout"), ({"task": ""}, None), ({"task": 7}, None), ({}, None), ([], None)):
+            with self.subTest(info=info), patch.object(R, "task_of", TASK_OF), patch.object(R, "try_send", return_value="send"), \
+                    patch.object(R.integration, "provider_json", return_value=info) as asked, patch.object(R, "git", return_value=(1, "", "")), \
+                    patch.object(R.S, "sh", return_value=(0, '{"address": "tNew"}', "")) as sh:
+                Path(self.root, "spT", "context.json").unlink(missing_ok=True)
+                R.ensure("spT")
+                report = Path(R.send("spT", "do it")["report"]).read_text()
+                self.assertEqual([c.args[0] for c in asked.call_args_list], [["space-info", "--space", "[acme3] mobile layout"]] * 2)
+                argv = sh.call_args.args[0]
+                self.assertIn('the Review chat of the Herdr space "[acme3] mobile layout"' + (f" (task {task})." if task else "."),
+                              argv[argv.index("--append-system-prompt") + 1])
+                self.assertEqual(json.loads(Path(self.root, "spT", "context.json").read_text())["task"], task)
+                self.assertIn("\nSpace: [acme3] mobile layout (spT)" + (f" · Task: {task}" if task else "") + "\n", report)
 
     def test_queues_behind_pending_lines(self):
         os.makedirs(R.queue_dir("tOrc"))
@@ -405,16 +471,20 @@ class CommitNoteTests(Base):
 
 
 class ContextTests(Base):
-    def test_shown_branch_diff_since_base(self):
-        repo = os.path.join(self.tmp.name, "repo")
+    def repo(self):
+        repo, env = os.path.join(self.tmp.name, "repo"), {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
         os.makedirs(repo)
-        run = lambda *a: subprocess.run(["git", "-C", repo, *a], capture_output=True, check=True, text=True)
+        run = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.email=a@b", "-c", "user.name=a", *a], capture_output=True, check=True, text=True, env=env)
         run("init", "-q")
-        run("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "base")
+        return repo, run
+
+    def test_shown_branch_diff_since_base(self):
+        repo, run = self.repo()
+        run("commit", "-q", "--allow-empty", "-m", "base")
         base = run("rev-parse", "HEAD").stdout.strip()
         Path(repo, "a.txt").write_text("hello\n")
         run("add", "a.txt")
-        run("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "-m", "add")
+        run("commit", "-q", "-m", "add")
         os.makedirs(os.path.join(self.root, "spT"))
         R.write_json(os.path.join(self.root, "spT", "context.json"),
                      {"shown": {"root": repo, "file": "a.txt", "mode": "branch", "base": base}})
@@ -423,6 +493,25 @@ class ContextTests(Base):
         R.write_json(os.path.join(self.root, "spT", "context.json"),
                      {"shown": {"root": repo, "file": "../etc/passwd", "mode": "uncommitted"}})
         self.assertIn("No file shown", R.context("spT"))
+
+    def test_the_shown_diff_compares_with_head_unless_a_branch_names_its_base(self):
+        repo, run = self.repo()
+        for text in ("one", "two"):
+            Path(repo, "a.txt").write_text(f"{text}\n")
+            run("add", "a.txt")
+            run("commit", "-q", "-m", text)
+        base = run("rev-parse", "HEAD~1").stdout.strip()
+        Path(repo, "a.txt").write_text("three\n")
+        Path(repo, "new.txt").write_text("whole\nfile\n")
+        shown = lambda **more: R.shown_diff({"shown": {"root": repo, "file": "a.txt", **more}})
+        self.assertIn("-one\n+three", shown(mode="branch", base=base))
+        for more in ({"mode": "uncommitted", "base": base}, {"mode": "branch"}, {"mode": "branch", "base": None},
+                     {"mode": "branch", "base": "--output=x"}, {"mode": "branch", "base": base[:12]}, {"base": base}):
+            self.assertIn("-two\n+three", shown(**more), more)
+        self.assertEqual(shown(file="new.txt", mode="uncommitted"), "new file new.txt\n+whole\n+file")
+        self.assertEqual(shown(file="none.txt", mode="branch", base=base), "")
+        self.assertIsNone(shown(file="/a.txt"))
+        self.assertFalse(Path(repo, "x").exists())
 
 
 if __name__ == "__main__":

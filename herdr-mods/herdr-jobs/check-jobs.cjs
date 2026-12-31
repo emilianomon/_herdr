@@ -477,7 +477,7 @@ test("MANUAL JOBS: no schedule, saved enabled, Save with no next runs, a Manual 
   assert.equal(byId(panel.render(), "save").handlers.on_click, undefined, "a schedule with no future run still blocks Save");
 });
 
-// RESPONSIVE MODES: the head's × outside wide mode, dropdown popovers inside a narrow panel, the fitted missed dialog.
+// RESPONSIVE MODES: the head's ×, dropdown popovers inside a narrow panel, the fitted missed dialog.
 function jobsPanel(mode) {
   const { context, values, calls } = fixture();
   if (mode) values["herdr.responsive"] = { mode, short: false, region: "panel" };
@@ -487,8 +487,8 @@ function jobsPanel(mode) {
   return { context, values, calls, panel };
 }
 
-test("the head ends with a × only outside wide mode, in the list and in the form; it hides the panel", () => {
-  assert.equal(byId(jobsPanel().panel.render(), "panel-close"), null);
+test("the head ends with a × in every mode, in the list and in the form; it hides the panel", () => {
+  assert.ok(byId(jobsPanel().panel.render(), "panel-close"), "wide too (PANEL ON CLICK)");
   const { context, values, calls, panel } = jobsPanel("tablet");
   const head = (root) => root.raw.children.find((child) => byId(child, "panel-close"))?.raw;
   let root = panel.render();

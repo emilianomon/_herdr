@@ -20,7 +20,7 @@ function fixture({ width = 2237, height = 1349, zoom = 1, shared = {}, visible =
         node("sheet", { children: [
           node("main", { type: "stack", children: [node("task-view")] }),
           node("panel", { size: { px: 707 }, hidden: false, children: [node("panel-body", { type: "stack", active: "graph", children: [
-            node("pr", { content: { mod: "pr-flow", props: { mine: true } } }), node("graph", { content: { mod: "git-graph" } }),
+            node("review", { content: { mod: "git-graph", props: { role: "review" } } }), node("graph", { content: { mod: "git-graph" } }),
             node("notes", { content: { mod: "space-notes" } }), node("jobs", { content: { mod: "herdr-jobs" } })] })] }),
         ] }),
         node("sheet-right-margin", { size: { px: 8 } }),
@@ -49,6 +49,7 @@ function fixture({ width = 2237, height = 1349, zoom = 1, shared = {}, visible =
     shared: (key) => m.shared[key],
     setShared: (key, value) => { m.shared[key] = value; },
     checking: () => false,
+    closeWithKeys: (close) => { m.keysBack = (m.keysBack ?? 0) + 1; close(); }, // notes-view.js
     props: () => m.props ?? {},
     run: (command, args) => {
       m.runs.push([command, args]);
@@ -124,7 +125,7 @@ test("a wide window with nothing saved runs no command and only publishes wide",
   assert.deepEqual(m.tick(), [], "an unchanged mode does nothing");
 });
 
-test("medium hides only the panel; phone shows one region; wide restores the desktop exactly", () => {
+test("medium hides only the panel; phone shows one region; wide restores the desktop, the panel closed (PANEL ON CLICK)", () => {
   const m = fixture();
   m.tick();
   m.tick(1500);
@@ -146,13 +147,13 @@ test("medium hides only the panel; phone shows one region; wide restores the des
   assert.equal(m.state().mode, "wide");
   assert.deepEqual(m.node("sidebar").size, { px: 386 });
   assert.deepEqual(m.node("panel").size, { px: 707 });
-  assert.deepEqual(m.visibleIds(), ["sidebar", "work", "main", "panel", "sheet-right-margin", "work-bottom"]);
+  assert.deepEqual(m.visibleIds(), ["sidebar", "work", "main", "sheet-right-margin", "work-bottom"]);
   assert.equal(m.shared["herdr.responsive.desktop"], null);
 });
 
-test("outside phone each mode places the same parts in the same order; only wide opens the panel; phone shows its region", () => {
+test("outside phone each mode places the same parts in the same order; only wide keeps an open panel; phone shows its region", () => {
   const { context: c } = fixture();
-  const commands = (mode, desktop) => JSON.parse(JSON.stringify(c.modeCommands({ mode }, desktop)));
+  const commands = (mode, desktop, open = true) => JSON.parse(JSON.stringify(c.modeCommands({ mode }, desktop, open)));
   const parts = (panel, sidebar, right, bottom, [sidebarPx, panelPx]) => [[`layout.${sidebar}`, { id: "sidebar" }], ["layout.resize", { id: "sidebar", px: sidebarPx }],
     ["layout.show", { id: "work" }], ["layout.show", { id: "main" }], ["layout.resize", { id: "panel", px: panelPx }], [`layout.${panel}`, { id: "panel" }],
     [`layout.${right}`, { id: "sheet-right-margin" }], [`layout.${bottom}`, { id: "work-bottom" }]];
@@ -160,7 +161,8 @@ test("outside phone each mode places the same parts in the same order; only wide
   for (const [mode, panel] of [["wide", "show"], ["medium", "hide"], ["tablet", "hide"]]) {
     assert.deepEqual(commands(mode, { sidebarPx: 415, panelPx: 640, rightMargin: false }), parts(panel, "show", "hide", "show", [415, 640]), mode);
     assert.deepEqual(commands(mode, { sidebarPx: 415, sidebarHidden: true, panelPx: 640, bottomMargin: false }), parts(panel, "hide", "show", "hide", [415, 640]), mode);
-    assert.deepEqual(commands(mode), parts(panel, "show", "show", "show", width), mode);
+    assert.deepEqual(commands(mode, undefined), parts(panel, "show", "show", "show", width), mode);
+    assert.deepEqual(commands(mode, undefined, false), parts("hide", "show", "show", "show", width), mode);
   }
   for (const region of [undefined, "terminal", "sidebar", "panel"]) {
     assert.deepEqual(c.modeCommands({ mode: "phone", region }, { sidebarPx: 415 }), c.regionCommands(region ?? "terminal"), region);
@@ -209,8 +211,8 @@ test("phone regions: sidebar fills the window by weight, panel by weight with th
   assert.deepEqual(m.visibleIds(), ["sidebar"]);
   assert.deepEqual(m.node("sidebar").size, { weight: 1 });
   assert.equal(m.state().region, "sidebar");
-  m.context.openPanel("pr");
-  assert.equal(m.node("panel-body").active, "pr");
+  m.context.openPanel("review");
+  assert.equal(m.node("panel-body").active, "review");
   assert.deepEqual(m.visibleIds(), ["work", "panel"]);
   assert.deepEqual(m.node("panel").size, { weight: 1 });
   m.context.closePanel();
@@ -218,6 +220,60 @@ test("phone regions: sidebar fills the window by weight, panel by weight with th
   m.tick(2237);
   assert.deepEqual(m.node("panel").size, { px: 707 }, "the panel's weight goes back to its px");
   assert.deepEqual(m.node("sidebar").size, { px: 386 });
+});
+
+test("PANEL ON CLICK: a window that turns wide keeps an open panel open and opens none", () => {
+  for (const [from, open] of [[1500, true], [1500, false], [800, true], [800, false], [390, true], [390, false]]) {
+    const m = fixture();
+    m.node("panel").hidden = true;
+    m.tick(); m.tick(from);
+    if (open) m.context.openPanel("review");
+    m.tick(2237);
+    assert.equal(m.state().mode, "wide");
+    assert.equal(m.node("panel").hidden, !open, `${from} ${open}`);
+    if (open) assert.equal(m.node("panel-body").active, "review");
+    m.context.closePanel();
+    assert.equal(m.node("panel").hidden, true, "closePanel hides it in wide");
+    for (let i = 0; i < 3; i++) m.tick();
+    assert.equal(m.node("panel").hidden, true);
+  }
+});
+
+test("PANEL ON CLICK: a window dragged wide in steps keeps the panel open; one that rested on the way, or closed by the user, does not", () => {
+  const drag = (widths, act) => {
+    const m = fixture();
+    m.node("panel").hidden = true;
+    m.tick(); m.tick(widths[0]);
+    m.context.openPanel("jobs");
+    for (const [i, width] of widths.slice(1).entries()) { m.tick(...[width].flat()); act?.(m, i); }
+    assert.equal(m.state().mode, "wide");
+    return !m.node("panel").hidden;
+  };
+  for (const widths of [[1500, 1600, 1750, 2237], [1500, [1500, 900], 2237], [800, 1300, 2237], [390, 900, 2237], [1500, 900, 390, 900, 2237]]) assert.equal(drag(widths), true, String(widths));
+  assert.equal(drag([1500, 1600, 2237], (m) => { m.shared["herdr.responsive.panel-resized"] &&= Date.now() - 2500; }), false, "the size had settled");
+  assert.equal(drag([1500, 390, 2237], (m, i) => { if (!i) { m.tick(); m.shared["herdr.responsive.panel-resized"] -= 1500; m.tick(); m.shared["herdr.responsive.panel-resized"] -= 1000; } }), false, "settled in phone");
+  assert.equal(drag([1500, 1600, 2237], (m, i) => { if (!i) { m.context.openPanel("jobs"); m.context.closePanel(); } }), false, "closed by the user");
+  assert.equal(drag([1500, 390, 2237], (m, i) => { if (!i) { m.context.openPanel("jobs"); m.context.closePanel(); } }), false, "closed by the user in phone");
+  assert.equal(drag([1500, 1600, 2237], (m, i) => { if (!i) {
+    m.context.openPanel("jobs");
+    m.props = { panelOverlay: true, overlay: m.shared["herdr.responsive.panel"].id };
+    m.context.panelCopyClose();
+  } }), false, "closed with Esc");
+});
+
+test("KEYBOARD BACK: the controller closes a panel through closeWithKeys, also when a wide window gets narrower", () => {
+  for (const [width, open, back] of [[1500, true, 1], [390, true, 1], [1500, false, 0]]) {
+    const m = fixture();
+    m.node("panel").hidden = !open;
+    m.tick(); m.tick(width);
+    assert.equal(m.node("panel").hidden, true);
+    assert.equal(m.keysBack ?? 0, back, `${width} ${open}`);
+  }
+  const m = fixture();
+  m.tick(); m.tick(1500);
+  m.context.openPanel("notes"); m.keysBack = 0;
+  m.tick(1600);
+  assert.equal(m.keysBack, 1, "the overlay a resize closes");
 });
 
 test("phone: a region changed by something else is put back on the next tick", () => {
@@ -233,21 +289,21 @@ test("phone: a region changed by something else is put back on the next tick", (
 test("medium and tablet: the panel opens as an overlay over the terminals (PANEL OVERLAY)", () => {
   const m = fixture();
   m.tick(); m.tick(1500);
-  m.context.openPanel("pr");
+  m.context.openPanel("review");
   assert.equal(m.node("panel").hidden, true, "the layout panel stays hidden: the terminals keep their width");
-  assert.equal(m.node("panel-body").active, "pr", "the stack still follows the choice");
+  assert.equal(m.node("panel-body").active, "review", "the stack still follows the choice");
   assert.equal(m.overlays.length, 1);
   const spec = m.overlays[0];
   // A full-window dialog with no frame (Herdr dims the window); the mod draws the card (panelBox).
   assert.deepEqual({ kind: spec.kind, width: spec.width, height: spec.height, frame: spec.frame }, { kind: "dialog", width: 1, height: 1, frame: "none" });
-  assert.equal(spec.mod, "pr-flow");
-  assert.deepEqual(JSON.parse(JSON.stringify(spec.props)), { mine: true, panelOverlay: true, panelChild: "pr", panelBox: { top: 62, right: 24, bottom: 24, left: 24, width: 707 } }, "the dialog box (DIALOG MARGIN)");
+  assert.equal(spec.mod, "git-graph");
+  assert.deepEqual(JSON.parse(JSON.stringify(spec.props)), { role: "review", panelOverlay: true, panelChild: "review", panelBox: { top: 62, right: 24, bottom: 24, left: 24, width: 707 } }, "the dialog box (DIALOG MARGIN)");
   const { at, ...placed } = m.shared["herdr.responsive.panel"];
-  assert.deepEqual(placed, { id: "ov1", child: "pr", w: 1500, h: 1349, mode: "medium" });
+  assert.deepEqual(placed, { id: "ov1", child: "review", w: 1500, h: 1349, mode: "medium" });
   assert.ok(Number(at) > 0, "the open time (a copy made later drops it)");
-  assert.equal(m.context.panelShows("pr"), true);
+  assert.equal(m.context.panelShows("review"), true);
   assert.equal(m.context.panelShows("graph"), false);
-  m.context.openPanel("pr");
+  m.context.openPanel("review");
   assert.equal(m.overlays.length, 1, "the shown child opens once");
   m.context.openPanel("graph");
   assert.deepEqual(m.closed, ["ov1"], "another child replaces it");
@@ -261,7 +317,7 @@ test("medium and tablet: the panel opens as an overlay over the terminals (PANEL
 
 test("copyShown: the overlay copy always shows, a layout copy only while the layout panel shows its child", () => {
   const m = fixture();
-  const shows = () => ["pr", "graph"].map((child) => m.context.copyShown(child));
+  const shows = () => ["review", "graph"].map((child) => m.context.copyShown(child));
   assert.deepEqual(shows(), [false, true]);
   m.tick(); m.tick(1500);
   m.context.openPanel("graph");
@@ -381,7 +437,7 @@ test("panel overlay: the card sits right below the tab bar; a press on the dimme
   assert.equal(m.shared["herdr.responsive.panel"], null);
   assert.deepEqual(m.closed, ["ov1"]);
   m.props = {};
-  m.context.openPanel("pr");
+  m.context.openPanel("review");
   assert.equal(m.overlays.length, 2, "it opens again");
   m.props = { panelOverlay: true, overlay: "ov2" };
   m.context.panelCopyClose();
@@ -394,7 +450,7 @@ test("MOD MEMORY GUARD: a panel card loaded again in the same overlay takes its 
   for (const framed of [false, true]) {
     const m = fixture();
     m.tick(); m.tick(1500);
-    m.context.openPanel("pr");
+    m.context.openPanel("review");
     const state = m.shared["herdr.responsive.panel"];
     m.props = { ...m.overlays[0].props, framed, overlay: "ov1" };
     m.context.panelCopyClose();
@@ -411,7 +467,7 @@ test("MOD MEMORY GUARD: a panel card loaded again in the same overlay takes its 
     m.shared["herdr.responsive.panel"] = { ...state, at: Date.now() - 10 };
     new m.context.Controller().tick();
     assert.equal(m.closed, undefined, "a controller made later on the same engine keeps it");
-    m.context.openPanel("pr");
+    m.context.openPanel("review");
     assert.equal(m.overlays.length, 1, "no second card");
     m.tick(900);
     assert.deepEqual(m.closed, ["ov1"], "a new size closes it");
@@ -438,7 +494,7 @@ test("panel overlay: an overlay the state no longer names (a mod reload) closes 
   assert.deepEqual(m.closed, ["ov1"], "closed by its own id");
   // An orphan under a newer panel closes on the same press as it, by its own id; the newer one by the state.
   m.props = {};
-  m.context.openPanel("pr");
+  m.context.openPanel("review");
   const current = m.shared["herdr.responsive.panel"];
   m.props = { panelOverlay: true, panelChild: "graph", panelBox: {}, overlay: "ov0" };
   m.context.panelRoot("inner").children[0].handlers.out();
@@ -691,7 +747,7 @@ test("a width dragged in medium counts for the wide threshold, so wide does not 
 
 test("SIDEBAR BLOCKS START: a start with the sidebar hidden outside phone shows it for one tick, then hides it", () => {
   const m = fixture({ shared: { "herdr.responsive": { mode: "wide", short: false, region: "terminal", width: 2237, height: 1349 } } });
-  m.node("sidebar").hidden = true;
+  m.node("sidebar").hidden = true; m.node("panel").hidden = true;
   const work = new m.context.Controller("work");
   assert.deepEqual(JSON.parse(JSON.stringify(work.tick())), [["layout.show", { id: "sidebar" }]]);
   assert.equal(m.node("sidebar").hidden, false);
@@ -730,6 +786,7 @@ test("MOD MEMORY GUARD: a hidden or covered window still starts the sidebar bloc
   assert.equal(m.node("sidebar").hidden, true);
   assert.equal(m.state().mode, "wide");
   assert.equal(m.shared["herdr.responsive.desktop"], null);
+  assert.equal(m.node("panel").hidden, false, "PANEL ON CLICK: a new script engine leaves an open panel open");
 });
 
 test("MOD MEMORY GUARD: in phone only a replaced script engine flashes the sidebar, once, and the region comes back", () => {
@@ -779,13 +836,13 @@ test("SIDEBAR BLOCKS START: the flash never saves the sidebar as shown; a sideba
 
 test("SIDEBAR BLOCKS START: a wide start with nothing saved keeps the hidden sidebar and leaves nothing saved", () => {
   const m = fixture({ shared: { "herdr.responsive": { mode: "wide", short: false, region: "terminal", width: 2237, height: 1349 } } });
-  m.node("sidebar").hidden = true;
+  m.node("sidebar").hidden = true; m.node("panel").hidden = true;
   const work = new m.context.Controller("work");
   work.tick(); m.tick(); work.tick();
   for (let i = 0; i < 3; i++) { m.tick(); work.tick(); }
   assert.equal(m.state().mode, "wide");
   assert.equal(m.node("sidebar").hidden, true);
-  assert.equal(m.node("panel").hidden, false);
+  assert.equal(m.node("panel").hidden, true, "PANEL ON CLICK");
   assert.equal(m.shared["herdr.responsive.desktop"], null);
 });
 
@@ -813,12 +870,12 @@ test("panel overlay view state: only the overlay copy saves and loads, per panel
   m.props = {};
   save({ url: "x" });
   assert.equal(m.shared["herdr.responsive.panel-views"], undefined, "the layout panel copy saves nothing");
-  m.props = { panelOverlay: true, panelChild: "pr" };
+  m.props = { panelOverlay: true, panelChild: "review" };
   save({ url: "x" });
   m.props = { panelOverlay: true, panelChild: "graph" };
   save({ selected: "abc" });
   assert.deepEqual(JSON.parse(JSON.stringify(load())), { selected: "abc" });
-  m.props = { panelOverlay: true, panelChild: "pr" };
+  m.props = { panelOverlay: true, panelChild: "review" };
   assert.deepEqual(JSON.parse(JSON.stringify(load())), { url: "x" });
   m.props = { overlay: "ov3" };
   assert.equal(load(), null, "a menu or dialog copy loads nothing");

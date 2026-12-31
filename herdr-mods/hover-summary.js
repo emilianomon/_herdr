@@ -11,9 +11,9 @@
 // A terminal's card (agent row, plain terminal row, tab) shows its branch under the title (`⎇ <branch>`, from the
 // HEAD file, git-head.js) and an agent's name, model and effort badges (CARD AGENT BADGES). The card holds no actions
 // (RIGHT-CLICK ACTIONS): "Go to <Orchestrator tab>" (orchestratorOf), the space's links (Orchestrator provider verb
-// space-info) and the open PR (shared pr-flow.branches, command pr-flow.show) are items of the right-click menus of the
-// same rows and tabs (rowActions / rowActionItems below: herdr-menu, herdr-tabs). A space row's menu also lists every PR
-// of the space (SPACE PRS, spacePrs below), each opening its URL.
+// space-info) and the open PR of the agent's branch are items of the right-click menus of the same rows and tabs
+// (rowActions / rowActionItems below: herdr-menu, herdr-tabs). A space row's menu lists every PR of the space (SPACE PRS,
+// spacePrs below). Each PR item opens its URL.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Popup } from "gpui-base";
 import { exec, terminals, panes, spaces, run, shared, setShared, readTextFile, writeTextFile, window as appWindow } from "herdr";
@@ -21,7 +21,7 @@ import { HERDR_DIR, HERDR_STATE } from "./config.js";
 import { PROTECTED_BRANCHES, ORC_SPACES, refreshSettings, providerJson } from "./settings.js"; // INTEGRATION CONTRACT
 import { runsAgent, isAgentPane, inOrchestratorHome } from "./terminal-icon.js";
 import { branchOf } from "./git-head.js";
-import { openPanel, isPhone, fitWidth } from "./responsive.js"; // RESPONSIVE MODES
+import { isPhone, fitWidth } from "./responsive.js"; // RESPONSIVE MODES
 
 const SCRIPT = `${HERDR_DIR}/bin/space-summary.py`;
 const STORE = "hover.summaries.v3"; // v3: work done only, no state (older ones dropped)
@@ -57,14 +57,15 @@ const load = () => {
   } catch { return {}; }
 };
 
-// SPACE PRS: the open and merged PRs of the space rows' branches, read by bin/space-prs.py (one gh call per repo) and
-// kept in Herdr's own state, <HERDR_STATE>/.session/space-prs.json = { prs: [...], read: { "<repo>:<branch>": ms } }
+// SPACE PRS: the open and merged PRs of the branches of the space rows, agent rows and tabs, read by bin/space-prs.py
+// and kept in Herdr's own state, <HERDR_STATE>/.session/space-prs.json = { prs: [...], read: { "<repo>:<branch>": ms } }
 // (every copy, across restarts); the file is read at most every 2 s. A menu never waits on gh: opening it starts, in
-// herdr-spaces (refreshSpacePrsFor), one background run for its branches not read in the last 60 s (one run at a
-// time); a repo whose read failed keeps its PRs.
+// herdr-spaces or herdr-tabs (refreshSpacePrsFor, refreshAgentPrsFor), one background run for its branches not read in
+// the last 60 s (one run at a time; branches asked for meanwhile get the next one); a repo whose read failed keeps its PRs.
 const PRS_FILE = `${HERDR_STATE}/.session/space-prs.json`, PRS_SCRIPT = `${HERDR_DIR}/bin/space-prs.py`;
 const PRS_TTL = 60 * 1000, PRS_KEEP = 7 * 24 * 3600 * 1000, PRS_TIMEOUT = 90 * 1000;
 let cachedPrs = [], cachedRead = {}, prsAt = null, prsPending = null, prsRun = null;
+const prsNext = new Set(); // the "<repo>:<branch>" asked for during a run
 const prsTried = new Map(); // "<repo>:<branch>" -> when this copy last asked gh for it (a failed read waits 60 s too)
 const prKey = (pr) => `${String(pr?.repo ?? "").toLowerCase()}:${pr?.branch}`;
 function parsePrs(text) {
@@ -101,7 +102,7 @@ async function savePrs(keys, prs, at) {
   }
 }
 function refreshSpacePrs(branches) {
-  if (prsRun) return;
+  if (prsRun) { for (const key of branches) prsNext.add(key); return; }
   const now = Date.now();
   const recent = (at) => Number.isFinite(at) && now - at < PRS_TTL;
   for (const [key, at] of prsTried) if (!recent(at)) prsTried.delete(key);
@@ -110,15 +111,19 @@ function refreshSpacePrs(branches) {
   for (const key of due) prsTried.set(key, now);
   const list = due.map((key) => ({ repo: key.slice(0, key.indexOf(":")), branch: key.slice(key.indexOf(":") + 1) }));
   prsRun = (async () => {
-    const r = await exec("python3", [PRS_SCRIPT, "--branches", JSON.stringify(list), "--accounts", JSON.stringify(shared("pr-flow.accounts") ?? {})],
-      { timeout: PRS_TIMEOUT }).catch(() => null);
+    const r = await exec("python3", [PRS_SCRIPT, "--branches", JSON.stringify(list)], { timeout: PRS_TIMEOUT }).catch(() => null);
     let out = null;
     try { out = r?.code === 0 ? JSON.parse(r.stdout) : null; } catch { /* no answer */ }
     if (!Array.isArray(out?.prs)) return;
     const failed = new Set(Array.isArray(out.failed) ? out.failed : []);
-    const keys = new Set(list.filter((b) => !failed.has(b.repo)).map(prKey));
+    const keys = new Set(list.filter((b) => !failed.has(b.repo) && !failed.has(prKey(b))).map(prKey));
     if (keys.size) await savePrs(keys, out.prs, Date.now());
-  })().catch((e) => console.log(`hover-summary: space PRs read failed: ${e}`)).finally(() => { prsRun = null; });
+  })().catch((e) => console.log(`hover-summary: space PRs read failed: ${e}`)).finally(() => {
+    prsRun = null;
+    const next = [...prsNext];
+    prsNext.clear();
+    if (next.length) refreshSpacePrs(next);
+  });
 }
 
 // SPACE LINKS: the links the Orchestrator provider gives for a space (`space-info --space <name>` -> { links:
@@ -345,13 +350,6 @@ async function repoOf(cwd) {
   try { return await pending; } finally { repoRequests.delete(cwd); }
 }
 
-// Opens the PR panel (side panel, tab "pr") on the details of the PR at `url`.
-function showPr(url) {
-  setShared("pr-flow.show", { url, at: Date.now() });
-  run("pr-flow.show");
-  openPanel("pr"); // RESPONSIVE MODES: the panel (phone: the panel region)
-}
-
 // A folder's GitHub repo and branch (HEAD read fresh).
 async function locate(cwd) {
   const repo = await repoOf(cwd);
@@ -374,11 +372,8 @@ async function rowActions(key, spaceId) {
     readCachedPrs(),
     space && !space.machine && !isOrcSpace(space) ? linksOf(space.name).catch(() => []) : [],
   ]);
-  const mine = own ? at(own) : null;
-  const prs = shared("pr-flow.branches");
-  const listed = mine?.repo && mine.branch && Array.isArray(prs) ? prs.find((x) => x.repo === mine.repo && x.branch === mine.branch) : null;
-  const pr = listed?.url ? { url: listed.url, number: listed.number, title: listed.title ?? "" } : null;
-  return { orc, links, pr, prs: own ? [] : spacePrs(workBranches(addresses, at), prs) };
+  const pr = own ? spacePrs(ownBranch(at(own))).filter((x) => x.open).at(-1) ?? null : null; // the newest open one
+  return { orc, links, pr, prs: own ? [] : spacePrs(workBranches(addresses, at)) };
 }
 
 // SPACE PRS: herdr-spaces starts the background read as it opens a space row's menu. The menu is a popup whose pending
@@ -392,13 +387,19 @@ export async function refreshSpacePrsFor(spaceId) {
   refreshSpacePrs(workBranches(addresses, at));
 }
 
+// The same for the menu of an agent row (herdr-spaces) or of a tab (herdr-tabs), a popup too.
+export async function refreshAgentPrsFor(terminal) {
+  const [at] = await Promise.all([locateAll([terminal], sidebarSnapshot()), readCachedPrs()]);
+  refreshSpacePrs(ownBranch(at(terminal)));
+}
+
 // The repo and branch of each terminal's folder: at(address) -> { repo, branch, cwd } | null. A terminal whose folder
-// changed during the reads is left out (its old branch is not its branch any more).
+// changed during the reads is left out (its old branch is not its branch any more), and so is one on another machine.
 async function locateAll(addresses, snapshot) {
   const cwdOf = new Map();
   for (const a of new Set(addresses)) {
     const cwd = snapshot.byTerminal.get(a)?.cwd;
-    if (cwd) cwdOf.set(a, cwd);
+    if (cwd && !a.includes("/")) cwdOf.set(a, cwd);
   }
   const reads = [...new Set(cwdOf.values())].map(async (cwd) => [cwd, await locate(cwd).catch(() => null)]);
   const where = new Map(await Promise.all(reads));
@@ -417,25 +418,25 @@ function workBranches(addresses, at) {
   return branches;
 }
 
+// The "<repo>:<branch>" of one terminal, a protected branch too.
+const ownBranch = (w) => new Set(w?.repo && w.branch && !w.branch.startsWith("detached ") ? [`${w.repo}:${w.branch}`] : []);
+
 const SPACE_PR_MAX = 5; // the menu does not scroll: at most this many PR items (open ones first, then the newest)
 const GITHUB_PR = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)\/?$/i;
 
-// SPACE PRS: every PR of a space row, for its right-click menu: the open PRs of its terminals'
-// repo + branch (shared pr-flow.branches) and the open and merged PRs read for them (SPACE PRS cache). One per URL,
-// by repo, then number. Only github.com PR links. A protected branch brings no PR; at most SPACE_PR_MAX items, open PRs
-// first, then the newest.
-function spacePrs(branches, live) {
+// SPACE PRS: the open and merged PRs read for `branches` (SPACE PRS cache), for a right-click menu. One per URL, by repo,
+// then number. Only github.com PR links. A space row's protected branch brings no PR (workBranches); at most SPACE_PR_MAX
+// items, open PRs first, then the newest.
+function spacePrs(branches) {
   const found = new Map();
-  const add = (pr, open = pr?.state === "OPEN") => {
+  for (const pr of cachedPrs) {
+    if (!branches.has(prKey(pr))) continue;
     const m = GITHUB_PR.exec(String(pr?.url ?? ""));
     const url = m?.[0].replace(/\/$/, ""), key = url?.toLowerCase();
-    if (!m || found.has(key)) return;
+    if (!m || found.has(key)) continue;
     found.set(key, { url, repo: `${m[1]}/${m[2]}`.toLowerCase(), number: Number(m[3]),
-      title: typeof pr.title === "string" ? pr.title : "", open });
-  };
-  const onBranch = (pr) => branches.has(prKey(pr));
-  for (const pr of Array.isArray(live) ? live : []) if (onBranch(pr)) add(pr, true);
-  for (const pr of cachedPrs) if (onBranch(pr)) add(pr);
+      title: typeof pr.title === "string" ? pr.title : "", open: pr.state === "OPEN" });
+  }
   const kept = new Set([...found.values()].sort((a, b) => b.open - a.open || b.number - a.number).slice(0, SPACE_PR_MAX));
   return [...kept].sort((a, b) => a.repo.localeCompare(b.repo) || a.number - b.number);
 }
@@ -457,7 +458,7 @@ function rowActionItems(actions) {
     run: () => { const now = orchestratorOf(orc.spaceId); if (now) run("pane.focus", { pane: now.pane }); } });
   links.forEach((link, i) => items.push({ key: `link-${i}`, label: link.title,
     icon: "mods/herdr-tabs/link.svg", run: () => openUrl(link.url) }));
-  if (pr) items.push({ key: "pr", label: `Open PR #${pr.number}`, icon: "mods/herdr-tabs/rocket.svg", run: () => showPr(pr.url) });
+  if (pr) items.push({ key: "pr", label: `Open PR #${pr.number}`, icon: "mods/herdr-tabs/rocket.svg", run: () => openUrl(pr.url) });
   // SPACE PRS: a space row's PRs, each opening its GitHub page in the default browser.
   const several = new Set(prs.map((x) => x.repo)).size > 1;
   prs.forEach((x, i) => items.push({ key: `pr-${i}`,

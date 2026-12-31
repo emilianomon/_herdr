@@ -79,7 +79,7 @@ class LayoutTests(unittest.TestCase):
     def test_sheet_layout_places_the_mods_and_keeps_option_patches_valid(self):
         source = sheet_layout()
         before = copy.deepcopy(source)
-        tree = layout.build(source, "/workspace")
+        tree = layout.build(source)
         self.assertEqual(source, before)
         self.assertEqual(layout.find(tree, "sidebar-top")["content"], {"mod": "herdr-chrome"})
         self.assertEqual(layout.find(tree, "spaces")["content"], {"mod": "herdr-spaces"})
@@ -89,7 +89,7 @@ class LayoutTests(unittest.TestCase):
         self.assertIsNone(layout.find(tree, "files"))
         self.assertIsNone(layout.find(tree, "changes"))
         self.assertEqual([c["id"] for c in layout.find(tree, "sidebar-lists")["children"]], ["spaces", "notices", "t3-limits"])
-        self.assertEqual([c["id"] for c in layout.find(tree, "panel-body")["children"]], ["pr", "notes", "review", "questions", "feedbacks", "jobs"])
+        self.assertEqual([c["id"] for c in layout.find(tree, "panel-body")["children"]], ["notes", "review", "questions", "feedbacks", "jobs"])
         self.assertEqual(list(tree["options"]), ["pane_gaps"])
         patch = tree["options"]["pane_gaps"]["set"]["4"]
         self.assertNotIn("main", patch)
@@ -106,7 +106,7 @@ class LayoutTests(unittest.TestCase):
         layout.find(source, "sheet").update({"background": "background", "corners": {"radii": [11] * 4, "outside": "chrome"},
                                              "divider": {"width": 1, "color": "border"}})
         source["options"]["pane_gaps"]["set"]["4"]["main"]["content"]["pane"]["border"] = {"width": 1, "color": "border"}
-        tree = layout.build(layout.build(source, "/workspace"), "/workspace")
+        tree = layout.build(layout.build(source))
         sheet, panel, view = layout.find(tree, "sheet"), layout.find(tree, "panel"), layout.find(tree, "task-view")
         self.assertEqual(sheet["background"], "chrome")
         self.assertEqual(sheet["gap"], 8)
@@ -125,7 +125,7 @@ class LayoutTests(unittest.TestCase):
     def test_unknown_blocks_are_left_shipped(self):
         source = sheet_layout()
         layout.find(source, "tabs")["content"] = {"mod": "sheet-tabs", "props": {"compact": True}}
-        tree = layout.build(source, "/workspace")
+        tree = layout.build(source)
         self.assertEqual(layout.find(tree, "tabs")["content"], {"mod": "sheet-tabs", "props": {"compact": True}})
         self.assertEqual(list(tree["options"]), ["pane_gaps", "sidebar_button"])  # sheet-tabs still reads it
 
@@ -136,37 +136,36 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual([c["id"] for c in tree["children"]], ["notices", "t3-limits", "tab-namer", "job-controller", "responsive-controller"])
         self.assertEqual(out.getvalue().splitlines(), [f"warning: no {what} in layout main; {mod} not set" for what, mod in (
             ("spaces block of a shipped mod", "herdr-spaces"), ("tabs block of a shipped mod", "herdr-tabs"),
-            ("brand / sidebar-top block of a shipped mod", "herdr-chrome"), ("panel-body stack", "pr-flow"),
+            ("brand / sidebar-top block of a shipped mod", "herdr-chrome"), ("panel-body stack", "side panels"),
             ("pane frame", "app-link header"), ("sheet / panel / task-view", "containers"))])
 
     def test_patches_of_removed_nodes_are_dropped(self):
         source = sheet_layout()
         source["options"]["helpers"]["set"] = {"folded": {"agents": {"hidden": True}}}
         source["options"]["pane_gaps"]["set"]["4"]["files"] = {"hidden": True}
-        tree = layout.build(source, "/workspace")
+        tree = layout.build(source)
         self.assertNotIn("helpers", tree["options"])
         self.assertEqual(sorted(tree["options"]["pane_gaps"]["set"]["4"]), ["panel", "task-view"])
         source = sheet_layout()
         source["options"]["pane_gaps"]["set"]["4"] = {"files": {"hidden": True}}
-        self.assertEqual(layout.build(source, "/workspace")["options"]["pane_gaps"]["set"], {})
+        self.assertEqual(layout.build(source)["options"]["pane_gaps"]["set"], {})
 
     def test_first_install_keeps_defaults_and_custom_structure(self):
         source = source_layout()
         before = copy.deepcopy(source)
-        tree = layout.build(source, "/workspace")
+        tree = layout.build(source)
         self.assertEqual(source, before)
         self.assertEqual(layout.find(tree, "sidebar")["size"], {"px": 336})
         self.assertEqual(layout.find(tree, "panel")["size"], {"px": 368})
-        self.assertFalse(layout.find(tree, "panel")["hidden"])
+        self.assertTrue(layout.find(tree, "panel")["hidden"])  # PANEL ON CLICK
         self.assertEqual(layout.find(tree, "spaces")["min"], 32)
         self.assertIsNone(layout.find(tree, "agents"))  # the Orchestrators list is removed
         self.assertIsNone(layout.find(tree, "files"))  # the Files panel is removed
-        self.assertEqual(layout.find(tree, "panel-body")["active"], "pr")
-        self.assertEqual([c["id"] for c in layout.find(tree, "panel-body")["children"]], ["pr", "notes", "review", "questions", "feedbacks", "jobs"])
+        self.assertEqual(layout.find(tree, "panel-body")["active"], "notes")
+        self.assertEqual([c["id"] for c in layout.find(tree, "panel-body")["children"]], ["notes", "review", "questions", "feedbacks", "jobs"])
         self.assertIsNone(layout.find(tree, "graph"))  # the Git panel is removed (Review dialog only)
         self.assertIsNone(layout.find(tree, "changes"))
-        self.assertEqual(layout.find(tree, "pr")["content"]["props"]["workspace"], "/workspace")
-        self.assertEqual(layout.find(layout.build(source), "pr")["content"]["props"], {"mine": True})
+        self.assertIsNone(layout.find(tree, "pr"))
         self.assertEqual(layout.find(tree, "main")["active"], "task-view")
         self.assertEqual([c["id"] for c in layout.find(tree, "main")["children"]], ["task-view"])
         self.assertEqual(layout.find(tree, "task-view")["content"]["pane"]["header"]["content"], {"mod": "app-link"})
@@ -197,16 +196,15 @@ class LayoutTests(unittest.TestCase):
             "sidebar-lists": [block("notices", "herdr-notices", 33), block("t3-limits", "t3-limits", 33, node="t3-limits")],
             "sidebar": [block("tab-namer", "tab-namer", 1), block("job-controller", "herdr-jobs", 1, mode="controller"),
                         block("responsive-controller", "herdr-responsive", 1)],
-            "panel-body": [block("pr", "pr-flow", mine=True, workspace="/workspace"), block("notes", "space-notes"),
-                           block("review", "git-graph", role="review", view="panel"), block("questions", "herdr-questions", view="panel"),
+            "panel-body": [block("notes", "space-notes"), block("review", "git-graph", role="review", view="panel"), block("questions", "herdr-questions", view="panel"),
                            block("feedbacks", "herdr-feedbacks", view="panel"), block("jobs", "herdr-jobs")],
             "work": [block("mem-guard", "mem-guard", 1), block("notes-controller", "space-notes", 1, mode="controller"),
                      block("push-runner", "git-graph", 1, role="push-runner"), block("rotation-runner", "t3-limits", 1, role="rotation-runner"),
                      block("responsive-controller-work", "herdr-responsive", 1, host="work")],
         }
         for source in (source_layout(), sheet_layout()):
-            tree = layout.build(source, "/workspace")
-            for again in (tree, layout.build(tree, "/workspace")):
+            tree = layout.build(source)
+            for again in (tree, layout.build(tree)):
                 shipped = {c["id"]: c for c in layout.find(source, "sidebar")["children"] + layout.find(source, "work")["children"]}
                 for parent, blocks in ours.items():
                     children = layout.find(again, parent)["children"]
@@ -214,7 +212,7 @@ class LayoutTests(unittest.TestCase):
                     self.assertLessEqual({c["id"] for c in children[:-len(blocks)]}, {*shipped, "spaces"}, parent)
 
     def test_blocks_of_removed_panels_are_dropped(self):
-        for name, shown in (("files", "pr"), ("changes", "pr"), ("graph", "pr"), ("browser", "pr"), ("board", "pr"), ("schedules", "jobs")):
+        for name, shown in (("pr", "notes"), ("files", "notes"), ("changes", "notes"), ("graph", "notes"), ("browser", "notes"), ("board", "notes"), ("schedules", "jobs")):
             source = source_layout()
             body = layout.find(source, "panel-body")
             body["children"].append({"id": name, "type": "block", "content": {"mod": name}})
@@ -229,46 +227,45 @@ class LayoutTests(unittest.TestCase):
                          ["brand", "sidebar-lists", "footer", "tab-namer", "job-controller", "responsive-controller"])
 
     def test_preserves_each_size_without_copying_stale_structure(self):
-        previous = layout.build(source_layout(), "/old")
+        previous = layout.build(source_layout())
         sizes = {"sidebar": {"px": 420}, "panel": {"px": 798},
                  "spaces": {"weight": 0.7}}
         for node_id, size in sizes.items():
             layout.find(previous, node_id)["size"] = size
         layout.find(previous, "panel")["max"] = 4000
-        layout.find(previous, "panel")["hidden"] = True
+        layout.find(previous, "panel")["hidden"] = False
         layout.find(previous, "main")["children"].append({"id": "orchestrator-view"})
-        tree = layout.build(source_layout(), "/new", previous)
+        tree = layout.build(source_layout(), previous)
         for node_id, size in sizes.items():
             self.assertEqual(layout.find(tree, node_id)["size"], size)
         self.assertEqual(layout.find(tree, "panel")["max"], 900)
-        self.assertFalse(layout.find(tree, "panel")["hidden"])
+        self.assertTrue(layout.find(tree, "panel")["hidden"])  # PANEL ON CLICK
         self.assertIsNone(layout.find(tree, "orchestrator-view"))
-        self.assertEqual(layout.find(tree, "pr")["content"]["props"]["workspace"], "/new")
 
     def test_preserves_collapsed_sizes_and_applies_current_limits(self):
-        previous = layout.build(source_layout(), "/workspace")
+        previous = layout.build(source_layout())
         for node_id, value in (("spaces", 32), ("sidebar", 76), ("panel", 2000)):
             layout.find(previous, node_id)["size"] = {"px": value}
-        tree = layout.build(source_layout(), "/workspace", previous)
+        tree = layout.build(source_layout(), previous)
         # SIDEBAR OPEN OR HIDDEN: an old rail opens at the sidebar's min.
         for node_id, value in (("spaces", 32), ("sidebar", 336), ("panel", 900)):
             self.assertEqual(layout.find(tree, node_id)["size"], {"px": value})
 
     def test_sidebar_min_is_fixed_and_a_wider_width_is_kept(self):
         # SIDEBAR OPEN OR HIDDEN: min 336 (the default); a wider width the user dragged is kept, a narrower one raised.
-        previous = layout.build(source_layout(), "/workspace")
+        previous = layout.build(source_layout())
         layout.find(previous, "sidebar")["size"] = {"px": 386}
-        tree = layout.build(source_layout(), "/workspace", previous)
+        tree = layout.build(source_layout(), previous)
         self.assertEqual(layout.find(tree, "sidebar")["min"], 336)
         self.assertEqual(layout.find(tree, "sidebar")["size"], {"px": 386})
         for size in ({"px": 76}, {"px": 300}, {"weight": 1}):
             layout.find(previous, "sidebar")["size"] = size
-            tree = layout.build(source_layout(), "/workspace", previous)
+            tree = layout.build(source_layout(), previous)
             self.assertEqual(layout.find(tree, "sidebar")["min"], 336)
             self.assertEqual(layout.find(tree, "sidebar")["size"], {"px": 336}, size)
 
     def test_responsive_controller_once_and_sidebar_fills_a_phone_window(self):
-        tree = layout.build(layout.build(source_layout(), "/workspace"), "/workspace")
+        tree = layout.build(layout.build(source_layout()))
         side = layout.find(tree, "sidebar")
         ids = [c.get("id") for c in side["children"]]
         self.assertEqual(ids.count("responsive-controller"), 1)
@@ -289,11 +286,11 @@ class LayoutTests(unittest.TestCase):
                                                 "content": {"mod": "git-graph", "props": {"role": "push-runner"}}})
 
     def test_phone_weight_sizes_of_sidebar_and_panel_fall_back_to_px(self):
-        previous = layout.build(source_layout(), "/workspace")
+        previous = layout.build(source_layout())
         layout.find(previous, "sidebar")["size"] = {"weight": 1}
         layout.find(previous, "panel")["size"] = {"weight": 1}
         layout.find(previous, "spaces")["size"] = {"weight": 0.4}
-        tree = layout.build(source_layout(), "/workspace", previous)
+        tree = layout.build(source_layout(), previous)
         self.assertEqual(layout.find(tree, "sidebar")["size"], {"px": 336})
         self.assertEqual(layout.find(tree, "panel")["size"], {"px": 368})
         self.assertEqual(layout.find(tree, "spaces")["size"], {"weight": 0.4})
@@ -304,10 +301,10 @@ class LayoutTests(unittest.TestCase):
                      {"px": 300, "weight": 1}, {"other": 4}):
             with self.subTest(size=size):
                 previous = {"id": "panel", "size": size}
-                tree = layout.build(source_layout(), "/workspace", previous)
+                tree = layout.build(source_layout(), previous)
                 self.assertEqual(layout.find(tree, "panel")["size"], {"px": 368})
         for previous in (None, [], {"children": None}, {"children": [None]}):
-            self.assertEqual(layout.find(layout.build(source_layout(), "/workspace", previous), "sidebar")["size"], {"px": 336})
+            self.assertEqual(layout.find(layout.build(source_layout(), previous), "sidebar")["size"], {"px": 336})
 
     def test_install_is_idempotent_and_does_not_touch_native_state(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -318,9 +315,9 @@ class LayoutTests(unittest.TestCase):
             state.mkdir()
             saved = b'{"nodes":{"panel":{"size":{"px":798}}}}'
             (state / "herdr.json").write_bytes(saved)
-            layout.install(source, destination, "/workspace")
+            layout.install(source, destination)
             first = destination.stat().st_mtime_ns
-            layout.install(source, destination, "/workspace")
+            layout.install(source, destination)
             self.assertEqual(destination.stat().st_mtime_ns, first)
             self.assertEqual((state / "herdr.json").read_bytes(), saved)
             self.assertEqual(layout.find(json.loads(destination.read_text()), "panel")["size"], {"px": 368})
@@ -331,7 +328,7 @@ class LayoutTests(unittest.TestCase):
             source.write_text(json.dumps(source_layout()))
             for invalid in (b"{", b"\xff"):
                 destination.write_bytes(invalid)
-                layout.install(source, destination, "/workspace")
+                layout.install(source, destination)
                 self.assertEqual(layout.find(json.loads(destination.read_text()), "panel")["size"], {"px": 368})
 
 

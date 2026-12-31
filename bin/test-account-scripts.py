@@ -184,7 +184,8 @@ class Deactivate(unittest.TestCase):
         for name in ("claude", "codex"):
             acc, held, sign_in_live, sign_in = getattr(self, name)()
             sign_in_live(names[0])
-            ids = [acc.capture(names[0])["id"]]
+            ids = [(acc.capture() if name == "claude" else acc.capture(names[0]))["id"]]
+            acc.rename(ids[0], names[0])
             for n in names[1:]:
                 new = acc.add(n)
                 sign_in(new["dir"], n)

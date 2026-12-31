@@ -8,7 +8,7 @@ normalized item per terminal, and the keys that answer it (mod herdr-questions, 
                                                       file), so it never presses keys in a child's dialog to read it;
                                                       `answer` is for the panel: child items are answered by their
                                                       Orchestrator
-  questions.py answer --terminal <t> --id <item id> --answer '<json>' [--dry-run] [--json]
+  questions.py answer --terminal <t> --id <item id> --answer '<json>' [--json]
                                                       answer one item; refused when the item changed since the scan
   questions.py ask [--file <json>]                    an Orchestrator publishes a question set (JSON on stdin or in
                                                       the file); `ask --clear` takes its set away
@@ -648,15 +648,11 @@ def set_line(title, path):
     return f'Answers from the user to question set "{t}": {path}'
 
 
-def answer_set(addr, item, answers, dry):
+def answer_set(addr, item, answers):
     """Answer a whole question set: the answers files, then ONE line to its Orchestrator, then the set file moved."""
     js, md = set_answers(item, answers)
     md_path = set_path(addr, ".answers.md")
     line = set_line(item["title"], md_path)
-    if dry is not None:
-        dry.append(["write", md_path])
-        dry.append(["send", line])
-        return "sent to its Orchestrator"
     g = S.hc_get(addr) or {}
     state = (g.get("status") or {}).get("state") if isinstance(g.get("status"), dict) else g.get("status")
     if state == "blocked":
@@ -709,10 +705,7 @@ class Refused(Exception):
     pass
 
 
-def keys(addr, *names, dry=None):
-    if dry is not None:
-        dry.append(list(names))
-        return
+def keys(addr, *names):
     code, out, err = S.sh([S.HC, "keys", addr, *names], timeout=15)
     if code != 0:
         raise Refused(f"hc keys failed: {(err or out).strip()}")
@@ -757,7 +750,7 @@ def validate(item, answers):
             raise Refused("this dialog takes no free text")
 
 
-def answer(addr, item_id, answers, dry=None):
+def answer(addr, item_id, answers):
     """Answer one item; returns a note. Raises Refused when the item changed or cannot be answered as asked."""
     rows = live_rows() or []
     row = next((r for r in rows if r.get("address") == addr or r.get("name") == addr), None)
@@ -770,17 +763,14 @@ def answer(addr, item_id, answers, dry=None):
         raise Refused("changed: the question was answered or replaced; read the feed again")
     validate(item, answers)
     if item["kind"] == "set":
-        return answer_set(addr, item, answers, dry)
+        return answer_set(addr, item, answers)
     has_text = any((a.get("text") or "").strip() for a in answers)
     if item["kind"] == "text" or has_text:
         message = answer_text(item, answers)
         if item["kind"] != "text":
-            keys(addr, "escape", dry=dry)
-            if dry is None and not wait_screen(addr, lambda s: screen_dialog(s) is None, 6):
+            keys(addr, "escape")
+            if not wait_screen(addr, lambda s: screen_dialog(s) is None, 6):
                 raise Refused("esc did not close the dialog: answer it in its terminal")
-        if dry is not None:
-            dry.append(["send", message])
-            return "sent as a message"
         draft = S.typed_draft(addr, item["harness"], read_screen(addr))
         if draft:
             raise Refused(f"its input box holds an unsent draft ({short(draft)}): send or clear it in its terminal first" +
@@ -790,8 +780,8 @@ def answer(addr, item_id, answers, dry=None):
             raise Refused(f"hc send failed: {(err or out).strip()}")
         return "sent as a message"
     if item["kind"] == "question" and item.get("source") == "session":
-        return answer_session_question(addr, item, answers, dry)
-    return answer_screen(addr, item, answers[0]["pick"], dry)
+        return answer_session_question(addr, item, answers)
+    return answer_screen(addr, item, answers[0]["pick"])
 
 
 def submit_option(d):
@@ -867,12 +857,9 @@ def pick_on_screen(addr, item, d, labels, picks):
             keys(addr, "enter")
 
 
-def answer_session_question(addr, item, answers, dry):
+def answer_session_question(addr, item, answers):
     """Every question of a session item, one after the other, each checked on screen before its keys."""
     qs = item["questions"]
-    if dry is not None:
-        dry.extend([f"{q.get('header') or n + 1}: pick {a['pick']}"] for n, (q, a) in enumerate(zip(qs, answers)))
-        return "answered"
     last = None
     for n, (q, a) in enumerate(zip(qs, answers)):
         screen = wait_screen(addr, lambda s: shows_question(screen_dialog(s), q, qs), 3)
@@ -899,12 +886,9 @@ def downs_to_next(d):
     return len([i for i in range(cursor + 1, nxt) if NUMBERED.match(lines[i])]) + 1
 
 
-def answer_screen(addr, item, picks, dry):
+def answer_screen(addr, item, picks):
     """The one question of a screen item. A tabbed Claude question that was the last one: its Submit tab too."""
     q = item["questions"][0]
-    if dry is not None:
-        dry.append([f"pick {', '.join(q['options'][i]['label'] for i in picks)}"])
-        return "picked"
     d = screen_dialog(read_screen(addr))
     if d is None:
         raise Refused("changed: the dialog is gone")
@@ -945,7 +929,6 @@ def main(argv):
     a.add_argument("--terminal", required=True)
     a.add_argument("--id", required=True)
     a.add_argument("--answer", required=True)
-    a.add_argument("--dry-run", action="store_true")
     a.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
     if args.cmd == "ask":
@@ -984,9 +967,7 @@ def main(argv):
     try:
         parsed = json.loads(args.answer)
         answers = parsed.get("answers") if isinstance(parsed, dict) else None
-        dry = [] if args.dry_run else None
-        note = answer(args.terminal, args.id, answers, dry)
-        out = {"ok": True, "note": note, **({"keys": dry} if dry is not None else {})}
+        out = {"ok": True, "note": answer(args.terminal, args.id, answers)}
         code = 0
     except Refused as e:
         out, code = {"ok": False, "error": str(e)}, 3

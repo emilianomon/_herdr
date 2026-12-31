@@ -3,8 +3,8 @@
 // bin/tab-namer-install.sh). Two modes: Cmd+P = search (Spaces, tabs, agents; no actions); Cmd+Shift+P =
 // actions (herdr-tabs.palette writes shared MODE, then opens this mod; only the Actions group).
 // The Actions group, for the folder of the focused terminal:
-// open it in VS Code, "New Orchestrator" (the Cmd+Shift+O command, tab-namer.orc-tab; only with a Settings Orchestrator folder), "Settings (mods)", and "Default agent: <A> → switch to <B>" (Claude or Codex: the agent a new agent tab
-// starts, e.g. the Review dialog's Prompt; ./default-agent.js). "New Claude / Codex terminal" also makes that agent the default (most recently selected). Actions follow the filter like tabs do. VS Code: local spaces only.
+// open it in VS Code, "New Orchestrator" (the Cmd+Shift+O command, tab-namer.orc-tab; only with a Settings Orchestrator folder), "New Claude / Codex terminal"
+// and "Settings (mods)". Actions follow the filter like tabs do. VS Code: local spaces only.
 // "See shortcuts" (last action) opens the herdr-help sheet (the Cmd+/ shortcuts).
 // Search mode: a "Spaces" group (one row per space, Enter shows it), then the tabs. Re-clone (mod.clone {name: "picker"}) and re-add the actions if the shipped picker changes.
 //
@@ -19,8 +19,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
 import { agents, spaces, terminals, panes, run, hc, exec, notify, knownAgents, theme, settings, props, closeOverlay, shared, setShared } from "herdr";
 import { spaceIcon, spaceColor, keepSpaceColors, spaceAvatar } from "./space-icon.js";
-import { AGENTS, defaultAgent, otherAgent, setDefaultAgent } from "./default-agent.js";
-import { displayProgram, notesIcon, workFocus } from "./terminal-icon.js";
+import { displayProgram, notesIcon, workFocus, HARNESSES as AGENTS } from "./terminal-icon.js";
 import { inGitRepo } from "./git-head.js";
 import { closeTab } from "./tab-pins.js"; // _herdr: Ctrl+D records the tab (CLOSED TERMINALS); an Orchestrator asks first (ORCHESTRATOR CLOSE CONFIRM)
 import { openPanel, FORCE, cardWidth } from "./responsive.js"; // _herdr: RESPONSIVE MODES
@@ -41,7 +40,6 @@ export function layoutMatch(a, f) {
 // action; the Review is shown only while the shown tab's terminal is in a git repo (this.git, checked as the picker
 // opens).
 const ACTIONS = [
-  { id: "pr", label: "Open pull requests", keys: "pr", icon: { svg: "mods/herdr-tabs/rocket.svg" } },
   { id: "jobs", label: "Open Jobs", icon: { svg: "mods/herdr-jobs/clock.svg" } },
   { id: "notes", label: "Open notes", keys: "notes" }, // its icon, and "Open Overseer" with an Orchestrator folder: actionList
   // REVIEW DIALOG: the Review action is in the actions list too.
@@ -52,9 +50,8 @@ const ACTIONS = [
   { id: "feedbacks", label: "Open feedbacks", keys: "feedback warnings", icon: { svg: "mods/herdr-feedbacks/message-circle-warning.svg" } },
   ...Object.entries(AGENTS).map(([key, h]) => ({ id: key, label: `New ${h.label} terminal`, agent: key, fallback: [h.launcher] })),
   // _herdr: NEW ORCHESTRATOR: the Cmd+Shift+O command (tab-namer.orc-tab: p1Model's harness, in the Orchestrator folder
-  // and space of the Settings); listed only while a folder is set; it does not change the default agent.
+  // and space of the Settings); listed only while a folder is set.
   { id: "orchestrator", label: "New Orchestrator", icon: { svg: "mods/herdr-tabs/crown.svg", color: "#e8b34b" } },
-  { id: "default-agent" }, // label and icon per render (actionList)
   // _herdr: RESPONSIVE MODES: force a window mode, or go back to the window's own (auto). Listed only while typing
   // (e.g. "layout"), so the Actions group keeps its size.
   // Matched only on a deliberate filter: 3+ letters of "layout" / "responsive" / "mobile", or "layout <mode>", so a filter
@@ -79,13 +76,9 @@ export function takeMode(now = Date.now()) {
   setShared(MODE, null);
   return m.mode === "actions" && typeof m.at === "number" && now - m.at < MODE_FRESH_MS ? "actions" : "search";
 }
-// _herdr: the actions with the default-agent toggle filled in (label: the current default, icon: the one it switches to).
+// _herdr: the actions listed now; the note's one is called after the Overseer while an Orchestrator folder is set.
 function actionList() {
-  return ACTIONS.filter((a) => !["orchestrator", "feedbacks"].includes(a.id) || hasOrchestrator()).map((a) => (a.id === "notes" ? { ...a, label: hasOrchestrator() ? "Open Overseer" : a.label, icon: { svg: notesIcon() } } : a.id !== "default-agent" ? a : {
-    ...a,
-    label: `Default agent: ${AGENTS[defaultAgent()].label} → switch to ${AGENTS[otherAgent()].label}`,
-    agentIcon: otherAgent(),
-  }));
+  return ACTIONS.filter((a) => !["orchestrator", "feedbacks"].includes(a.id) || hasOrchestrator()).map((a) => (a.id === "notes" ? { ...a, label: hasOrchestrator() ? "Open Overseer" : a.label, icon: { svg: notesIcon() } } : a));
 }
 // _herdr: the list may grow to 560px (shipped: 320) so the Actions group shows without scrolling.
 const MAX_LIST = 560;
@@ -226,21 +219,15 @@ export default class Picker extends View {
   // _herdr: runs one action in this.cwd.
   act(a) {
     try {
-      if (a.id === "default-agent") {
-        const next = otherAgent();
-        setDefaultAgent(next);
-        notify({ title: `Default agent: ${AGENTS[next].label}`, body: `New agent tabs start ${AGENTS[next].label}` });
-      } else if (a.id === "orchestrator") {
+      if (a.id === "orchestrator") {
         run("tab-namer.orc-tab");
       } else if (["review", "questions", "feedbacks", "notes"].includes(a.id)) {
         run(`herdr-tabs.show-${a.id}`); // PANEL VIEWS
-      } else if (["pr", "jobs"].includes(a.id)) {
-        openPanel(a.id); // RESPONSIVE MODES: below 1100 px it opens on demand (phone: the panel region)
+      } else if (a.id === "jobs") {
+        openPanel("jobs"); // RESPONSIVE MODES: medium and tablet: over the terminals; phone: the panel region
       } else if (a.layout) {
         setShared(FORCE, a.layout); // RESPONSIVE MODES: Layout: auto / desktop / tablet / phone
       } else if (a.agent) {
-        // The most recently selected agent becomes the default agent.
-        if (a.agent in AGENTS) setDefaultAgent(a.agent);
         const known = this.known.find((k) => k.key === a.agent && k.installed);
         let argv = known?.run ?? a.fallback;
         // _herdr: on this machine, start it through its launcher (bin/herdr-claude / herdr-codex): it drops a Claude
@@ -266,8 +253,7 @@ export default class Picker extends View {
   actIcon(t, a) {
     if (a.icon?.svg) return svg(a.icon.svg).size(14).flex_none().text_color(a.icon.color ?? t.muted);
     if (a.icon?.image) return image(a.icon.image).w(14).h(14).flex_none();
-    const key = a.agent ?? a.agentIcon;
-    const k = key && this.known.find((x) => x.key === key);
+    const k = a.agent && this.known.find((x) => x.key === a.agent);
     if (k?.icon) return k.tint ? svg(k.icon).size(14).flex_none().text_color(k.color ?? t.muted) : image(k.icon).w(14).h(14).flex_none();
     return div().w(14).flex_none().text_color(t.muted).child("›");
   }

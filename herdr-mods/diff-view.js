@@ -3,7 +3,7 @@ import { h_flex, v_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle } fr
 import { settings, shared, setShared } from "herdr";
 import { rowSpans, syntaxColors } from "./syntax.js";
 
-export const PAINT_ROWS = 250, PAINT_BUDGET = 30000;
+export const PAINT_ROWS = 250;
 const FILE_ROW = 24, DIFF_ROW = 20, FILES_WIDTH = 280, FILES_MIN = 160, MAX_ROWS = 3000, MAX_TEXT = 2000;
 // RESPONSIVE MODES (panels.md, stacked diff): a view narrower than this stacks the file list above the diff.
 export const STACK_BELOW = 560;
@@ -111,7 +111,7 @@ export function filesColumn(id, files, selected, width, scroll, t, pick) {
 
 function diffRow(v, t, colors, sel) {
   const { row, start, end, first } = v, { kind, number } = row, text = start === 0 && end === row.text.length ? row.text : row.text.slice(start, end);
-  const cut = sel?.rowRange(v.index), a = cut ? Math.max(start, Math.min(end, cut.s)) : 0, b = cut ? Math.max(a, Math.min(end, cut.e)) : 0;
+  const cut = sel.rowRange(v.index), a = cut ? Math.max(start, Math.min(end, cut.s)) : 0, b = cut ? Math.max(a, Math.min(end, cut.e)) : 0;
   const marked = Boolean(cut) && (b > a || (cut.nl && end === row.text.length));
   if (kind === "@") {
     const head = div().w_full().px(12).h(DIFF_ROW).flex_none().bg(t.raised).text_color(t.dim);
@@ -152,7 +152,7 @@ const colsFor = (width) => (width ? Math.max(MIN_COLS, Math.floor((width - GUTTE
 function measureChar(px, cx, sel) {
   const w = px / zoom() / PROBE.length;
   if (!(w > 0) || Math.abs((charWidth ?? 0) - w) < 0.001) return;
-  sel?.keepTop();
+  sel.keepTop();
   charWidth = w;
   cx.notify();
 }
@@ -162,7 +162,7 @@ function measurePane(view, px, cx, sel) {
   if (!(w > 0)) return;
   const gen = view.paneGen = (view.paneGen ?? 0) + 1; // a newer size drops a pending one
   if (view.paneWidth != null && colsFor(w) === colsFor(view.paneWidth)) { view.paneWidth = w; return; }
-  const apply = (cx) => { if (view.paneGen !== gen) return; sel?.keepTop(); view.paneWidth = w; cx.notify(); };
+  const apply = (cx) => { if (view.paneGen !== gen) return; sel.keepTop(); view.paneWidth = w; cx.notify(); };
   if (view.paneWidth == null || !cx.timer?.after) apply(cx);
   else cx.timer.after(SETTLE_MS, apply);
 }
@@ -390,20 +390,17 @@ export class DiffSelection {
   }
 }
 
-// `view`: the caller's object that keeps this view's pane width (its FilesSplit). `sel` (a DiffSelection, optional):
-// the pane's text can be selected (DIFF TEXT SELECTION).
-export function diffPane(id, diff, t, mono, view, sel = null) {
+// `view`: the caller's object that keeps this view's pane width (its FilesSplit). `sel`: the DiffSelection of
+// the pane's text (DIFF TEXT SELECTION).
+export function diffPane(id, diff, t, mono, view, sel) {
   const colors = syntaxColors(t), rows = diff ? wrapped(diff, colsFor(view.paneWidth)) : null;
-  sel?.bind(id, diff, rows, view.paneWidth != null);
-  const list = () => {
-    const l = v_virtual_list(id, rows.length, DIFF_ROW, (i) => String(i),
-      (range) => rows.slice(range.start, range.end).map((r) => diffRow(r, t, colors, sel)));
-    return (sel ? l.track_scroll(sel.scroll) : l).size_full();
-  };
+  sel.bind(id, diff, rows, view.paneWidth != null);
+  const list = () => v_virtual_list(id, rows.length, DIFF_ROW, (i) => String(i),
+    (range) => rows.slice(range.start, range.end).map((r) => diffRow(r, t, colors, sel))).track_scroll(sel.scroll).size_full();
   return div().id(`${id}-pane`).flex_1().min_w(0).h_full().relative().font_family(mono).text_size(11)
     .on_size_change((size, cx) => measurePane(view, size.width, cx, sel))
-    .when(Boolean(sel && diff), (e) => e.cursor_text().on_mouse_down("left", (ev, cx) => sel.press(ev, cx)))
-    .when(Boolean(sel?.dragging && diff), (e) => e.on_window_mouse_move((ev, cx) => sel.drag(ev, cx)).on_window_mouse_up("left", (_e, cx) => sel.release(cx)))
+    .when(Boolean(diff), (e) => e.cursor_text().on_mouse_down("left", (ev, cx) => sel.press(ev, cx)))
+    .when(Boolean(sel.dragging && diff), (e) => e.on_window_mouse_move((ev, cx) => sel.drag(ev, cx)).on_window_mouse_up("left", (_e, cx) => sel.release(cx)))
     .child(div().id(`${id}-probe`).absolute().top(0).left(0).flex_none().whitespace_nowrap().text_color("#00000000").child(PROBE)
       .on_size_change((size, cx) => measureChar(size.width, cx, sel)))
     .when(!diff, (e) => e.child(div().p(12).text_color(t.dim).child("Loading diff…")))
@@ -451,8 +448,6 @@ export class FilesSplit {
       .child(div().flex_1().min_h(0).flex().child(this.listOpen ? list() : diff()));
   }
 
-  unit() { return settings().zoom ?? 1; }
-
   clamp(w) {
     return Math.round(Math.max(FILES_MIN, Math.min(Math.max(FILES_MIN, (this.total ?? Infinity) * 0.7), w)));
   }
@@ -466,16 +461,9 @@ export class FilesSplit {
 
   start(e, cx) {
     cx.stop_propagation();
-    if (this.vertical) {
-      if (e.click_count < 2) { this.drag = { y: e.position.y, from: this.listHeight() ?? 0 }; cx.notify(); return; }
-      this.ratio = FILES_RATIO;
-      setShared(this.key, FILES_RATIO);
-      cx.notify();
-      return;
-    }
-    if (e.click_count < 2) { this.drag = { x: e.position.x, from: this.clamp(this.width) }; cx.notify(); return; }
-    this.width = FILES_WIDTH;
-    setShared(this.key, FILES_WIDTH);
+    if (e.click_count < 2) this.drag = { x: e.position.x, y: e.position.y, from: this.vertical ? this.listHeight() ?? 0 : this.clamp(this.width) };
+    else if (this.vertical) { this.ratio = FILES_RATIO; setShared(this.key, FILES_RATIO); }
+    else { this.width = FILES_WIDTH; setShared(this.key, FILES_WIDTH); }
     cx.notify();
   }
 
@@ -484,11 +472,11 @@ export class FilesSplit {
     if (!d) return;
     if (this.vertical) {
       if (!this.totalH) return;
-      const h = this.listHeight((d.from + (e.position.y - d.y) / this.unit()) / this.totalH), r = h / this.totalH;
+      const h = this.listHeight((d.from + (e.position.y - d.y) / zoom()) / this.totalH), r = h / this.totalH;
       if (r !== this.ratio) { this.ratio = r; d.moved = true; cx.notify(); }
       return;
     }
-    const w = this.clamp(d.from + (e.position.x - d.x) / this.unit());
+    const w = this.clamp(d.from + (e.position.x - d.x) / zoom());
     if (w !== this.width) { this.width = w; d.moved = true; cx.notify(); }
   }
 
@@ -502,7 +490,7 @@ export class FilesSplit {
 
   track(el) {
     return el.on_size_change((size, cx) => {
-      const total = size.width / this.unit();
+      const total = size.width / zoom();
       if (total !== this.total) { this.total = total; cx.notify(); }
     })
       .on_mouse_move((e, cx) => this.move(e, cx))
@@ -514,7 +502,7 @@ export class FilesSplit {
   // `first()` runs once the first height is known (the list had 0 px before: scroll the picked file into view again).
   trackBody(el, first = null) {
     return el.on_size_change((size, cx) => {
-      const h = size.height / this.unit(), was = this.totalH;
+      const h = size.height / zoom(), was = this.totalH;
       if (h === was) return;
       this.totalH = h;
       if (was == null) first?.();

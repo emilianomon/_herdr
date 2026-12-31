@@ -3,7 +3,7 @@
 
   p1Model     agents (workers, Orchestrators, Cmd+P, transfers): harness, model, effort
   p2Model     Codex agents, only when the user picks Codex (AGENTS.md, NO AUTO HARNESS SWITCH)
-  cheapModel  quick routines: commit message, PR text, hover summaries, tab titles (`claude -p`: a Claude model,
+  cheapModel  quick routines: commit message, hover summaries, tab titles (`claude -p`: a Claude model,
               at its effort, low: cheap_args)
   claudeReviewModel / codexReviewModel
               the reviewer subagents of this repo's own review chain on that harness (AGENTS.md, REVIEWS INSIDE THE HARNESS)

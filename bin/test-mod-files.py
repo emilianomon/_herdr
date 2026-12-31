@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """bin/mod-files.py: which file goes into which mod, what an install writes and removes, what the check names.
-Run: python3 bin/test-mod-files.py"""
+Run: python3 -B bin/test-mod-files.py"""
 import os
 from pathlib import Path
 import re
@@ -110,12 +110,11 @@ class ModFiles(unittest.TestCase):
 
     def test_a_failed_copy_stops_the_install(self):
         (self.mods / "one/own.js").mkdir(parents=True)
-        write(self.mods / "herdr-files/main.js", "a removed mod, dropped by the next step")
         for name in ("_lib.sh", "tab-namer-install.sh", "herdr-settings.py"):
             shutil.copy(BIN / name, self.repo / "bin")
         for r in (self.run_script("install"), self.run_command("bash", self.repo / "bin/tab-namer-install.sh")):
             self.assertEqual((r.returncode, r.stdout, "own.js" in r.stderr), (1, "", True))
-            self.assertEqual(sorted(p.name for p in self.mods.iterdir()), ["herdr-files", "one"])
+            self.assertEqual([p.name for p in self.mods.iterdir()], ["one"])
 
     def test_a_file_the_repo_lacks_stops_the_install_before_it_writes(self):
         def fails(name):

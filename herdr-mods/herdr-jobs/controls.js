@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, NumberInput, Popover, Switch, Toggle } from "gpui-base";
 // RESPONSIVE MODES: popovers kept inside a narrow panel (responsive.js, copied by bin/tab-namer-install.sh)
-import { panelOnDemand, fitWidth } from "./responsive.js";
+import { mode, fitWidth } from "./responsive.js";
 
 export function button(id, text, action, t, disabled = false) {
   return div().id(id).h(28).px(10).flex().items_center().rounded(6).text_size(12).bg(t.raised).border_1().border_color(t.border)
@@ -81,7 +81,7 @@ export function stepper(id, state, min, max, t, unit = "", changed = () => {}) {
 // RESPONSIVE MODES (jobs.md): outside wide mode a dropdown's popover keeps 8 px inside each side of the panel's measured
 // width (view.panelWidth, set by the Jobs panel; the window's when not measured yet). Wide: 320 as before.
 export function popoverWidth(view) {
-  if (!panelOnDemand()) return 320;
+  if (mode() === "wide") return 320;
   const room = Number(view?.panelWidth) > 0 ? view.panelWidth - 16 : fitWidth(320);
   return Math.max(160, Math.min(320, room));
 }

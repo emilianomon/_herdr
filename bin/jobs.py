@@ -24,18 +24,7 @@ STATE_ROOT = Path(integration.HERDR_STATE)  # runtime state: the main _herdr fol
 REGISTRY = STATE_ROOT / "jobs.local.json"
 DATA = STATE_ROOT / ".session/jobs"
 STATE = DATA / "state.json"
-# The legacy LaunchAgent (removed, NO OS BACKGROUND JOBS): the Jobs mod's controller ticks while Herdr is open.
-LABEL = "com.herdr.jobs"
-PLIST = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 UTC = dt.timezone.utc
-# Harnesses of stored jobs that Herdr no longer runs (GROK REMOVED): such a job is kept, shown as paused
-# with this reason, never run, and can be edited to another harness.
-RETIRED_HARNESSES = {"grok": "Grok is no longer a Herdr harness"}
-
-
-def retired(job):
-    """The reason a stored job can no longer run (its harness was removed), else None."""
-    return RETIRED_HARNESSES.get(job.get("harness"))
 
 
 def read(path, default):
@@ -275,10 +264,8 @@ def append_run(runtime, run):
 
 
 def process_due(job, runtime, now, online, continuous, start):
-    if not job["enabled"] or retired(job):
+    if not job["enabled"]:
         runtime["cursor"] = max(runtime.get("cursor", now), now)
-        if retired(job):
-            runtime.pop("pending", None)  # never offered as a missed window: it cannot run
         return
     cursor = runtime.get("cursor", job["created"])
     due = occurrence(job["timing"], now, -1)
@@ -296,8 +283,6 @@ def process_due(job, runtime, now, online, continuous, start):
 class Store:
     def __init__(self):
         self.registry = read(REGISTRY, {"revision": 0, "jobs": []})
-        for job in self.registry["jobs"]:
-            job.pop("fallback", None)  # removed (NO AUTO HARNESS SWITCH); the next save drops it
         self.state = read(STATE, {"jobs": {}})
         self.saved_state = json.dumps(self.state, sort_keys=True)
 
@@ -348,22 +333,19 @@ class Store:
         result = []
         for job in self.registry["jobs"]:
             runtime = self.state["jobs"].get(job["id"], {})
-            error, enabled = retired(job), job["enabled"]
-            if error:  # kept as stored, shown paused with the reason until edited to another harness
-                profile, enabled = {key: job.get(key, "Unavailable") for key in ("model", "harness", "effort")}, False
-            else:
-                try:
-                    profile = model_settings(job)
-                except (ValueError, KeyError) as failure:
-                    profile = {"model": job.get("model", "Unavailable"), "harness": job.get("harness", "Unavailable")}
-                    error = str(failure)
+            error = None
+            try:
+                profile = model_settings(job)
+            except (ValueError, KeyError) as failure:
+                profile = {"model": job.get("model", "Unavailable"), "harness": job.get("harness", "Unavailable")}
+                error = str(failure)
             visible = {key: value for key, value in runtime.items() if key != "history"}
             visible["history"] = [{key: value for key, value in record.items() if key not in ("config", "output", "profile_settings", "codex_scan")}
                                   for record in runtime.get("history", [])]
             result.append({**job, "model": profile["model"], "effort": profile.get("effort", ""),
-                           "harness": profile["harness"], "enabled": enabled, "runtime": visible,
+                           "harness": profile["harness"], "runtime": visible,
                            "configuration_error": error,
-                           "next": preview(job["timing"], time.time()) if enabled else []})
+                           "next": preview(job["timing"], time.time()) if job["enabled"] else []})
         return {"revision": self.registry["revision"], "jobs": result,
                 "models": model_catalog(), "zone": local_zone(), "checked": self.state.get("checked")}
 
@@ -413,13 +395,10 @@ class Store:
         return identity
 
     def start(self, job, runtime, when):
-        if retired(job):
-            raise ValueError(retired(job) + ": edit the job to another harness")
         if runtime.get("active"):
             raise ValueError("Job already has an active run")
         launch = self.agent.start
-        run = {"id": str(uuid.uuid4()), "at": when, "started": time.time(), "status": "starting", "config": dict(job),
-               "profile_settings": {"harness": job["harness"], "model": job["model"], "effort": job.get("effort", "")}}
+        run = {"id": str(uuid.uuid4()), "at": when, "started": time.time(), "status": "starting", "config": dict(job)}
         runtime["active"] = run["id"]
         append_run(runtime, run)
         runtime.pop("pending", None)
@@ -442,7 +421,8 @@ class Store:
                 except Exception as error:
                     for record in runtime.get("history", []):
                         if record["id"] == runtime["active"]:
-                            record.update(status="needs-review", reason=str(error))
+                            known = None if runtime.get("terminal") else record.get("reason")
+                            record.update(status="needs-review", reason=known or str(error))
 
     def tick(self, bootstrap=False):
         now = time.time()
@@ -490,8 +470,6 @@ class Store:
         elif name == "pause":
             if job["timing"]["kind"] == "manual":
                 raise ValueError("Manual jobs have no schedule to pause")
-            if retired(job) and not job["enabled"]:
-                raise ValueError(retired(job) + ": edit the job to another harness")
             job["enabled"] = not job["enabled"]
             runtime["cursor"] = time.time()
             runtime.pop("pending", None)
@@ -499,16 +477,6 @@ class Store:
             self.registry["revision"] += 1
             atomic(REGISTRY, self.registry)
         self.persist()
-
-
-def uninstall():
-    """Removes the legacy LaunchAgent (com.herdr.jobs) of older installs; nothing to do when it is gone."""
-    command(["/bin/launchctl", "bootout", "gui/" + str(os.getuid()) + "/" + LABEL])
-    if command(["/bin/launchctl", "print", "gui/" + str(os.getuid()) + "/" + LABEL]).returncode == 0:
-        raise RuntimeError("Legacy job runner LaunchAgent is still loaded")
-    PLIST.unlink(missing_ok=True)
-    (DATA / "service.json").unlink(missing_ok=True)
-    return {"removed": True}
 
 
 CHAT_WAIT = 10
@@ -743,8 +711,6 @@ def chat(store, args):
     elif args.action in ("enable", "disable"):
         if job["timing"]["kind"] == "manual":
             raise ValueError("Manual jobs have no schedule to pause")
-        if args.action == "enable" and retired(job):
-            raise ValueError(retired(job) + ": edit the job to another harness")
         if job["enabled"] != (args.action == "enable"):
             store.action("pause", identity)
     elif args.action != "show":
@@ -757,7 +723,7 @@ def chat(store, args):
 
 def parse(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("action", choices=["list", "models", "zones", "save", "preview", "tick", "bootstrap", "poll", "pause", "uninstall", "status"]
+    parser.add_argument("action", choices=["list", "models", "zones", "save", "preview", "tick", "bootstrap", "poll", "pause", "status"]
                         + list(CHAT) + list(JOB_ACTIONS))
     parser.add_argument("--id")
     parser.add_argument("--data")
@@ -799,9 +765,7 @@ def main():
                 text, data = chat(Store(), args)
             print(json.dumps(data) if args.json else text)
             return 0
-        if args.action == "uninstall":
-            result = uninstall()
-        elif args.action == "zones":
+        if args.action == "zones":
             result = sorted(zone for zone in available_timezones() if "/" in zone or zone == "UTC")
         elif args.action == "preview":
             result = preview(validate_spec(json.loads(args.data), time.time()), time.time())

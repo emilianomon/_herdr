@@ -152,7 +152,7 @@ async function removeFile(path) {
   catch { await exec("rm", ["-f", path]).catch(() => {}); }
 }
 
-// The right panel the window shows ("pr", "notes", "jobs"), or "hidden": for stall probe and freeze mark lines.
+// The right panel the window shows ("notes", "review", "jobs"), or "hidden": for stall probe and freeze mark lines.
 function shownPanel() {
   try {
     const root = layout();
@@ -355,7 +355,7 @@ export default class TabNamer extends View {
     finally { running.delete(what); }
   }
 
-  // Cmd+Shift+O: p1Model's harness (not the default agent; never chosen by usage) in a new tab of the Orchestrator space
+  // Cmd+Shift+O: p1Model's harness (never chosen by usage) in a new tab of the Orchestrator space
   // (ORC_SPACES), folder ORCHESTRATOR_DIR; a new ORC_SPACES[0] space when none, never another space. No Orchestrator
   // folder in the Settings (INTEGRATION CONTRACT): nothing.
   orchestratorTab(m) {

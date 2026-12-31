@@ -1,4 +1,4 @@
-// node --test check-default-agent.cjs: Cmd+Shift+O and the PR panel Fix button start p1Model's harness, whatever the
+// node --test check-default-agent.cjs: Cmd+Shift+O starts p1Model's harness, whatever the
 // usage (default-agent.js orchestratorAgent; AGENTS.md, NO AUTO HARNESS SWITCH).
 const assert = require("node:assert/strict");
 const { integration } = require("./integration-fixture.cjs");
@@ -27,5 +27,6 @@ test("p1Model's harness, even with Claude usage at 99%", () => {
 test("the p1Model slot decides the harness; missing or unknown is Claude", () => {
   assert.equal(orchestratorAgent({ ...M, p1Model: M.p2Model }).key, "codex");
   assert.equal(orchestratorAgent(null).key, "claude");
+  assert.equal(orchestratorAgent({}).key, "claude");
   assert.equal(orchestratorAgent({ p1Model: { harness: "other" } }).key, "claude");
 });

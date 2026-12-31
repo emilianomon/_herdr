@@ -15,12 +15,12 @@ import { v_flex, h_flex, Editor, TextView } from "gpui-base";
 import { props, theme, shared, setShared, readTextFile, writeTextFile, exec, appHome, watchFolder, run, closeOverlay, checking, window } from "herdr";
 import { newEditor } from "./code-editor.js";
 import { TICK_MS, MISSING, Overseer } from "./overseer.js";
-import { NOTES_DIALOG, TERMINAL_KEYS } from "./notes-view.js";
+import { NOTES_DIALOG, TERMINAL_KEYS, closeWithKeys } from "./notes-view.js";
 import { refreshSettings } from "./settings.js";
 import { notesIcon, notesName, overseerTerminal, overseerWorks } from "./terminal-icon.js";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js";
 import { SuggestionCards, SuggestionReader } from "./suggestions.js";
-// RESPONSIVE MODES: the panel's on-demand × (responsive.js, copied by bin/tab-namer-install.sh)
+// RESPONSIVE MODES: the panel's × (responsive.js, copied by bin/tab-namer-install.sh)
 // PANEL VIEWS (responsive.js)
 import { copyShown, panelCopyClose, panelRoot, panelCloseButton, closePanel, viewButton, wantsFocus, dialogBox, focusLater } from "./responsive.js";
 
@@ -312,12 +312,12 @@ export default class SpaceNotes extends View {
       if (open) this.seenOpen = true;
       else { if (this.seenOpen) this.closeStale(); return div(); }
     }
-    // The header ends with the expand button (the dialog's: collapse); RESPONSIVE MODES (panels.md, PANEL ALWAYS OPEN
-    // exception): outside wide mode the panel's header then ends with a × that hides the panel.
+    // The header ends with the expand button (the dialog's: collapse); the panel's then with a × that hides the panel
+    // (panels.md, PANEL ON CLICK).
     // With suggestions the note has its own bar below them, which holds the status and the pencil.
     const visible = dialog || copyShown("notes"); // PANEL OVERLAY: the overlay copy always shows; PANEL VIEWS: the dialog too
     const cards = visible ? this.cards?.element(t) ?? null : null;
-    const ends = [cards ? null : this.editButton(t), viewButton("notes", dialog, { t, before: () => this.handoff() }), dialog ? null : panelCloseButton(t)].filter(Boolean);
+    const ends = [cards ? null : this.editButton(t), viewButton("notes", dialog, { t, before: () => this.handoff() }), dialog ? null : panelCloseButton(t, () => closeWithKeys(closePanel))].filter(Boolean);
     const header = (status) => h_flex().h(42).px(14).gap(8).flex_none().items_center().border_b(1).border_color(t.border)
       .child(visible && overseerWorks() ? spinner("space-notes", 14, t.working) : svg(notesIcon()).size(14).flex_none().text_color(t.muted))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(notesName()))

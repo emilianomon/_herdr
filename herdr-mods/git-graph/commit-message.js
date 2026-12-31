@@ -19,7 +19,7 @@ const GENERATE_SYSTEM = [
   "💡 Why",
   "1-3 short sentences: the problem or the reason for the change.",
   "🔧 Changes",
-  "\"- \" bullets of what changed, each starting with the area it touches (\"Diff: ...\", \"PR panel: ...\").",
+  "\"- \" bullets of what changed, each starting with the area it touches (\"Diff: ...\", \"Jobs panel: ...\").",
   "📝 Docs",
   "\"- \" bullets of documentation-only changes (README, AGENTS.md, guides); leave the section out when there are none.",
   "Wrap lines at 72 columns. Say WHAT changed and WHY, not HOW the code does it. If the diff holds several unrelated",

@@ -6,11 +6,13 @@
 // makes its field right after.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextView, Textarea, TextareaState } from "gpui-base";
-import { checking, exec, panes, props, run, shared, setShared, spaces, terminals, watchFolder } from "herdr";
+import { exec, panes, props, run, shared, setShared, spaces, terminals } from "herdr";
+import { CardReader, CARD_RETRY_MS } from "./card-reader.js";
 import { HERDR_DIR, HERDR_STATE } from "./config.js";
 import { openNotice } from "./notices.js";
+import { OwnWrites } from "./own-writes.js";
 import { closePanel } from "./responsive.js";
-import { hasOrchestrator, refreshSettings } from "./settings.js";
+import { hasOrchestrator } from "./settings.js";
 import { spinner } from "./spinner.js";
 import { overseerTerminal } from "./terminal-icon.js";
 
@@ -18,32 +20,19 @@ const SUGGESTIONS = "space-notes.suggestions"; // { items, waiting }: the last s
 const SUGGESTION_DRAFTS = "space-notes.suggestion-drafts"; // { [card id]: { text, card } }: open for editing, not saved
 const SUGGESTION_SCRIPT = `${HERDR_DIR}/bin/suggestions.py`;
 const SUGGESTION_DIR = `${HERDR_STATE}/.session/suggestions`;
-const SCAN_TICK_MS = 2000, SCAN_RETRY_MS = 6000, SCAN_SLOW_MS = 60000;
+const SCAN_SLOW_MS = 60000;
 const STARTED_MS = 86400000; // bin/suggestions.py STARTED_FOR
 const STALE_ANSWER_MS = 600000; // bin/suggestions.py STALE_FOR
 const DRAFT_MS = 600; // a typed text is kept this long after the last key
-const OWN_WRITE_MS = 2000; // this copy's own write counts until the shared state reads it back, at most this long
 
 const draftsOf = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : {});
 
-export class SuggestionReader {
-  start(cx) {
-    if (checking()) return;
-    this.cx = cx;
-    this.tick();
-    cx.timer.every(SCAN_TICK_MS, () => this.tick());
-  }
+// The reader of the cards (card-reader.js): it also scans when the permanent Orchestrator came or went, a started card ran
+// out, and now and then while an answer waits (its worker may have ended).
+export class SuggestionReader extends CardReader {
+  constructor() { super(SUGGESTIONS, SUGGESTION_SCRIPT, SUGGESTION_DIR); }
 
-  // A scan when the cards folder changed, the permanent Orchestrator came or went, a started card ran out, and now and
-  // then while an answer waits (its worker may have ended).
-  tick(now = Date.now()) {
-    refreshSettings();
-    if (!hasOrchestrator()) {
-      if (shared(SUGGESTIONS)) setShared(SUGGESTIONS, null);
-      this.failed = true; // scan when a folder is set again
-      return;
-    }
-    if (!this.watching) { this.watching = true; this.watchCards(); return; }
+  look(now) {
     let all;
     try { all = terminals() ?? []; } catch { return; } // not available while the mod reloads
     if (!all.length) return;
@@ -51,46 +40,14 @@ export class SuggestionReader {
     if ((items.length || waiting) && overseerTerminal(all) !== this.overseer) { this.scan(now); return; }
     const over = items.some((c) => c.state === "started"
       && (now - c.state_at > STARTED_MS || !all.some((t) => t.address === c.terminal && t.state === "live")));
-    const wait = this.failed ? SCAN_RETRY_MS : waiting || over ? SCAN_SLOW_MS : Infinity;
+    const wait = this.failed ? CARD_RETRY_MS : waiting || over ? SCAN_SLOW_MS : Infinity;
     if (now - (this.scannedAt ?? 0) >= wait || (over && !this.over)) this.scan(now);
     this.over = over;
   }
 
-  watchCards() {
-    this.cx.spawn(async (cx) => {
-      const pause = () => new Promise((resolve) => cx.timer.after(SCAN_RETRY_MS, resolve));
-      for (;;) {
-        const started = Date.now();
-        let changed = null;
-        try {
-          await exec("/bin/mkdir", ["-p", SUGGESTION_DIR]);
-          const watch = watchFolder(SUGGESTION_DIR);
-          this.scan(); // after the watch started, so no write falls between two watches
-          changed = await watch;
-        } catch { changed = null; }
-        if (!changed || (!changed.length && Date.now() - started < 100)) await pause();
-      }
-    });
-  }
+  starting() { this.overseer = overseerTerminal(); }
 
-  scan(now = Date.now()) {
-    if (!hasOrchestrator()) return;
-    if (this.scanning) { this.again = true; return; }
-    this.scanning = true;
-    this.scannedAt = now;
-    this.overseer = overseerTerminal();
-    this.cx.spawn(async () => {
-      let found = null;
-      try {
-        const r = await exec("python3", [SUGGESTION_SCRIPT, "scan"], { timeout: 120000 });
-        if (r?.code === 0) found = JSON.parse(r.stdout);
-      } catch { found = null; }
-      this.scanning = false;
-      this.failed = !Array.isArray(found?.items);
-      if (!this.failed && hasOrchestrator() && JSON.stringify(found) !== JSON.stringify(shared(SUGGESTIONS))) setShared(SUGGESTIONS, found);
-      if (this.again) { this.again = false; this.scan(); }
-    });
-  }
+  publish(found) { if (JSON.stringify(found) !== JSON.stringify(shared(SUGGESTIONS))) setShared(SUGGESTIONS, found); }
 }
 
 const HELD_ANSWER = {
@@ -122,20 +79,10 @@ export class SuggestionCards {
     this.busy = {}; // card id -> true while its command runs
     this.errors = {}; // card id -> the refusal of its last command
     this.now = {}; // card id -> { base, patch }: what its last command left, until a scan brings another card
-    this.own = null; // { value, base, at }: this copy's own write of the drafts
+    this.own = new OwnWrites();
   }
 
-  drafts() {
-    const s = shared(SUGGESTION_DRAFTS) ?? null;
-    if (this.own && Date.now() - this.own.at < OWN_WRITE_MS && JSON.stringify(s) === this.own.base) return this.own.value;
-    this.own = null;
-    return draftsOf(s);
-  }
-
-  writeDrafts(value) {
-    this.own = { value, base: JSON.stringify(shared(SUGGESTION_DRAFTS) ?? null), at: Date.now() };
-    setShared(SUGGESTION_DRAFTS, value);
-  }
+  drafts() { return draftsOf(this.own.get(SUGGESTION_DRAFTS)); }
 
   // The shown cards, oldest first. A card taken back while its field is open stays, from the copy kept with its draft.
   cards() {
@@ -181,7 +128,7 @@ export class SuggestionCards {
     const text = String(field.state.value() ?? "");
     if (text === field.kept) return;
     field.kept = text;
-    this.writeDrafts({ ...drafts, [id]: { ...drafts[id], text } });
+    this.own.set(SUGGESTION_DRAFTS, { ...drafts, [id]: { ...drafts[id], text } });
   }
 
   // The view goes, or another copy of it opens: what was typed since the last write.
@@ -199,14 +146,14 @@ export class SuggestionCards {
   edit(card, cx) {
     if (this.busy[card.id]) return;
     delete this.errors[card.id];
-    this.writeDrafts({ ...this.drafts(), [card.id]: { text: card.text, card } });
+    this.own.set(SUGGESTION_DRAFTS, { ...this.drafts(), [card.id]: { text: card.text, card } });
     this.open(card.id, card.text).state.focus();
     cx.notify();
   }
 
   endEdit(id, cx) {
     const { [id]: _gone, ...rest } = this.drafts();
-    this.writeDrafts(rest);
+    this.own.set(SUGGESTION_DRAFTS, rest);
     this.sync(cx);
   }
 

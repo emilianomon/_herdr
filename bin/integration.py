@@ -13,7 +13,7 @@ From that folder Herdr derives:
   providerBin         <orchestratorDir>/bin/herdr-provider: `<providerBin> <verb> ...` (README, Orchestrator provider)
 and the workflow values below, each with a generic default when no folder is set or the provider leaves it out:
   protectedBranches    branches with no PR (space PRs, hover cards, Handoff)
-  integrationBranches  PR base before the default branch (PR panel, Review); [] = the default branch
+  integrationBranches  PR base before the default branch (Review, Push); [] = the default branch
   promptFreeMcp        MCP servers whose tools run without a prompt in Codex (herdr-codex)
   faviconsDir          a favicon collection (bin/favicon-collect.py); default <HERDR_STATE>/favicons.local
   projectIcons         {"<space tag word>": "<favicon key>"}: favicon of a "[<word><N>] ..." space

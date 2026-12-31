@@ -25,7 +25,6 @@ OWN = os.path.join(integration.HERDR_DIR, "favicons", "herdr.png")
 APP_HOME = os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
 TARGET_REL = "mods/herdr-spaces/favicons"
 TARGET = os.path.join(APP_HOME, *TARGET_REL.split("/"))
-OLD_TARGET = os.path.join(APP_HOME, "favicons")  # the old install folder; removed by sync()
 EXTS = (".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico")
 # Longest first, so a compound word ("core-service") goes before its parts.
 ROLES = tuple(sorted(integration.VALUES["roleWords"], key=len, reverse=True))
@@ -136,8 +135,6 @@ def sync():
     for f in os.listdir(TARGET):
         if f not in have.values():
             os.remove(os.path.join(TARGET, f))
-    if os.path.isdir(OLD_TARGET):
-        shutil.rmtree(OLD_TARGET, ignore_errors=True)
     return {k: f"{TARGET_REL}/{f}" for k, f in have.items()}
 
 

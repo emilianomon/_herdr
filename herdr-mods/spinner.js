@@ -1,5 +1,5 @@
 // _herdr: the "working" spinner, shared by herdr-spaces, herdr-tabs, app-link, herdr-picker,
-// tab-switcher, pr-flow, git-graph, herdr-chrome and herdr-questions (copied in by bin/tab-namer-install.sh, which also
+// tab-switcher, git-graph, herdr-chrome and herdr-questions (copied in by bin/tab-namer-install.sh, which also
 // writes the frames spin/0.svg .. spin/<STEPS-1>.svg into each of those mods).
 //
 // Each spinner is a small retained view that shows a pre-rotated frame of the ring (no rotated

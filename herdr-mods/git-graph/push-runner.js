@@ -29,7 +29,7 @@ const NOTIFY_SH = 'tool="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/data/herdr-n
 // A new job for ctx (the Push's ctx, or the reconcile ctx); state is what the dialog draws (busy, label, error, reconcile).
 export function makeJob(ctx, reconcile = false) {
   const job = { id: operationId(ctx), ctx: { ...ctx }, reconcile: Boolean(reconcile), rev: 0, pushed: false, pinned: false,
-    owner: null, home: null, after: null, result: null, status: null, watchers: new Set(),
+    home: null, after: null, result: null, status: null, watchers: new Set(),
     state: { busy: true, label: "Checking", error: null, reconcile: null } };
   JOBS.set(job.id, job);
   return job;
@@ -62,11 +62,12 @@ export function failJob(job, error) {
   end(job);
 }
 
-async function headNow(ctx) {
+async function headNow({ ctx, made }) {
   const opts = { cwd: ctx.root, on: ctx.on };
   const [head, branch] = await Promise.all([exec("git", [...READ, "rev-parse", "--verify", "-q", "HEAD"], opts),
     exec("git", [...READ, "symbolic-ref", "--quiet", "--short", "HEAD"], opts)]).catch(() => [null, null]);
-  return { ...ctx, head: head?.code === 0 ? head.stdout.trim() : ctx.head, current: branch?.code === 0 ? branch.stdout.trim() : ctx.current };
+  return { ...ctx, ...(ctx.branch && made.length ? { branch: made.at(-1).branch } : {}),
+    head: head?.code === 0 ? head.stdout.trim() : ctx.head, current: branch?.code === 0 ? branch.stdout.trim() : ctx.current };
 }
 
 function tell(job) {
@@ -109,8 +110,8 @@ export function runJob(job, cx, onEnd = null) {
       if (!state.busy) return;
       state.error = String(e?.message ?? e);
       state.reconcile = e?.reconcile ? e.context ?? job.ctx : null;
-      // A commit made before the push failed moved HEAD: the retry starts from it.
-      job.after = await headNow(job.ctx);
+      // A commit made before the push failed moved HEAD, a recut also the branch: the retry starts from it.
+      job.after = await headNow(job);
     } finally {
       if (state.busy) {
         end(job);
@@ -159,8 +160,7 @@ export class PushRunner {
     RUNNERS.delete(this);
     for (const job of [...this.queue, ...this.jobs]) {
       if (!job.state.busy) continue;
-      job.state.error = "The push runner stopped; check the branch, then push again";
-      end(job);
+      failJob(job, "The push runner stopped; check the branch, then push again");
       if (!seen(job)) tell(job);
     }
     this.queue = [];

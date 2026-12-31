@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """bin/tab-namer-install.sh into an app folder of its own, and the layout, key and window rows of bin/setup-check.sh on the result.
-Run: python3 bin/test-install.py"""
+Run: python3 -B bin/test-install.py"""
 import importlib.util
 import json
 import os
@@ -13,7 +13,6 @@ import unittest
 
 BIN = Path(__file__).resolve().parent
 MODS = sorted(p.parent.name for p in BIN.parent.glob("herdr-mods/*/mod.json"))
-REMOVED = ("browser-tabs", "herdr-files", "herdr-board", "herdr-changes", "herdr-agents")
 CHECK = (BIN / "setup-check.sh").read_text()
 ROWS = CHECK[CHECK.index("ok()"):CHECK.index("    # PERMANENT ORCHESTRATOR")] + "  fi\n}\ncheck\n"
 HERDR_APP = """#!/bin/sh
@@ -36,7 +35,7 @@ class Install(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.tmp, cls.installed = Path(tmp.name), Path(tmp.name, "app folder")
-        for folder in (*(f"mods/{mod}" for mod in (*REMOVED, "my-own")), "data/git-graph/prompt", "data/herdr-settings"):
+        for folder in ("mods/my-own", "data/herdr-settings"):
             (cls.installed / folder).mkdir(parents=True)
         (cls.installed / "data/herdr-settings/workflow.json").write_text("{}")
         (cls.installed / "layouts").mkdir()
@@ -74,34 +73,30 @@ class Install(unittest.TestCase):
         self.assertEqual(self.calls[:3], ["status", "do layout.switch --name herdr", "status"])
         self.assertEqual(sorted(self.calls[3:]), [f"check <app>/mods/{mod}" for mod in MODS])
         self.assertEqual(sorted(p.name for p in (self.installed / "mods").iterdir()), sorted([*MODS, "my-own"]))
-        self.assertFalse((self.installed / "data/git-graph/prompt").exists())
         self.assertFalse((self.installed / "data/herdr-settings/workflow.json").exists())
 
     def test_a_mod_in_error_loads_again_and_a_failed_check_stops(self):
         app = self.copy()
-        for mod in REMOVED:
-            shutil.copytree(app / "mods/mem-guard", app / "mods" / mod)
-        for mod in (*MODS, *REMOVED):
+        for mod in MODS:
             os.utime(app / "mods" / mod / "main.js", (1, 1))
-        broken = ["layout: x", *(f"mod {mod}: broken" for mod in ("herdr-tabs", "my-own", "herdr-board", "herdr-files"))]
+        broken = ["layout: x", "mod herdr-tabs: broken", "mod my-own: broken"]
         r, calls = self.install(app, json.dumps({"errors": broken}), "herdr-spaces")
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(calls[-1], "check <app>/mods/herdr-spaces")
         self.assertEqual([line for line in r.stdout.splitlines() if line.endswith("loaded again")], ["mod herdr-tabs in error: loaded again"])
         self.assertEqual([p.parent.name for p in sorted(app.glob("mods/*/main.js")) if p.stat().st_mtime != 1], ["herdr-tabs"])
-        self.assertEqual([mod for mod in REMOVED if (app / "mods" / mod).exists()], ["herdr-changes", "herdr-agents"])
 
-    def test_an_install_that_stops_keeps_a_waiting_prompt_and_your_keys(self):
+    def test_an_install_that_stops_keeps_your_keys(self):
         app = self.copy()
-        (app / "mods/herdr-board").mkdir()
-        (app / "data/git-graph/prompt").mkdir()
-        (app / "data/git-graph/prompt/t1.unsent").write_text("x")
+        (app / "mods/pr-flow").mkdir()
+        (app / "data/pr-flow").mkdir()
+        (app / "data/pr-flow/store-1.json").write_text("{}")
+        (app / "data/pr-flow.paused").write_text("")
         (app / "keys.json").write_text("{")
         r, calls = self.install(app)
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual((calls, (app / "keys.json").read_text()), ([], "{"))
-        self.assertTrue((app / "data/git-graph/prompt/t1.unsent").exists())
-        self.assertFalse((app / "mods/herdr-board").exists())
+        self.assertEqual([*app.glob("mods/pr-flow"), *app.glob("data/pr-flow*")], [])
 
     def test_a_failed_copy_still_refreshes_the_workflow_values(self):
         app = self.copy()
@@ -120,23 +115,19 @@ class Install(unittest.TestCase):
 
     def test_an_empty_folder_fails_every_row(self):
         empty = self.rows(self.tmp / "nothing")
-        self.assertEqual([row for row in empty if not row.startswith("❌ ")],
-                         ["✅ layout herdr: no Browser panel block (removed)", "✅ no browser-tabs mod left", "✅ no herdr-board mod left",
-                          "✅ layout herdr: no Git panel"])
+        self.assertEqual([row for row in empty if not row.startswith("❌ ")], ["✅ layout herdr: no PR panel block", "✅ no pr-flow mod left"])
         self.assertEqual(len(self.rows(self.installed)), len(empty))
 
-    def test_what_an_older_install_left_is_named(self):
+    def test_a_shipped_panel_left_in_the_layout_is_named(self):
         app = self.copy()
         tree = json.loads((app / "layouts/herdr.json").read_text())
-        tree["children"] += [{"id": "changes"}, {"id": "files"}, {"id": "graph"}, {"id": "browser", "content": {"mod": "browser-tabs"}}]
+        tree["children"] += [{"id": "changes"}, {"id": "files"}, {"id": "pr", "content": {"mod": "pr-flow"}}]
         (app / "layouts/herdr.json").write_text(json.dumps(tree, indent=2))
-        for mod in ("browser-tabs", "herdr-board"):
-            (app / "mods" / mod).mkdir()
+        (app / "mods/pr-flow").mkdir()
         self.assertEqual([row for row in self.rows(app, '{"layout": "main", "errors": ["x", "y"]}') if not row.startswith("✅ ")],
-                         ["❌ obsolete Diff layout block", "❌ obsolete Files panel (layout block or herdr-files mod)",
-                          "❌ layout herdr: an old Browser panel block is left (bin/install.sh drops it)",
-                          "❌ mod browser-tabs left (removed; bin/install.sh deletes it)",
-                          "❌ mod herdr-board left (the Board, removed; bin/install.sh deletes it)", "❌ layout herdr: old Git panel block",
+                         ["❌ obsolete Diff layout block", "❌ obsolete Files layout block",
+                          "❌ layout herdr: an old PR panel block is left (bin/install.sh drops it)",
+                          "❌ mod pr-flow left (the PR panel, removed; bin/install.sh deletes it)",
                           "❌ window on layout 'main', not herdr", "❌ 2 mod error(s) in herdr-app status"])
 
     def test_a_row_for_two_keys_needs_both(self):

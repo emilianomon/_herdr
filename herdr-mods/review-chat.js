@@ -40,7 +40,7 @@ function shownOrchestrator(space) {
   return record && agentLike(record) && !isReviewChat(record) ? f.terminal : null;
 }
 
-// The space's live chat in Herdr's snapshot (it can still list one ended a moment ago: ensure --no-start confirms it).
+// The space's live chat in Herdr's snapshot (it can still list one ended a moment ago: hc get confirms it).
 function listedChat(space, all = terminals()) {
   return (all ?? []).find((t) => t?.state === "live" && isReviewChat(t) && t.labels["review.chat"] === space)?.address ?? null;
 }
@@ -84,11 +84,11 @@ export function dialogRect(box) {
   return { x: (v.width - width) / 2, y: (v.height - height) / 2, width, height };
 }
 
-// Open the space's Review with its chat. A space whose chat runs shows it (bin/review-chat.py ensure --no-start confirms
-// it first, about 60 ms: never from terminals() alone); otherwise the dialog opens at once with the chat card, and the
-// chat starts on the user's first click there (review.js startChat). The REVIEW flag is written at once (a second Cmd+Shift+R
-// while it waits cancels the open); `opened` lets the dialog take the Cmd+Shift+P and Cmd+Opt+arrow presses made
-// meanwhile. The view an expand handed over is taken now, before any wait.
+// Open the space's Review with its chat. A space whose chat runs shows it (hc get confirms it first, a few ms: never from
+// terminals() alone); otherwise the dialog opens at once with the chat card, and the chat starts on the user's first click
+// there (review.js startChat). The REVIEW flag is written at once (a second Cmd+Shift+R while it waits cancels the open);
+// `opened` lets the dialog take the Cmd+Shift+P and Cmd+Opt+arrow presses made meanwhile. The view an expand handed over
+// is taken now, before any wait.
 export function openReviewWithChat(space) {
   const orc = shownOrchestrator(space), carry = takeCarry("review");
   const seen = Date.now(), fromShown = spaces().find((s) => s.active)?.id === space;
@@ -96,7 +96,8 @@ export function openReviewWithChat(space) {
     const overlay = openOverlay(reviewSpec(space, chat, { orc, opened: seen, carry }));
     setShared(CHAT_REVIEW_FLAG, { overlay: overlay ?? null, space, seen: Date.now() });
   };
-  if (!listedChat(space)) { open(null); return; }
+  const listed = listedChat(space);
+  if (!listed) { open(null); return; }
   setShared(CHAT_REVIEW_FLAG, { overlay: null, space, seen });
   const settle = (chat) => {
     const flag = shared(CHAT_REVIEW_FLAG);
@@ -105,11 +106,10 @@ export function openReviewWithChat(space) {
     if (fromShown && spaces().find((s) => s.active)?.id !== space) { setShared(CHAT_REVIEW_FLAG, null); return; }
     open(chat);
   };
-  exec("python3", [CHAT_SCRIPT, "ensure", "--space", space, "--no-start"], { timeout: CHAT_ENSURE_MS }).then((r) => {
-    let chat = null;
-    try { chat = r.code === 0 ? JSON.parse(r.stdout).terminal ?? null : null; } catch { chat = null; }
-    settle(chat);
-  }, () => settle(null));
+  exec("hc", ["get", listed, "--json"]).then((r) => {
+    const value = r.code === 0 ? JSON.parse(r.stdout) : {};
+    return (value.terminal || value).state === "live" ? listed : null;
+  }).catch(() => null).then(settle);
 }
 
 // Start the space's chat (the card's click): {terminal} or {error}.

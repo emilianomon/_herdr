@@ -17,7 +17,7 @@ class AgentTests(unittest.TestCase):
     def setUp(self):
         self.job = {"id": "job", "name": "Weekly Acme Server Deps", "prompt": "Verify", "permission": "normal", "harness": "codex",
                     "model": "test-model", "effort": "", "timeout": 0}
-        self.run = {"id": "run", "status": "awaiting-status", "config": self.job, "started": 1, "delivered": True}
+        self.run = {"id": "run", "status": "awaiting-status", "config": self.job, "started": 1}
         self.runtime = {"active": "run", "terminal": "t7", "history": [self.run]}
         self.info = {"address": "t7", "labels": {"job.id": "job"}, "state": "live", "status": {"state": "blocked"}, "turn": 6}
 
@@ -153,14 +153,6 @@ class AgentTests(unittest.TestCase):
             start.assert_not_called()
         self.assertEqual(self.run["status"], "needs-review")
 
-    def test_crash_before_send_cannot_complete_from_old_turn(self):
-        self.run.pop("delivered")
-        self.info["status"] = {"state": "done"}
-        with patch.object(A, "get", return_value=self.info), patch.object(J, "model_settings", return_value={"harness": "codex"}):
-            A.reconcile(self.job, self.runtime)
-        self.assertEqual(self.run["status"], "needs-review")
-        self.assertIn("active", self.runtime)
-
     def test_launchers_and_permission_flags(self):
         for harness in ("claude", "codex"):
             preset = {"harness": harness, "model": "provider-model", "effort": ""}
@@ -190,9 +182,9 @@ class AgentTests(unittest.TestCase):
             self.assertNotIn(acme, args)
             self.assertNotIn(chrome, args)
 
-    def test_grok_job_is_never_launched(self):
-        preset = {"harness": "grok", "model": "grok-4.7", "effort": "high"}
-        with self.assertRaisesRegex(ValueError, "Grok is no longer a Herdr harness"):
+    def test_a_job_of_an_unknown_harness_is_never_launched(self):
+        preset = {"harness": "other", "model": "other-1", "effort": "high"}
+        with self.assertRaisesRegex(ValueError, "^Unknown harness other$"):
             A.argv(dict(self.job, permission="normal"), preset)
 
     def test_start_opens_a_new_orchestrator_tab_and_keeps_the_old_one(self):
@@ -214,6 +206,13 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(argv[-1].endswith("Verify"))
         place.assert_called_once_with("t8", "weekly acme server")
         self.assertEqual((self.runtime["terminal"], self.run["terminal"]), ("t8", "t8"))
+
+    def test_a_launch_that_runs_out_of_time_names_the_command_and_not_the_prompt(self):
+        late = A.subprocess.TimeoutExpired([A.session.HC, "run", self.job["prompt"]], 25)
+        with patch.object(A, "orchestrator_space", return_value="sp1"), patch.object(J, "command", side_effect=late), \
+                patch.object(J, "model_settings", return_value={"harness": "claude", "model": "provider-model", "effort": ""}), \
+                self.assertRaisesRegex(RuntimeError, "^hc run did not answer within 25 s$"):
+            A.start(self.job, self.runtime, self.run)
 
     def test_a_started_run_completes_at_its_first_done(self):
         run = {"id": "run", "status": "starting", "config": self.job, "started": 1}
@@ -258,12 +257,24 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((self.run["status"], self.run["reason"]), ("failed", "hc run failed"))
         self.assertNotIn("active", self.runtime)
 
+    def test_a_launch_cut_off_before_hc_run_fails_and_unlocks_the_job(self):
+        self.runtime.pop("terminal")
+        self.run["status"] = "starting"
+        with patch.object(A, "core", return_value={"terminals": []}):
+            A.reconcile(self.job, self.runtime)
+        self.assertEqual((self.run["status"], self.run["reason"]), ("failed", "The Orchestrator did not start"))
+        self.assertNotIn("active", self.runtime)
+
     def test_launch_interrupted_after_hc_run_adopts_the_orchestrator(self):
         self.runtime.pop("terminal")
         found = {"address": "t8", "labels": {"job.id": "job", "job.run": "run"}}
         with patch.object(A, "core", return_value={"terminals": [found]}):
             A.reconcile(self.job, self.runtime)
+        self.info["status"] = {"state": "done"}
+        with patch.object(A, "get", return_value=self.info):
+            A.reconcile(self.job, self.runtime)
         self.assertEqual((self.run["status"], self.runtime["terminal"], self.runtime["active"]), ("needs-review", "t8", "run"))
+        self.assertIn("interrupted during launch", self.run["reason"])
 
     def test_completion_leaves_the_orchestrator_open(self):
         self.info["status"] = {"state": "done"}

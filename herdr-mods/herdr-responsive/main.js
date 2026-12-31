@@ -3,7 +3,8 @@
 // It is the only writer of the mode (shared "herdr.responsive"): every 500 ms, while the window is visible (SIDEBAR
 // BLOCKS START excepted), it reads the window's drawable area (globalThis.window.viewport_size() / zoom) and the forced
 // mode (Cmd+P Layout actions); only a change of mode runs layout commands and publishes the new state. Leaving wide
-// saves the desktop sizes (sidebar, panel, margins) once; coming back restores them. In phone mode it also puts back
+// saves the desktop sizes (sidebar, panel, margins) once; coming back restores them, with the side panel closed unless
+// one was open at that moment (PANEL ON CLICK). In phone mode it also puts back
 // the region's visibility when something else changed it (a restored layout, an old caller that shows the panel).
 // Cmd+B: key command "herdr-responsive.toggle-sidebar" (cmd-b, bound by bin/tab-namer-install.sh) runs sidebarKey
 // (./responsive.js) once per press, in whichever shown copy gets it (keyOnce; CMD+B in references/responsive.md).
@@ -12,11 +13,12 @@ import { View, div } from "gpui-kit";
 import { layout, props, setShared, shared, window, checking, nextCommand } from "herdr";
 import {
   STATE, FORCE, DESKTOP, RAIL, DEFAULT_PANEL, classify, find, openWidth, sidebarMin, regionCommands, runAll, viewport, state, wideFrom,
-  panelOverlay, closePanelOverlay, reviewPanelBusy, sidebarKey,
+  panelOverlay, closePanelOverlay, reviewPanelBusy, sidebarKey, PANEL_RESIZED,
 } from "./responsive.js";
-
+import { closeWithKeys } from "./notes-view.js";
 
 const TICK_MS = 500;
+const RESIZE_SETTLE_MS = 2000; // a window that keeps its size this long is no longer being resized
 const ENGINE = "mem-guard.engine";
 const SIDEBAR_RAN = "__herdrSidebarRan";
 const ENGINE_AT = "__herdrResponsiveAt";
@@ -43,8 +45,8 @@ export function snapshot(root = layout()) {
 
 const show = (id, on = true) => [on ? "layout.show" : "layout.hide", { id }];
 
-// The commands that put the layout in a mode (phone: in the region of `next`).
-export function modeCommands(next, desktop) {
+// The commands that put the layout in a mode (phone: in the region of `next`). `open`: a side panel is open; wide keeps it.
+export function modeCommands(next, desktop, open = false) {
   if (next.mode === "phone") return regionCommands(next.region ?? "terminal");
   const d = desktop ?? {};
   // SIDEBAR OPEN OR HIDDEN: outside phone the sidebar is open at its width or hidden, as the user's button left it.
@@ -57,7 +59,7 @@ export function modeCommands(next, desktop) {
     ["layout.resize", { id: "sidebar", px: sidebarPx }],
     show("work"), show("main"),
     ["layout.resize", { id: "panel", px: d.panelPx ?? DEFAULT_PANEL }],
-    show("panel", next.mode === "wide"), // PANEL ALWAYS OPEN; medium and tablet: the terminal first, the panel opens on demand (references/panels.md)
+    show("panel", open && next.mode === "wide"), // PANEL ON CLICK; medium and tablet: over the terminals (PANEL OVERLAY)
     show("sheet-right-margin", d.rightMargin !== false),
     show("work-bottom", d.bottomMargin !== false),
   ];
@@ -139,20 +141,27 @@ export class Controller {
         this.lastKey = `${prev.mode}|${prev.short}|${force}`;
       }
     }
-    // PANEL OVERLAY: the panel card is placed for one window size and mode. Another size or mode closes it (the next
-    // open uses the new place; wide shows the layout panel again). A panel opened before this script engine
-    // was made (a past run) is dropped; one opened later stays, also through the work copy's takeover after a sidebar hide.
-    // A moment with no window size (a display change) keeps it.
+    // PANEL OVERLAY: the panel card is placed for one window size and mode. Another size or mode closes it (the next open
+    // uses the new place). PANEL ON CLICK: until the size settles that panel counts as open, so a window dragged wide in
+    // steps shows it as the layout panel. A panel opened before this script engine was made (a past run) is dropped; one
+    // opened later stays, also through the work copy's takeover after a sidebar hide. A moment with no window size (a
+    // display change) keeps it.
     const open = panelOverlay();
     const resized = size && open?.w && (open.w !== Math.round(size.width) || open.h !== Math.round(size.height));
     const stale = open && !(Number(open.at) >= this.born);
     // PANEL VIEWS: a Push running in the contained Review keeps the card until it ends (closing it would stop the push).
-    if (open && (stale || ((open.mode !== prev.mode || resized) && !reviewPanelBusy()))) closePanelOverlay();
+    if (stale) closePanelOverlay();
+    else if (open && (open.mode !== prev.mode || resized) && !reviewPanelBusy()) {
+      closeWithKeys(closePanelOverlay);
+      setShared(PANEL_RESIZED, Date.now());
+    }
+    const resizing = Date.now() - (Number(shared(PANEL_RESIZED)) || 0) < RESIZE_SETTLE_MS;
     // Same window size, forced mode and published state as the last tick: nothing to do outside phone (whose region
     // the layout may lose). The wide threshold is measured only when the window changes, so dragging the panel or the
     // sidebar wider in a wide window never hides the panel.
     const input = `${size?.width}|${size?.height}|${force}|${prev.mode}|${prev.region}`;
     if (this.started && input === this.lastInput && prev.mode !== "phone") return [];
+    if (resizing && input !== this.lastInput) setShared(PANEL_RESIZED, Date.now());
     this.lastInput = input;
     // Wide needs the desktop sidebar + panel + the terminal's minimum: from the saved sizes, else the layout's own.
     // A width dragged outside wide counts at once (keepDragged), so a wide restore does not flip back to medium.
@@ -172,7 +181,12 @@ export class Controller {
       return [];
     }
     this.lastKey = key;
-    return this.transition(prev, next, size, first);
+    // A first tick in wide (a mod reload, a new script engine) finds the layout panel as the user left it.
+    const wasOpen = prev.mode === "wide" ? !hidden(layout(), "panel")
+      : !first && (resizing || (prev.mode === "phone" ? prev.region === "panel" : Boolean(open && !stale)));
+    if (next.mode === "wide") setShared(PANEL_RESIZED, null);
+    else if (wasOpen && prev.mode === "phone" && next.mode !== "phone") setShared(PANEL_RESIZED, Date.now());
+    return this.transition(prev, next, size, first, wasOpen);
   }
 
   engineReplaced(prev) {
@@ -181,7 +195,7 @@ export class Controller {
     return true;
   }
 
-  transition(prev, next, size, first) {
+  transition(prev, next, size, first, panelOpen = false) {
     let desktop = shared(DESKTOP) ?? null;
     // SIDEBAR OPEN OR HIDDEN: a rail left by the old toggle in a wide window (nothing saved) becomes a hidden sidebar.
     if (first && next.mode === "wide" && !desktop) this.migrateRail();
@@ -196,8 +210,9 @@ export class Controller {
     let commands = [];
     // A short flag alone changes no layout; a first tick in wide with nothing saved leaves the desktop alone.
     if (!(unchanged && !first) && !(next.mode === "wide" && !desktop)) {
-      commands = modeCommands(next, desktop);
-      runAll(commands);
+      commands = modeCommands(next, desktop, panelOpen);
+      if (panelOpen && next.mode !== "wide" && next.region !== "panel") closeWithKeys(() => runAll(commands)); // the panel closes
+      else runAll(commands);
     }
     if (next.mode === "wide" && desktop) setShared(DESKTOP, null);
     const published = { ...next, width: Math.round(size?.width ?? 0), height: Math.round(size?.height ?? 0) };

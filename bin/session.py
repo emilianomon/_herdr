@@ -154,7 +154,8 @@ def sh(args, timeout=30, input=None):
     try:
         p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=CLEAN_ENV, input=input)
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
-        return 1, "", str(e)
+        came = getattr(e, "stdout", None) if input else None
+        return 1, came.decode(errors="replace") if came else "", str(e)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -356,10 +357,7 @@ CLAUDE_DROP = {"--resume", "-r", "--continue", "-c", "--permission-mode", "--ses
                "--name", "-n", "--print", "-p", "--from-pr", "--teleport", "--bg", "--background"}
 CODEX_VALUE_FLAGS = {"-m", "--model", "-c", "--config", "-s", "--sandbox", "-a", "--ask-for-approval", "-p",
                      "--profile", "-C", "--cd", "-i", "--image", "--enable", "--disable", "--add-dir"}
-# Agent kinds of old snapshots that are no longer Herdr harnesses (GROK REMOVED): restore, find, check
-# and diff skip their records with this reason and never resume them.
-RETIRED_KINDS = {"grok": "Grok is no longer a Herdr harness"}
-AGENT_KINDS = tuple(k for k in models.HARNESSES if k not in RETIRED_KINDS)
+AGENT_KINDS = tuple(models.HARNESSES)
 
 
 # ACCOUNT MOVES PRE-APPROVED (SUBSCRIPTION ROTATION): Claude Code 2.1.339's dialogs for a session that
@@ -1068,10 +1066,7 @@ def carry_over(snap, prev):
     live, starting = snap.pop("_live", None) or {}, snap.pop("_starting", None) or ()
     if not prev:
         return snap
-    old = {}
-    for s, tab, t in iter_terminals(prev):
-        if t.get("kind") not in RETIRED_KINDS:  # never carried over: the live terminal's own entry stands
-            old[t.get("address")] = (s, tab, t)
+    old = {t.get("address"): (s, tab, t) for s, tab, t in iter_terminals(prev)}
     for s, tab, t in iter_terminals(snap):
         o = (old.get(t.get("address")) or (None, None, None))[2]
         if not o or o.get("name") != t.get("name") or reused(o, t.get("created")):
@@ -1793,8 +1788,6 @@ def resumable(t):
         if t.get("session") and codex_transcript(t["session"]):
             return True, ""
         return False, "no Codex session file found"
-    if t["kind"] in RETIRED_KINDS:
-        return False, RETIRED_KINDS[t["kind"]]
     return True, ""
 
 
@@ -1805,10 +1798,7 @@ def check(path):
         return 2
     bad = 0
     for s, tab, t in iter_terminals(snap):
-        if t["kind"] in RETIRED_KINDS:
-            print(f"⏭️ {s['name']} / {tab['name']}: {t.get('name') or t['kind']} ({t.get('address')}): skipped: "
-                  f"{RETIRED_KINDS[t['kind']]}")
-        elif t["kind"] in AGENT_KINDS:
+        if t["kind"] in AGENT_KINDS:
             ok, why = resumable(t)
             if not ok:
                 bad += 1
@@ -1855,8 +1845,6 @@ def keys_of(snap):
             if not tab.get("numbered"):
                 out[f"tab {s['name']} / {tab['name']}"] = None
             for t in tab["terminals"]:
-                if t["kind"] in RETIRED_KINDS:
-                    continue  # never restored: not missing
                 if t["kind"] in AGENT_KINDS and t.get("session"):
                     k = f"{t['kind']} {t.get('name') or ''} session {t['session']}"
                 elif t.get("name"):
@@ -2016,8 +2004,8 @@ def session_records(days):
         if not snap or not isinstance(snap.get("spaces"), list):
             continue
         for s, tab, t in iter_terminals(snap):
-            if (t.get("kind") not in AGENT_KINDS and t.get("kind") not in RETIRED_KINDS) or not t.get("session"):
-                continue  # retired kinds stay findable: find shows them as skipped
+            if t.get("kind") not in AGENT_KINDS or not t.get("session"):
+                continue
             r = rec(t["session"], t["kind"])
             if t.get("address") and t["address"] not in r["addresses"]:
                 r["addresses"].append(t["address"])
@@ -2119,7 +2107,6 @@ def find(argv):
                 state.update(ended=when(g.get("finished_ms")), reason=g.get("reason"))
         prompts = r["prompts"]
         rows.append({"session": r["session"], "harness": r["kind"], "score": score,
-                     "skipped": RETIRED_KINDS.get(r["kind"]),
                      "title": r["title"] or seen.get("title"), "cwd": r["cwd"],
                      "where": f"{seen['space']} / {seen['tab']}" if seen else None,
                      "last_seen": seen.get("taken_at"), "snapshot": seen.get("file"), "old_address": seen.get("address"),
@@ -2135,9 +2122,7 @@ def find(argv):
         return 1
     for i, x in enumerate(rows, 1):
         st = x["state"]
-        if x["skipped"]:
-            mark = f"⏭️ skipped: {x['skipped']}"
-        elif st["live"]:
+        if st["live"]:
             mark = f"✅ live {st['address']}" + (" (this terminal)" if st["this_terminal"] else "")
         else:
             mark = "🛑 not running" + (f" (ended {st['ended']}, {st['reason']})" if st.get("ended") else "")
@@ -2153,7 +2138,7 @@ def find(argv):
             print(f"   first: {x['first_prompt']}")
         if x["last_prompt"] and x["last_prompt"] != x["first_prompt"]:
             print(f"   last:  {x['last_prompt']}")
-        if not st["live"] and not x["skipped"]:
+        if not st["live"]:
             print(f"   restore: python3 bin/session.py restore --session {x['session']} --dry-run")
     return 0
 
@@ -2161,7 +2146,7 @@ def find(argv):
 def session_snapshot(snap, sid):
     """snap cut down to the one agent terminal of session sid (its space and tab kept), or None."""
     for s, tab, t in iter_terminals(snap):
-        if (t.get("kind") in AGENT_KINDS or t.get("kind") in RETIRED_KINDS) and t.get("session") == sid:
+        if t.get("kind") in AGENT_KINDS and t.get("session") == sid:
             one = {k: v for k, v in snap.items() if k not in ("spaces", "hidden", "debug_chrome", "focus")}
             one.update(spaces=[dict(s, tabs=[dict(tab, terminals=[t])])], hidden=[], debug_chrome=None, focus=None)
             return one
@@ -2557,9 +2542,6 @@ class Restore:
                 if t.get("self"):
                     label += " (Orchestrator at snapshot time)"
                 if t["kind"] == "app":
-                    continue
-                if t["kind"] in RETIRED_KINDS:
-                    self.row("⏭️", f"{where}: {label}", f"skipped: {RETIRED_KINDS[t['kind']]}")
                     continue
                 # 1. Already running (same session anywhere, or the same named terminal with its program).
                 if t["kind"] in AGENT_KINDS and t.get("session") in sessions:

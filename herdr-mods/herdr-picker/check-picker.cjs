@@ -26,7 +26,7 @@ const ctx = vm.createContext({
   shared: () => null, setShared() {}, layout: () => ({ id: "root", children: [] }),
   window: Object.assign(() => ({ platform: "macos" }), { viewport_size: () => m.size }),
   spaceIcon: () => null, displayProgram: (a) => ({ name: a.name }), notesIcon: () => "crown", workFocus: () => ctx.focused(), closeTab() {},
-  AGENTS: { claude: { label: "Claude", launcher: "herdr-claude" } }, defaultAgent: () => "claude", otherAgent: () => "claude", setDefaultAgent() {},
+  AGENTS: { claude: { label: "Claude", launcher: "herdr-claude" } },
 });
 spaceSquare(ctx);
 vm.runInContext(strip("../responsive.js"), ctx);
@@ -136,13 +136,10 @@ test("Enter on the earlier row folds / unfolds the quiet spaces and keeps the pi
   }
 });
 
-test("New Orchestrator runs the Cmd+Shift+O command and keeps the default agent (NEW ORCHESTRATOR)", () => {
+test("New Orchestrator runs the Cmd+Shift+O command (NEW ORCHESTRATOR)", () => {
   const p = picker("actions");
   const ran = [];
-  const set = [];
   ctx.run = (...args) => ran.push(args);
-  const setDefault = ctx.setDefaultAgent;
-  ctx.setDefaultAgent = (k) => set.push(k);
   try {
     m.value = "new orc";
     m.input.change({}, { notify() {} });
@@ -153,7 +150,6 @@ test("New Orchestrator runs the Cmd+Shift+O command and keeps the default agent 
     m.input.submit({}, { notify() {} });
     assert.deepEqual(m.closed, ["ov1"]);
     assert.deepEqual(JSON.parse(JSON.stringify(ran)), [["tab-namer.orc-tab"]]);
-    assert.deepEqual(set, []);
     m.value = "orc";
     m.input.change({}, { notify() {} });
     assert.equal(picks(p)[p.at].a.label, "New Orchestrator");
@@ -170,7 +166,6 @@ test("New Orchestrator runs the Cmd+Shift+O command and keeps the default agent 
     } finally { ctx.hasOrchestrator = has; }
   } finally {
     ctx.run = () => {};
-    ctx.setDefaultAgent = setDefault;
     m.value = "";
   }
 });
@@ -253,6 +248,7 @@ test("Cmd+P offers a new space on each connected machine; Cmd+Shift+P starts an 
   try { acts.act({ agent: "claude", fallback: ["herdr-claude"] }); } finally { ctx.run = () => {}; }
   assert.deepEqual(JSON.parse(JSON.stringify(ran)), [["tab.new", { argv: ["herdr-claude", "--fast"] }]]);
   assert.equal(acts.actIcon({}, { agent: "claude" }).asset, "claude.svg");
+  assert.deepEqual(acts.actIcon({}, { agent: "codex" }).items, ["›"]);
   const spaces = ctx.spaces;
   ctx.spaces = () => spaces().map((s) => ({ ...s, machine: "m1" }));
   try { assert.ok((await opened("actions")).asked.includes("agents of m1")); } finally { ctx.spaces = spaces; }
@@ -308,6 +304,8 @@ test("Cmd+P searches spaces and tabs only; Cmd+Shift+P lists only the actions, e
   assert.equal(acts.mode, "actions");
   const rows = acts.rows();
   assert.deepEqual([...new Set(rows.map((r) => r.kind))], ["acthead", "action"]);
+  assert.deepEqual([...rows.slice(1).map((r) => r.a.id)],
+    ["jobs", "notes", "questions", "feedbacks", "claude", "orchestrator", "settings", "shortcuts", "palette"]);
   assert.equal(rows.at(-1).a.id, "palette");
   assert.equal(rows.at(-1).a.label, "Command palette");
   assert.ok(nodes(acts.render()).some((n) => (n.items ?? []).includes("Actions")));

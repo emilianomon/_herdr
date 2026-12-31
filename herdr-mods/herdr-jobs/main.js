@@ -1,10 +1,10 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { exec, theme, props, shared, setShared, openOverlay, closeOverlay, nextCommand, settings } from "herdr";
+import { exec, theme, props, shared, setShared, openOverlay, closeOverlay, settings } from "herdr";
 import { HERDR_DIR } from "./config.js";
 import { JobForm } from "./form.js";
 import { button, primaryButton } from "./controls.js";
-// RESPONSIVE MODES: the panel's on-demand × and fitted dialogs (responsive.js, copied by bin/tab-namer-install.sh)
+// RESPONSIVE MODES: the panel's × and fitted dialogs (responsive.js, copied by bin/tab-namer-install.sh)
 import { panelCloseButton, fitDialog, panelShows, panelCopyInit, panelCopyClose, panelRoot, panelViewLoad, panelViewSave } from "./responsive.js";
 
 const DATA = "herdr-jobs.data";
@@ -51,13 +51,6 @@ export default class Jobs extends View {
         if (visible || now - (this.lastPoll ?? 0) >= 30000 || now - (this.lastTick ?? 0) >= TICK_MS) this.refresh(cx);
       });
     } else if (!this.mode) {
-      cx.spawn(async cx => {
-        for (;;) {
-          const command = await nextCommand();
-          const data = shared(DATA);
-          if (data && command === "new") this.edit(data, null, cx);
-        }
-      });
       // PANEL OVERLAY: each open is a new copy; the last overlay copy's search and open form come back.
       const view = panelViewLoad();
       if (typeof view?.filter === "string" && view.filter) this.filter.set_value(view.filter);
@@ -297,15 +290,15 @@ export default class Jobs extends View {
     const shell = v_flex().size_full().min_w(0).min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
       // RESPONSIVE MODES: the panel's width, for the form's dropdown popovers (controls.js popoverWidth).
       .on_size_change(size => { this.width = size.width / (Number(settings()?.zoom) || 1); });
-    // RESPONSIVE MODES (panels.md, PANEL ALWAYS OPEN exception): outside wide mode the head ends with a × that hides the panel.
-    const close = [panelCloseButton(t)].filter(Boolean);
+    // The head ends with a × that hides the panel (panels.md, PANEL ON CLICK).
+    const close = panelCloseButton(t);
     const content = v_flex().flex_1().min_h(0).p(10).gap(10);
     if (this.error || shared("herdr-jobs.error")) content.child(div().text_size(12).text_color(t.ansi1).child(this.error || shared("herdr-jobs.error")));
     if (this.form) { this.form.panelWidth = this.width; if (data.models) this.form.models = data.models; }
-    if (this.form) return shell.child(head.children(close))
+    if (this.form) return shell.child(head.child(close))
       .child(content.child(v_flex().id("job-form").flex_1().min_h(0).overflow_y_scrollbar().child(this.form.render(t))))
       .child(this.formFooter(data, t));
-    head.child(button("create", "New job", (_e, cx) => this.edit(data, null, cx), t)).children(close);
+    head.child(button("create", "New job", (_e, cx) => this.edit(data, null, cx), t)).child(close);
     content.child(Input.new(this.filter).h(30).w_full().text_size(12));
     const shown = data.jobs.filter(r => r.name.toLowerCase().includes(this.filter.value().toLowerCase()));
     return shell.child(head).child(content.child(v_flex().id("job-list").flex_1().min_h(0).overflow_y_scrollbar().gap(8)

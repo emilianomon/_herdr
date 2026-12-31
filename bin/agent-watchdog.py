@@ -6,8 +6,8 @@
 Run every 30 s by the tab-namer mod (`--json`: one toast per row). herdr-dev skill, references/system.md, AGENT WATCHDOG.
 
 Checks every live Claude or Codex terminal that is not `working` / `blocked` (Herdr shows a dead Codex as `idle`).
-It reads the screens over one `hc connect`, and one with an error again alone (`hc read --lines 0`: with history,
-hc read can hang), just above the input box:
+It reads the screens over one `hc connect`; one with an error, or one that did not come, is read again alone before it
+acts (`hc read --lines 0`: with history, hc read can hang). It looks just above the input box:
   Codex, connection gone   `Reconnect failed`, `Automatic reconnect could not restore this session`, `Automatic
                            reconnect timed out` (the TUI lost the shared app-server daemon and cannot recover):
                            quit it (Ctrl+C, else SIGTERM), start `herdr-codex --no-daemon <flags> resume <session>` in

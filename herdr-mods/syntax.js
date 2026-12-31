@@ -312,8 +312,3 @@ export function highlighter(rows, path) {
     },
   };
 }
-
-export function highlightRows(rows, path) {
-  highlighter(rows, path)?.step(Infinity);
-  return rows;
-}

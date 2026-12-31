@@ -628,7 +628,7 @@ test("Cmd+W: the permanent Orchestrator is in front with the keyboard, or while 
   store["space-notes.dialog"] = null;
   store["herdr.responsive.panel"] = { id: "o2", child: "notes", terminal: "t9" };
   assert.equal(f.mod.overseerInFront(), true);
-  store["herdr.responsive.panel"] = { id: "o3", child: "pr" };
+  store["herdr.responsive.panel"] = { id: "o3", child: "jobs" };
   assert.equal(f.mod.overseerInFront(), false);
   focus = "t9";
   assert.equal(f.mod.overseerInFront(), false); // the Notes closed: Herdr may still name it as the focus

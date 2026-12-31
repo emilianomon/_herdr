@@ -10,7 +10,7 @@ Rules referenced by name are in `AGENTS.md` at the repo root. Read it first. Run
 ## 0. Where things live
 | What | Source of truth | Installed to | Comes back by |
 |---|---|---|---|
-| These mods (`herdr-mods/<name>`: `tab-namer`, `app-link`, `herdr-spaces`, `herdr-tabs`, `herdr-picker`, `herdr-chrome`, `herdr-settings`, `pr-flow`, `git-graph`, `space-notes`, ...) | `herdr-mods/` (git) | `~/.config/herdr-app/mods/<name>` (copies; Herdr does not load a symlinked mod) | `bin/setup-check.sh --fix` |
+| These mods (`herdr-mods/<name>`: `tab-namer`, `app-link`, `herdr-spaces`, `herdr-tabs`, `herdr-picker`, `herdr-chrome`, `herdr-settings`, `git-graph`, `space-notes`, ...) | `herdr-mods/` (git) | `~/.config/herdr-app/mods/<name>` (copies; Herdr does not load a symlinked mod) | `bin/setup-check.sh --fix` |
 | Herdr's own mods and layouts (`agents`, `spaces`, `tabs`, `main`, ...) | Herdr | listed in `~/.config/herdr-app/installed.json` | the Herdr install itself |
 | Layout `herdr`, our keys in `keys.json`, launchers, notifiers, app icon, CLI model defaults | `bin/install.sh`, `bin/tab-namer-install.sh` | `~/.config/herdr-app`, `~/.local/bin`, `~/.claude`, `~/.codex` | `bin/setup-check.sh --fix` |
 | The Orchestrator folder (Settings > Orchestrator) and its cached workflow values | `~/.config/herdr-app/data/herdr-settings/` | — | `bin/herdr-backup.py restore` (part of `data/`), or set it again in the Settings dialog |
@@ -39,7 +39,7 @@ Never copy files into `~/.config/herdr-app/mods/` by hand: change `herdr-mods/`,
 6. Orchestrator features: the user sets the Orchestrator folder in the Settings dialog (Cmd+Shift+P > Settings (mods), or the gear in the sidebar header), unless the restore brought it back.
 
 ## 4. New machine
-1. Needs Herdr, Claude Code, Codex (optional), Node, Python 3, `git`, `gh` (logged in, for the PR panel and the space menus' PRs).
+1. Needs Herdr, Claude Code, Codex (optional), Node, Python 3, `git`, `gh` (logged in, for the PRs of the right-click menus and the Actions line of a Push).
 2. Clone this repo where the user wants it (any folder).
 3. A backup from the old machine: copy it into the backup dir, then section 3 steps 2-3.
 4. Herdr window open, `bin/setup-check.sh --fix` until `setup ok`.

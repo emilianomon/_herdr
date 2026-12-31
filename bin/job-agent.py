@@ -90,7 +90,7 @@ def codex_turn_outcome(run, sid):
 def argv(job, profile):
     harness = profile["harness"]
     if harness not in models.HARNESSES:
-        raise ValueError(J.RETIRED_HARNESSES.get(harness) or "Unknown harness " + str(harness))
+        raise ValueError("Unknown harness " + str(harness))
     args = ["/usr/bin/env", "HERDR_JOB_RUN=1", str(J.ROOT / "bin" / ("herdr-" + harness))]
     review = job["permission"] == "review"
     if harness == "claude":
@@ -175,10 +175,13 @@ def start(job, runtime, run):
               "Follow your folder's instructions as any Orchestrator. Your tab is already named; keep its title. "
               "Do not commit, stage, push, or add comments unless explicitly requested in the job prompt. "
               "Report the result when the work is done.\n\n" + job["prompt"])
-    result = J.command([session.HC, "run", "--json", "--bg", "--no-parent", "--no-notify", "--cwd", integration.ORCHESTRATOR_DIR,
-                        "--label", "herdr.space=" + sid, "--label", "job.id=" + job["id"],
-                        "--label", "job.run=" + run["id"], "--label", "agent.harness=" + profile["harness"],
-                        "--", *argv(job, profile), prompt], timeout=25)
+    try:
+        result = J.command([session.HC, "run", "--json", "--bg", "--no-parent", "--no-notify", "--cwd", integration.ORCHESTRATOR_DIR,
+                            "--label", "herdr.space=" + sid, "--label", "job.id=" + job["id"],
+                            "--label", "job.run=" + run["id"], "--label", "agent.harness=" + profile["harness"],
+                            "--", *argv(job, profile), prompt], timeout=25)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"hc run did not answer within {error.timeout} s") from None
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout).strip())
     response = json.loads(result.stdout)
@@ -187,7 +190,6 @@ def start(job, runtime, run):
         raise RuntimeError("Core did not return a terminal address")
     runtime["terminal"] = address
     run["terminal"] = address
-    run["delivered"] = True
     try:
         place(address, tab_title(job["name"]))
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as error:
@@ -204,8 +206,6 @@ def reconcile(job, runtime):
     run = next((r for r in runtime.get("history", []) if r["id"] == runtime.get("active")), None)
     if not run:
         return
-    if not run.get("delivered"):
-        run.update(status="needs-review", reason="Prompt delivery was not durably confirmed; inspect or stop this run")
     address = runtime.get("terminal")
     if not address:
         result = core("ls")

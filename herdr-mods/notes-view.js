@@ -2,10 +2,10 @@
 // beside or above the one note, in the side panel (its stack "notes-terminal" stands before "panel-body", shown only with
 // the child "notes") and in the expanded Notes. Used by herdr-tabs (opens and closes the views) and by space-notes (its
 // controller keeps both in step with the terminal and the window). Copied into both by bin/tab-namer-install.sh.
-import { layout, run, shared, setShared, openOverlay, closeOverlay } from "herdr";
+import { layout, run, shared, setShared, openOverlay, closeOverlay, focused } from "herdr";
 import { find, notesTerminal, mode, isPhone, overlayMode, panelGeometry, fitDialog, panelOverlay, openPanelOverlay, closePanelOverlay } from "./responsive.js";
 import { hasOrchestrator } from "./settings.js";
-import { overseerTerminal } from "./terminal-icon.js";
+import { overseerTerminal, workFocus } from "./terminal-icon.js";
 
 // { overlay, terminal, arrange, width, height } of the open expanded Notes, else null.
 export const NOTES_DIALOG = "space-notes.dialog";
@@ -99,6 +99,15 @@ export function openNotesDialog({ prev = null, terminal = overseerTerminal() } =
 export function closeNotesDialog(open = shared(NOTES_DIALOG)) {
   setShared(NOTES_DIALOG, null);
   try { closeOverlay(open?.overlay); } catch { /* already gone */ }
+}
+
+// Runs `close` (it closes the side panel or a view of the Notes); when the Orchestrator's terminal had the keyboard,
+// the shown tab's terminal (or alias) has it again.
+export function closeWithKeys(close) {
+  const terminal = overseerTerminal(), had = terminal && focused()?.terminal === terminal;
+  const alias = shared("herdr-tabs.alias")?.terminal, pane = workFocus()?.pane;
+  close();
+  if (had && (alias || pane)) run("pane.focus", alias ? { terminal: alias } : { pane });
 }
 
 // The controller's step for an open view: opened again when its terminal, arrangement or the window's size is no longer

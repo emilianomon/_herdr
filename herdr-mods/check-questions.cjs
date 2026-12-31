@@ -81,6 +81,29 @@ test("FIRST STAYS FIRST: a head only when a new item would go above the selected
   assert.equal(Q.keepHead(null, [], null, []), null);
 });
 
+test("FIRST STAYS FIRST: an answer being sent gives the first place to the next one; a space known only now counts as new", () => {
+  const flat = (...ids) => ids.map((id) => ({ id }));
+  const on = (id) => ({ item: id, q: 0, row: -1 }), set = (...ids) => new Set(ids);
+  assert.equal(Q.keepHead(null, flat("x", "a", "b"), on("b"), ["a", "b"], set("a")), "b");
+  assert.equal(Q.keepHead(null, flat("x", "a", "b", "c"), on("c"), ["a", "b", "c"], set("a")), null);
+  assert.equal(Q.keepHead(null, flat("a", "b", "x"), on("b"), ["a", "b"], set("a")), null, "the one being sent above it is not new");
+  assert.equal(Q.keepHead(null, flat("x", "a", "b"), on("a"), ["a", "b"], set("a")), "a", "the cursor went back to it");
+  assert.equal(Q.keepHead("a", flat("x", "a", "b"), on("b"), ["a", "b"], set("a")), "b", "a head being sent gives its place on");
+  assert.equal(Q.keepHead("a", flat("a", "b", "x"), on("b"), ["a", "b"], set("a")), "a");
+  assert.equal(Q.keepHead(null, flat("x", "a"), on("a"), ["a", "x"], set(), set("x")), "a");
+  assert.equal(Q.keepHead(null, flat("x", "a"), on("x"), ["a", "x"], set(), set("x")), null);
+});
+
+test("FIRST STAYS FIRST: a list of heads goes first in that order; one of another space than the last leaves its group", () => {
+  const items = ["a:1", "a:2", "b:1", "b:2", "c:1"].map((id, at) => item(id, "question", `${id[0]} / tab`, { at: at + 1 }));
+  const shape = (head) => plain(Q.groupItems(items, (i) => Q.spaceOf(i), new Map([["c", 1]]), head)).map((g) => [g.key, g.priority, g.items.map((i) => i.id)]);
+  assert.deepEqual(shape(["b:1"]), shape("b:1"));
+  assert.deepEqual(shape([]), shape(null));
+  assert.deepEqual(shape(["b:1", "b:2"]), [["b", 6, ["b:1", "b:2"]], ["c", 1, ["c:1"]], ["a", 6, ["a:1", "a:2"]]]);
+  assert.deepEqual(shape(["gone", "a:1", "a:2", "b:2"]), [["held:a:2", 6, ["a:1", "a:2"]], ["b", 6, ["b:2", "b:1"]], ["c", 1, ["c:1"]]]);
+  assert.deepEqual(shape(["c:1", "b:2"]), [["held:c:1", 1, ["c:1"]], ["b", 6, ["b:2", "b:1"]], ["a", 6, ["a:1", "a:2"]]]);
+});
+
 test("rows: options, free text, a multi-select's Next", () => {
   assert.deepEqual(plain(Q.rowsOf(single("x", "A", "B"))).map((r) => r.kind), ["option", "option", "other"]);
   assert.deepEqual(plain(Q.rowsOf(multi("x", "A"))).map((r) => r.kind), ["option", "other", "next"]);
@@ -398,6 +421,8 @@ function view({ panel = true, summaries = {} } = {}) {
     } });
   spaceSquare(ctx);
   vm.runInContext(strip("questions.js"), ctx);
+  vm.runInContext(strip("own-writes.js"), ctx);
+  vm.runInContext(strip("feed-view.js"), ctx);
   const source = fs.readFileSync(path.join(__dirname, "herdr-questions/main.js"), "utf8")
     .replace(/^import [^;]*;.*$/gm, "").replace("export default class Questions", "globalThis.Questions = class Questions");
   vm.runInContext(source, ctx);

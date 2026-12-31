@@ -485,3 +485,56 @@ test("a look does not ask again while the first answer is on its way", async () 
   assert.deepEqual(g.runs, []);
   assert.deepEqual(g.order(), ["one"]);
 });
+
+function badgeList() {
+  const m = fresh(), list = m.spacesList;
+  const g = { list, visible: true, agents: ["t1", "t2", "far/t9"], answer: {}, runs: [], folders: [], redraws: 0 };
+  const cx = { notify() { g.redraws++; }, spawn(fn) { fn(cx); } };
+  Object.assign(m, { spaces: [], terminals: [{ address: "t2", state: "live", program: { name: "claude" } }, { address: "sh", state: "live" }],
+    panes: ["t1", "t2", "sh"].map((id) => ({ pane: id, tab: "t", terminal: id, cwd: `/w/${id}` })) });
+  Object.assign(list.render.constructor("return globalThis")(), {
+    agents: () => g.agents.map((address) => ({ address })), window: () => g.visible === null ? null : { visible: g.visible },
+    exec: async (_cmd, args) => { g.runs.push(args.slice(1).join(" ")); await g.wait; return { code: 0, stdout: JSON.stringify(g.answer) }; },
+  });
+  Object.assign(list, { git: {}, busy: {}, ready: {}, at: {}, checked: {}, looks: 0, queueFavicons() {}, efforts: {}, dirty: { want: (folders) => g.folders.push([...folders].join(" ")) } });
+  const after = async (call) => { Object.assign(g, { runs: [], folders: [], redraws: 0 }); call(); await new Promise(setImmediate); return [...g.runs]; };
+  g.beat = () => after(() => list.readEfforts(cx));
+  g.look = () => after(() => list.checkNew(cx));
+  g.shared = () => JSON.parse(JSON.stringify(m.shared["hover.agent-info"] ?? {}));
+  return g;
+}
+
+test("badge check: one run for this machine's agents, screens every sixth; only a changed answer redraws and is shared", async () => {
+  const g = badgeList();
+  g.answer = { t1: { model: "m1", effort: "high", mode: "exec" } };
+  assert.deepEqual(await g.beat(), ["--screens t1 t2"]);
+  assert.deepEqual([g.folders, g.redraws, g.shared()], [["/w/t1 /w/t2"], 1, { t1: { model: "m1", effort: "high" } }]);
+  g.answer.t1.mode = null;
+  const runs = [];
+  for (let i = 2; i <= 7; i++) { runs.push(...await g.beat()); assert.equal(g.redraws, 0, "a hidden footer keeps the known mode"); }
+  assert.deepEqual(runs, ["t1 t2", "t1 t2", "t1 t2", "t1 t2", "t1 t2", "--screens t1 t2"]);
+  let answer;
+  g.wait = new Promise((resolve) => { answer = resolve; });
+  assert.deepEqual(await g.beat(), ["t1 t2"]);
+  assert.deepEqual([await g.beat(), g.folders], [[], ["/w/t1 /w/t2"]], "no second run beside a running one");
+  g.answer.t1.effort = "low";
+  answer();
+  await new Promise(setImmediate);
+  assert.deepEqual([g.redraws, g.shared().t1.effort], [1, "low"]);
+  g.agents = [];
+  g.list.render.constructor("return globalThis")().terminals = () => [];
+  assert.deepEqual([await g.beat(), g.redraws, g.shared()], [[], 1, {}], "no agent: no run, no badge");
+});
+
+test("badge check: rests while the window is hidden; one run at once, with screens, when it shows again", async () => {
+  const g = badgeList();
+  g.visible = null;
+  assert.deepEqual(await g.beat(), ["--screens t1 t2"], "no window to ask: it runs");
+  g.visible = true;
+  assert.deepEqual([await g.beat(), await g.look()], [["t1 t2"], []]);
+  g.visible = false;
+  for (let i = 0; i < 3; i++) assert.deepEqual([await g.look(), await g.beat(), g.folders], [[], [], []]);
+  g.visible = true;
+  assert.deepEqual([await g.look(), g.folders], [["--screens t1 t2"], ["/w/t1 /w/t2"]]);
+  assert.deepEqual([await g.look(), await g.beat()], [[], ["t1 t2"]]);
+});

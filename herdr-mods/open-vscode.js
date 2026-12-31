@@ -15,15 +15,15 @@ async function vscodeCli() {
 const fail = (body) => notify({ title: "Open in VS Code failed", body, level: "error" });
 
 // With a file: the folder is the window and the file its active tab (VS Code's bundled CLI
-// `code <folder> <file>`, `-g <file>:<line>` with a line; `open -b com.microsoft.VSCode <folder> <file>`
+// `code <folder> <file>`; `open -b com.microsoft.VSCode <folder> <file>`
 // when the CLI is missing or fails). A file missing from the working tree (deleted, renamed) opens nothing: VS Code
-// would show an empty new file. An absolute `file` (a copy outside the folder) opens as is.
-export function openInVSCode(root, file, line) {
+// would show an empty new file.
+export function openInVSCode(root, file) {
   const open = (args) => exec("open", ["-b", VSCODE_ID, ...args]).then((r) => { if (r.code !== 0) fail(r.stderr || r.stdout); });
   if (!file) return open([root]).catch((e) => fail(String(e)));
-  const full = file.startsWith("/") ? file : `${root}/${file}`;
+  const full = `${root}/${file}`;
   const fallback = () => open([root, full]);
-  const cli = () => vscodeCli().then((bin) => !bin ? fallback() : exec(bin, line ? [root, "-g", `${full}:${line}`] : [root, full])
+  const cli = () => vscodeCli().then((bin) => !bin ? fallback() : exec(bin, [root, full])
     .then((r) => r.code === 0 ? null : fallback(), fallback));
   return exec("test", ["-e", full])
     .then((t) => t.code === 0 ? cli() : notify({ title: "Not in the working tree", body: file, level: "warning" }), cli)

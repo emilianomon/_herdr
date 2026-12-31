@@ -8,7 +8,6 @@
 #      runs the status line command that was set before)
 #  4. Herdr mod tab-namer + layout "herdr" (bin/tab-namer-install.sh)
 #  5. Herdr.app Dock icon: app-icon/herdr.png (bin/app-icon.sh)
-#  6. No OS background jobs: LaunchAgents of older installs removed
 #  7. The pre-commit guard of this repo (bin/check-agnostic.py)
 set -euo pipefail
 source "$(dirname "$0")/_lib.sh"
@@ -122,11 +121,6 @@ fi
 "$HERDR_DIR/bin/app-icon.sh" || echo "app icon: not set; run bin/app-icon.sh"
 
 "$HERDR_DIR/bin/notifier-install.sh" || echo "notifier: not installed; run bin/notifier-install.sh"
-
-# 6. NO OS BACKGROUND JOBS (AGENTS.md): the rotation and job ticks run inside the app (t3-limits, herdr-jobs); the
-# LaunchAgents of older installs (com.herdr.account-rotate, com.herdr.jobs) are removed.
-python3 "$HERDR_DIR/bin/account-rotate.py" uninstall >/dev/null || echo "account rotation: legacy LaunchAgent not removed; run bin/account-rotate.py uninstall"
-python3 "$HERDR_DIR/bin/jobs.py" uninstall >/dev/null || echo "jobs: legacy LaunchAgent not removed; run bin/jobs.py uninstall"
 
 # 7. AGNOSTIC REPO guard: the pre-commit hook (.githooks/pre-commit, bin/check-agnostic.py --staged). It is turned on
 # once the tracked files hold no value of this environment (or when it is on already), so it never blocks the

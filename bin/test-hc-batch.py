@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -157,6 +158,21 @@ class EveryTerminal(unittest.TestCase):
             with patch.object(S, "sh", **sh), patch.dict(S.CLEAN_ENV):
                 S.CLEAN_ENV.pop("HC_TERMINAL_ID", None)
                 self.assertEqual(S.hc_ask(["t1", "t2"], "terminal.get"), [found])
+
+    def test_a_terminal_that_never_answers_does_not_cost_the_others_theirs(self):
+        sh = S.sh
+        with tempfile.TemporaryDirectory() as folder:
+            hc = Path(folder, "hc")
+            hc.write_text("#!/bin/sh\nread one\n"
+                          """echo '{"id": 0, "result": {"address": "t1"}}'\nprintf '{"id": 1, "res\\342\\200'\nexec sleep 30\n""")
+            hc.chmod(0o755)
+            with patch.object(S, "HC", str(hc)), patch.dict(S.CLEAN_ENV), \
+                    patch.object(S, "sh", lambda args, timeout, input: sh(args, timeout=2, input=input)):
+                S.CLEAN_ENV.pop("HC_TERMINAL_ID", None)
+                self.assertEqual(S.hc_ask(["t1", "t2"], "terminal.get"), [{"t1": {"address": "t1"}}])
+            code, out, error = sh(["/bin/sh", "-c", "echo half; exec sleep 30"], timeout=2)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("timed out", error)
 
 
 if __name__ == "__main__":

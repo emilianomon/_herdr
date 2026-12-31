@@ -20,85 +20,55 @@
 // dialog stays for a phone and a layout with no panel child. The Questions button in the tab bar (herdr-tabs) opens it.
 // FIRST STAYS FIRST (keepHead in questions.js): when a scan brings a question that would go above the selected first
 // widget, that widget stays first (with its group) until it leaves the feed; only a widget the user selected (keys,
-// click) counts, never the default cursor. ONE QUESTION AT A TIME: a widget shows one question ("k of N", a Previous
+// click) or the one the panel selects after an answer counts, never the default cursor. After an answer the next widget
+// takes over the first place, also against questions that already wait below; the answered one stays above it until it is
+// sent. ONE QUESTION AT A TIME: a widget shows one question ("k of N", a Previous
 // row), the next comes after its answer, all go together after the last; UNSENT ANSWERS KEPT: drafts live in shared
 // herdr-questions.drafts (on disk, every copy), dropped once sent or when the terminal is gone. PRIORITY FILTER: badges
 // All, P1 ... P5, No priority under the header, with counts; several at once, kept in shared herdr-questions.filter for
 // every copy; keys and FIRST STAYS FIRST work on the shown items only. LATER: a widget's Later button (or L) sends it
 // to the end of the whole feed, in the order sent back; kept in shared herdr-questions.later for every copy until it is
 // sent or leaves the feed (questions.js). CARD SUMMARIES: under its head row each card shows its terminal's hover-card
-// summary (hover-summary.js), written without a hover for the cards shown. Source: _herdr/herdr-mods/herdr-questions,
-// installed by bin/tab-namer-install.sh.
-import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Textarea, TextareaState, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, run, theme, shared, setShared, exec, props, closeOverlay, window } from "herdr";
+// summary (hover-summary.js), written without a hover for the cards shown. What it shares with the Feedbacks panel:
+// feed-view.js. Source: _herdr/herdr-mods/herdr-questions, installed by bin/tab-namer-install.sh.
+import { div } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { terminals, shared, exec, window } from "herdr";
 import { HERDR_DIR } from "./config.js";
 import { terminalIcon, displayProgram } from "./terminal-icon.js";
-import { spacePriorities } from "./tab-pins.js";
-import { openNotice } from "./notices.js";
-import { spaceIcon, spaceColor, spaceAvatar } from "./space-icon.js";
+import { FeedView, parse } from "./feed-view.js";
 import { HoverSummaries } from "./hover-summary.js"; // CARD SUMMARIES
-import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // SENDING LAYER: the stepped spinner (spinner.js)
-// PANEL VIEWS (responsive.js)
-import { copyShown, panelRoot, panelCopyClose, panelCloseButton, closePanel, wantsFocus, focusLater } from "./responsive.js";
-import { OPEN, BEAT_MS, questionsOpen, KIND_LABEL, questionChip, groupItems, keepHead, flatItems, rowsOf, answered, moveCursor, jumpItem,
-  keepCursor, pressRow, confirmText, edgeLine, textBeforeEnter, answerJson, age, tabOf, spaceOf, FILTER, PRIORITY_KEYS, normFilter, toggleFilter, priorityCounts,
-  filterGroups, stepOf, DRAFTS, draftSlot, loadDraft, saveDraft, dropDraft, pruneDrafts, LATER, normLater, sendLater, dropLater,
+import { copyShown } from "./responsive.js"; // PANEL VIEWS
+import { OPEN, BEAT_MS, questionsOpen, KIND_LABEL, questionChip, keepHead, flatItems, rowsOf, answered, jumpItem, keepCursor, pressRow, confirmText,
+  answerJson, age, tabOf, FILTER, toggleFilter, stepOf, DRAFTS, draftSlot, loadDraft, saveDraft, dropDraft, pruneDrafts, LATER, sendLater, dropLater,
   pruneLater } from "./questions.js";
 
 const SCAN_MS = 4000, PANEL_IDLE_SCAN_MS = 12000; // PANEL VIEWS: the contained copy without the keyboard scans slower
 const ERROR_MS = 20000; // a refusal stays on its terminal's widget this long, also when its item id changed
 const SCRIPT = `${HERDR_DIR}/bin/questions.py`;
 const DETAIL_LINES = 14; // plan text and screens: the lines shown before "Show all"
-const MOD = "herdr-questions";
-const SENDING_DIM = "#0000008c"; // SENDING LAYER: about the dim Herdr draws behind a dialog (core does not expose it)
-const parse = (text) => { try { return JSON.parse(text ?? "null"); } catch { return null; } };
+const FEED = { child: "questions", id: "q", title: "Questions", open: OPEN, later: LATER, filter: FILTER, prompt: "Type the answer",
+  keys: "↑↓ move · ⏎ answer · Space toggle · 1-9 pick · Tab next · L later · ⌘O terminal",
+  none: ["Nothing waits on you", "Questions, permissions and plans of every terminal show here"],
+  filtered: ["No questions with these priorities", "Pick All to see every question"] };
 
-export default class Questions extends View {
+export default class Questions extends FeedView {
+  get feed() { return FEED; }
+
   init(_props, cx) {
-    this.cx = cx;
-    this.inPanel = props()?.view === "panel"; // PANEL VIEWS: the contained copy
-    this.overlay = props()?.overlay ?? null;
-    this.handle = cx.focus_handle();
-    this.spin = new SpinPool(cx, 2); // SENDING LAYER: one spinner a widget being sent
+    super.init(_props, cx);
     this.summaries = new HoverSummaries(); // CARD SUMMARIES
-    if (!this.inPanel) {
-      this.handle.focus();
-      cx.timer.after(30, () => this.handle.focus());
-    }
-    // FREE TEXT AREA: several lines; Shift+Enter breaks the line, Enter confirms.
-    this.input = TextareaState.new({ placeholder: "Type the answer · Enter sends · Shift+Enter new line · Esc leaves" });
-    this.input.set_soft_wrap(true);
-    this.input.set_auto_grow(1, 8);
-    // Enter and Shift+Enter are the text area's own keys (its Enter action puts a new line and emits submit, before the
-    // view's on_key_down): Enter without Shift confirms here, Shift+Enter keeps the new line.
-    this.input.on("submit", (e, cx) => { if (!e?.shift) this.confirmTyped(cx, true); });
-    // The value before the last change: the text as it was before the text area's Enter (textBeforeEnter).
-    this.input.on("change", (_e, cx) => {
-      this.prevText = this.lastText;
-      this.lastText = String(this.input.value() ?? "");
-      // UNSENT ANSWERS KEPT: the typed text goes to the store 600 ms after the last change (not on every key).
-      const at = (this.typedAt = Date.now());
-      cx.timer.after(600, () => { if (this.typedAt === at && this.editing && !this.closed) this.keepTyped(); });
-    });
-    // Focus leaving the field (a click elsewhere, Esc) keeps what was typed in the draft.
-    this.input.on("blur", () => { this.keepTyped(); this.editing = null; });
-    this.scroll = ScrollHandle.new();
     this.items = null; // null until the first scan
-    this.order = [];
-    this.head = null; // FIRST STAYS FIRST: the item kept first, or null
-    this.picked = null; // FIRST STAYS FIRST: the item the user put the cursor on (keys, click); the default cursor never counts
-    this.cursor = null;
     this.sentDrafts = {}; // draft slot -> item id: a sent item's answers are dropped and never load again for it
-    this.pending = {}; // shared key (DRAFTS, LATER) -> { value, base, at }: this copy's last write until the shared state reads it back
-    this.busy = {}; // item id -> true while its answer runs
     this.errors = {}; // terminal -> { text, at }: the refusal of its last answer (its item id can change with it)
     this.expanded = {};
-    this.editing = null; // { item, q } while the free text field has the keyboard
+    this.over = []; // FIRST STAYS FIRST: the answered items still above the head, in order
+    this.within = null; // the filter an answer made its head under, when it is not the first of the whole feed: it holds only there
+    this.shown = []; // the item ids of the last render, in order
+    this.unplaced = new Set(); // items whose space is not known yet: new again once it is (place)
     this.scanning = false;
     this.again = false; // a scan asked for while one ran: one more after it
     this.gen = 0; // answers started or ended: a scan that overlapped one is dropped (it may show the answered dialog)
-    this.beat = () => setShared(OPEN, { overlay: this.overlay, seen: Date.now() });
     if (this.inPanel) {
       // PANEL VIEWS: scans only while this copy shows, the first at once when it shows.
       this.wasOn = false;
@@ -125,19 +95,49 @@ export default class Questions extends View {
   }
 
   close() {
-    this.closed = true;
-    try { this.spin?.stop(); } catch {}
     this.summaries?.close();
-    try { this.scroll?.release(); } catch {}
-    try { this.input?.release(); } catch {}
-    if (this.inPanel) { if (props()?.panelOverlay) panelCopyClose(); return; } // PANEL OVERLAY
-    if (shared(OPEN)?.overlay === this.overlay) setShared(OPEN, null);
+    super.close();
   }
 
-  closeSelf() {
-    if (this.closed || this.inPanel) return; // PANEL VIEWS: the contained copy stays (the panel's × hides it)
-    if (shared(OPEN)?.overlay === this.overlay) setShared(OPEN, null);
-    if (this.overlay) closeOverlay(this.overlay);
+  list() { return this.items ?? []; }
+
+  groups(head = this.head) { return super.groups(head ? [...this.over, head] : null); }
+
+  // The items whose space is not known yet, the ones the filter hides too.
+  placeless() { return new Set(flatItems(this.whole.filter((g) => !g.space)).map((i) => i.id)); }
+
+  // FIRST STAYS FIRST and PRIORITY FILTER: another filter ends a first place that held only among the shown items.
+  leaveFilter() {
+    if (this.within === null || this.within === String(this.filter())) return;
+    this.head = this.within = null;
+    this.over = [];
+  }
+
+  // FIRST STAYS FIRST: the head left the feed: the last one still above it (a refused answer) has the first place again.
+  headGone() { this.head = this.over.pop() ?? null; }
+
+  // FIRST STAYS FIRST: the head once new items are there; `before`: the order on screen without them. LATER: a sent-back
+  // widget is never the head (nor keeps it).
+  hold(before, placed) {
+    const normal = flatItems(this.groups(null).filter((g) => !g.later));
+    while (this.head && !normal.some((i) => i.id === this.head)) this.headGone();
+    const keep = (head) => keepHead(head, normal, this.picked === this.cursor?.item ? this.cursor : null,
+      before, new Set(Object.keys(this.busy)), placed);
+    const head = keep(this.head);
+    if (head !== this.head) this.over = before.slice(0, before.indexOf(head));
+    if (head && keep(null) === head) this.within = null; // first by a scan too: it stays under any filter
+    this.head = head;
+  }
+
+  // The shown groups. A new item's space can be known only after its scan, and its priority with it: the item then counts
+  // as new again, so it does not go above the selected first widget.
+  place() {
+    this.leaveFilter();
+    const groups = this.groups(), now = this.placeless(), placed = new Set([...this.unplaced].filter((id) => !now.has(id)));
+    this.unplaced = now;
+    if (!placed.size) return groups;
+    this.hold(this.shown, placed);
+    return this.groups();
   }
 
   scan(cx) {
@@ -179,7 +179,7 @@ export default class Questions extends View {
   update(items) {
     this.scanError = null;
     // The order on screen before this scan (render re-sorts on a priority or pane change between scans).
-    const before = this.items ? flatItems(this.groups()).map((i) => i.id) : this.order;
+    const before = this.items ? flatItems(this.place()).map((i) => i.id) : this.order;
     const busy = new Set(Object.keys(this.busy));
     // An item whose answer runs stays as it was until the answer ends (its dialog may already have changed).
     const shown = items.filter((i) => !busy.has(i.id)).concat((this.items ?? []).filter((i) => busy.has(i.id)));
@@ -188,134 +188,73 @@ export default class Questions extends View {
     // UNSENT ANSWERS KEPT: the stored drafts of terminals that are gone (or older than a week) go; the others stay,
     // also for an item this scan missed (it may come back, or a re-published set takes them by question).
     try {
-      const store = this.store();
+      const store = this.own.get(DRAFTS);
       // Live terminals (a record with no state counts, as tab-namer), plus every terminal of this scan.
       const live = new Set((terminals() ?? []).filter((x) => x?.address && (!x.state || x.state === "live")).map((x) => x.address));
       for (const i of items) if (i?.terminal) live.add(i.terminal);
       const next = pruneDrafts(store, live);
-      if (next !== store) this.writeStore(next);
+      if (next !== store) this.own.set(DRAFTS, next);
     } catch {}
     // A sent item that left the feed: its slot takes drafts again (an identical dialog can come back later).
     for (const [slot, id] of Object.entries(this.sentDrafts)) if (!ids.has(id)) delete this.sentDrafts[slot];
     for (const [k, e] of Object.entries(this.errors)) if (Date.now() - e.at > ERROR_MS) delete this.errors[k];
     // LATER: entries of items gone from the feed for a while go.
     try {
-      const later = this.store(LATER), next = pruneLater(later, ids);
-      if (next !== later) this.writeStore(next, LATER);
+      const later = this.own.get(LATER), next = pruneLater(later, ids);
+      if (next !== later) this.own.set(LATER, next);
     } catch {}
-    // LATER: a sent-back widget is never the head (nor keeps it).
-    this.head = keepHead(this.head, flatItems(this.groups(null).filter((g) => !g.later)), this.picked === this.cursor?.item ? this.cursor : null, before);
+    this.over = this.over.filter((id) => ids.has(id));
+    this.hold(before);
     const flat = flatItems(this.groups());
+    this.unplaced = this.placeless();
     this.cursor = keepCursor(flat, this.cursor, before, this.stepFn());
     this.order = flat.map((i) => i.id);
     if (this.editing && !ids.has(this.editing.item)) this.stopEditing();
   }
 
-  groups(head = this.head) {
-    const all = spaces(), tabSpace = new Map();
-    for (const s of all) for (const c of s.tabs ?? []) tabSpace.set(c.id, s.id);
-    const ps = panes(), paneOf = new Map();
-    for (const p of ps) if (p.terminal && !paneOf.has(p.terminal)) paneOf.set(p.terminal, p);
-    this.paneOf = paneOf;
-    this.allPanes = ps;
-    this.spaceById = new Map(all.map((s) => [s.id, s]));
-    // A terminal no pane shows (parked, in the background): its space by the name in its `where`, when one space has it.
-    const byName = new Map();
-    for (const s of all) if (!s.machine) byName.set(s.name, byName.has(s.name) ? null : s.id);
-    const spaceIdOf = (i) => tabSpace.get(paneOf.get(i.terminal)?.tab) ?? byName.get(spaceOf(i)) ?? null;
-    const groups = groupItems(this.items ?? [], spaceIdOf, spacePriorities(all), head, normLater(this.store(LATER)));
-    this.counts = priorityCounts(groups);
-    return filterGroups(groups, this.filter()); // PRIORITY FILTER: the shown groups only
-  }
-
-  // The shared filter; right after a click this copy's own value until the shared state reads it back (at most 2 s, so
-  // a lost write never keeps this copy apart from the others).
-  filter() {
-    const f = normFilter(shared(FILTER)), p = this.pendingFilter;
-    if (p && Date.now() - p.at < 2000 && JSON.stringify(f) !== JSON.stringify(p.value)) return p.value;
-    this.pendingFilter = null;
-    return f;
-  }
-
   // PRIORITY FILTER: a badge click; the cursor stays on its item when still shown, else on the one that took its place.
   setFilter(p, cx) {
-    const next = toggleFilter(this.filter(), p);
-    this.pendingFilter = { value: next, at: Date.now() };
-    setShared(FILTER, next);
-    if (this.editing) { this.keepTyped(); this.stopEditing(); }
-    const flat = flatItems(this.groups());
+    this.own.set(FILTER, toggleFilter(this.filter(), p));
+    this.stopEditing();
+    this.leaveFilter();
+    const groups = this.groups(), flat = flatItems(groups);
     this.cursor = keepCursor(flat, this.cursor, this.order, this.stepFn());
     this.order = flat.map((i) => i.id);
+    this.layout = this.layoutOf(groups);
     this.scrollToCursor();
     this.fillSummaries(cx);
     cx.notify();
   }
 
-  scrollToCursor() {
-    if (!this.cursor) return;
-    // The layout of the next render: the error line, then each group's header and items.
-    const layout = [];
-    if (this.scanError) layout.push("error");
-    for (const g of this.groups()) { layout.push(`group:${g.key}`); for (const i of g.items) layout.push(i.id); }
-    const at = layout.indexOf(this.cursor.item);
-    if (at >= 0) this.scroll.scroll_to_item(at);
-  }
-
-  filterBar(t) {
-    const f = this.filter(), c = this.counts ?? priorityCounts([]);
-    const chip = (key, label, n, on) => h_flex().id(`qfilter-${key}`).flex_none().h(24).px(8).gap(5).items_center().rounded(12)
-      .cursor_pointer().border(1).border_color(on ? t.accent : t.border)
-      .bg(on ? t.selected : t.chrome).hover((el) => el.bg(on ? t.selected : t.hover))
-      .on_click((_e, cx) => { cx.stop_propagation(); this.setFilter(key, cx); })
-      .child(div().text_size(11.5).text_color(on ? t.foreground : n ? t.muted : t.dim).when(on, (d) => d.font_semibold()).child(label))
-      .child(div().text_size(11).text_color(t.dim).child(String(n)));
-    return h_flex().id("questions-filter").flex_none().flex_wrap().px(14).py(8).gap(6).items_center().border_b(1).border_color(t.border)
-      .child(chip("all", "All", c.all, !f.length))
-      .children(PRIORITY_KEYS.map((p) => chip(p, p <= 5 ? `P${p}` : "No priority", c[p], f.includes(p))));
-  }
-
   // UNSENT ANSWERS KEPT: the item's draft from the shared store (every copy, kept on disk).
   draftOf(item) {
     if (this.sentDrafts[draftSlot(item)] === item.id) return loadDraft(null, item);
-    return loadDraft(this.store(), item);
-  }
-
-  // A shared store (DRAFTS, LATER); right after a write this copy's own value until the shared state reads it back (at
-  // most 2 s, as the filter), so a quick next pick never rebuilds from an older draft. Only while the shared value is
-  // still the one before that write: any other value is another copy's write, taken as it is.
-  store(key = DRAFTS) {
-    const s = shared(key) ?? {}, p = this.pending[key];
-    if (p && Date.now() - p.at < 2000 && JSON.stringify(s) === p.base) return p.value;
-    delete this.pending[key];
-    return s;
-  }
-
-  writeStore(value, key = DRAFTS) {
-    this.pending[key] = { value, base: JSON.stringify(shared(key) ?? {}), at: Date.now() };
-    setShared(key, value);
+    return loadDraft(this.own.get(DRAFTS), item);
   }
 
   // LATER: the item goes to the end of the whole feed; the cursor goes to the widget that took its place, on no row (a
   // repeated Enter or digit never answers it unseen).
   sendToEnd(item, cx) {
     if (!item || this.busy[item.id]) return;
-    if (this.editing) { this.keepTyped(); this.stopEditing(); }
+    this.stopEditing();
     const order = flatItems(this.groups()).map((i) => i.id); // the order on screen before the move
-    try { this.writeStore(sendLater(this.store(LATER), item), LATER); } catch { return; }
-    if (this.head === item.id) this.head = null;
+    try { this.own.set(LATER, sendLater(this.own.get(LATER), item)); } catch { return; }
+    this.over = this.over.filter((id) => id !== item.id);
+    if (this.head === item.id) this.headGone();
     if (this.picked === item.id) this.picked = null;
-    const flat = flatItems(this.groups());
+    const groups = this.groups(), flat = flatItems(groups);
     const at = Math.max(0, order.indexOf(item.id)), rest = order.filter((id) => id !== item.id);
     const next = flat.find((i) => i.id === rest[Math.min(at, rest.length - 1)]) ?? flat.find((i) => i.id !== item.id) ?? flat[0];
     if (next) this.cursor = { item: next.id, q: this.stepFn()(next), row: -1 };
     this.order = flat.map((i) => i.id);
+    this.layout = this.layoutOf(groups);
     this.scrollToCursor();
     cx.notify();
   }
 
   setDraft(item, draft) {
     if (this.sentDrafts[draftSlot(item)] === item.id) delete this.sentDrafts[draftSlot(item)];
-    try { this.writeStore(saveDraft(this.store(), item, draft)); } catch {}
+    try { this.own.set(DRAFTS, saveDraft(this.own.get(DRAFTS), item, draft)); } catch {}
   }
 
   // ONE QUESTION AT A TIME: item -> its shown question when the cursor arrives there.
@@ -328,12 +267,23 @@ export default class Questions extends View {
     if (r.edit) this.startEditing(item, r.cursor.q);
     if (r.submit && this.send(item, r.draft, cx)) {
       // SENDING LAYER: the keyboard goes on to the next widget that is not being sent, on no row: the first key there
-      // only puts the cursor on a row (a repeated Enter or digit never answers it, as keepCursor).
+      // only puts the cursor on a row (a repeated Enter or digit never answers it, as keepCursor). It counts as selected
+      // and takes over the first place from the answered head or first widget (FIRST STAYS FIRST).
       const flat = flatItems(this.groups());
+      const open = (items) => items.filter((i) => i.id === item.id || !this.busy[i.id]).map((i) => i.id), free = open(flat);
+      const held = free.includes(this.head), first = held ? this.head : free[0]; // a head being sent or hidden holds nothing here
       let cur = this.cursor;
       for (let n = 1; n < flat.length; n++) {
         cur = jumpItem(flat, cur, 1, this.stepFn());
-        if (!this.busy[cur.item]) { this.cursor = { ...cur, row: -1 }; break; }
+        if (this.busy[cur.item]) continue;
+        this.cursor = { ...cur, row: -1 };
+        this.picked = cur.item;
+        if (first === item.id) {
+          this.head = cur.item;
+          this.over = flat.slice(0, flat.findIndex((i) => i.id === cur.item)).map((i) => i.id);
+          if (!held) this.within = open(flatItems(this.whole))[0] === item.id ? null : String(this.filter());
+        }
+        break;
       }
     }
   }
@@ -344,32 +294,19 @@ export default class Questions extends View {
     this.input.focus();
   }
 
+  edited() { return this.editing && this.list().find((i) => i.id === this.editing.item); }
+
   keepTyped() {
-    const item = this.editing && (this.items ?? []).find((i) => i.id === this.editing.item);
+    const item = this.edited();
     if (!item) return;
     const d = this.draftOf(item).map((a) => ({ ...a }));
     if (d[this.editing.q]) d[this.editing.q].text = String(this.input.value() ?? "");
     this.setDraft(item, d);
   }
 
-  // FREE TEXT AREA: the typed text confirmed (Enter); `fromArea`: the text area put a new line for it first.
-  confirmTyped(cx, fromArea) {
-    const item = this.editing && (this.items ?? []).find((i) => i.id === this.editing.item);
-    if (!item) return;
-    this.enterAt = Date.now();
-    const value = String(this.input.value() ?? "");
-    const text = fromArea ? textBeforeEnter(this.prevText ?? "", value, this.input.selected_range()?.start ?? value.length) : value;
-    const cur = { item: item.id, q: this.editing.q, row: this.cursor?.row ?? 0 };
-    const r = confirmText(item, this.draftOf(item), cur, text);
-    this.stopEditing();
-    this.apply(item, r, cx);
+  confirm(item, text, cx, { q }) {
+    this.apply(item, confirmText(item, this.draftOf(item), { item: item.id, q, row: this.cursor?.row ?? 0 }, text), cx);
     this.picked = this.cursor?.item ?? null;
-    cx.notify();
-  }
-
-  stopEditing() {
-    this.editing = null;
-    this.handle.focus();
   }
 
   send(item, draft, cx) {
@@ -390,13 +327,15 @@ export default class Questions extends View {
       this.gen += 1;
       if (out.ok) {
         // A sent item's answers go (never carried to a later item of the same terminal).
-        try { this.writeStore(dropDraft(this.store(), item)); } catch {}
-        try { const later = this.store(LATER); if (later[item.id]) this.writeStore(dropLater(later, item.id), LATER); } catch {} // LATER
+        try { this.own.set(DRAFTS, dropDraft(this.own.get(DRAFTS), item)); } catch {}
+        try { const later = this.own.get(LATER); if (later[item.id]) this.own.set(LATER, dropLater(later, item.id)); } catch {} // LATER
         this.sentDrafts[draftSlot(item)] = item.id;
-        if (this.head === item.id) this.head = null;
+        this.over = this.over.filter((id) => id !== item.id);
+        if (this.head === item.id) this.headGone();
         this.items = (this.items ?? []).filter((i) => i.id !== item.id);
-        const flat = flatItems(this.groups());
+        const flat = flatItems(this.groups()), on = this.picked === item.id && this.cursor?.item === item.id;
         this.cursor = keepCursor(flat, this.cursor, this.order, this.stepFn());
+        if (on) this.picked = this.cursor?.item ?? null; // the next one counts as selected
         this.order = flat.map((i) => i.id);
       } else this.errors[item.terminal] = { text: out.error ?? "not sent", at: Date.now() };
       if (!this.closed) { cx.notify(); this.scan(cx); }
@@ -404,132 +343,28 @@ export default class Questions extends View {
     return true;
   }
 
-  showTerminal(item) {
-    this.closeSelf();
-    if (this.inPanel && props()?.panelOverlay) closePanel(); // PANEL OVERLAY: the card goes with the terminal shown
-    openNotice(run, panes(), { terminal: item.terminal });
+  itemKey(item, k, cx) {
+    const digit = /^[1-9]$/.test(k) ? Number(k) : 0, n = (item.questions[this.cursor.q]?.options ?? []).length;
+    if (!digit && k !== "enter" && k !== "space") return false;
+    if (this.cursor.row < 0) { this.cursor = { ...this.cursor, row: digit && digit <= n ? digit - 1 : 0 }; return true; }
+    if (digit > n) return false;
+    if (digit) this.cursor = { ...this.cursor, row: digit - 1 };
+    this.apply(item, pressRow(item, this.draftOf(item), this.cursor, k === "space"), cx);
+    return true;
   }
 
-  keyDown(e, cx, flat) {
-    const m = e.modifiers ?? {}, k = e.key;
-    // FREE TEXT AREA: an Enter the text area passed on after its submit confirmed the text never acts again.
-    if (k === "enter" && !m.shift && Date.now() - (this.enterAt ?? 0) < 150) { cx.stop_propagation(); return; }
-    if (this.editing) {
-      const item = flat.find((i) => i.id === this.editing.item);
-      if (k === "escape") { this.keepTyped(); this.stopEditing(); }
-      else if (k === "enter" && m.shift) return; // FREE TEXT AREA: the text area puts the new line
-      else if ((k === "up" || k === "down") && !edgeLine(this.input.value(), this.input.selected_range()?.start, k === "up" ? -1 : 1)) return;
-      else if (k === "enter") {
-        // Seen before the text area's own Enter action: its submit confirms (and takes its new line out). A build whose
-        // text area emits no submit: confirm the text as it was at this key, once no submit came.
-        const before = String(this.input.value() ?? ""), at = Date.now();
-        cx.timer.after(60, (cx) => { if (this.editing && (this.enterAt ?? 0) < at) { this.input.set_value(before); this.confirmTyped(cx, false); } });
-        return;
-      } else if ((k === "up" || k === "down" || k === "tab") && item) {
-        const d = this.draftOf(item).map((a) => ({ ...a }));
-        d[this.editing.q].text = this.input.value();
-        this.setDraft(item, d);
-        this.stopEditing();
-        return this.keyDown(e, cx, flat);
-      } else return;
-      this.picked = this.cursor?.item ?? null;
-      cx.stop_propagation();
-      cx.notify();
-      return;
-    }
-    if (m.control || m.alt) return;
-    const item = flat.find((i) => i.id === this.cursor?.item);
-    if ((m.meta || m.platform) && k === "o") { if (item) this.showTerminal(item); }
-    else if (m.meta || m.platform) return;
-    else if (k === "escape") { if (this.inPanel) return; this.closeSelf(); }
-    else if (k === "up" || k === "down") this.cursor = moveCursor(flat, this.cursor, k === "up" ? -1 : 1, this.stepFn());
-    else if (k === "tab") this.cursor = jumpItem(flat, this.cursor, m.shift ? -1 : 1, this.stepFn());
-    else if (!item || this.busy[item.id]) return;
-    else if (k === "l" && !m.shift) { this.sendToEnd(item, cx); cx.stop_propagation(); return; } // LATER
-    else if (this.cursor.row < 0 && (k === "enter" || k === "space" || /^[1-9]$/.test(k))) {
-      const n = (item.questions[this.cursor.q]?.options ?? []).length;
-      this.cursor = { ...this.cursor, row: /^[1-9]$/.test(k) && Number(k) <= n ? Number(k) - 1 : 0 };
-    } else if (k === "enter") this.apply(item, pressRow(item, this.draftOf(item), this.cursor), cx);
-    else if (k === "space") this.apply(item, pressRow(item, this.draftOf(item), this.cursor, true), cx);
-    else if (/^[1-9]$/.test(k)) {
-      const q = item.questions[this.cursor.q], i = Number(k) - 1;
-      if (i >= (q?.options ?? []).length) return;
-      this.cursor = { ...this.cursor, row: i };
-      this.apply(item, pressRow(item, this.draftOf(item), this.cursor), cx);
-    } else return;
-    this.picked = this.cursor?.item ?? null;
-    cx.stop_propagation();
-    if (this.cursor) {
-      const at = this.layout?.indexOf(this.cursor.item) ?? -1;
-      if (at >= 0) this.scroll.scroll_to_item(at);
-    }
-    cx.notify();
-  }
-
-  render() {
-    const t = theme(), panel = this.inPanel;
-    beginSpinners(this.spin);
-    // PANEL VIEWS: a hidden contained copy draws nothing; one that shows takes the keyboard when a key or button opened it.
-    if (panel) {
-      if (!copyShown("questions")) return div().id("herdr-questions").size_full();
-      const at = wantsFocus("questions", this.focusAt);
-      if (at) { this.focusAt = at; focusLater(this.cx, () => { if (copyShown("questions")) this.handle.focus(); }); } // never in render
-    }
-    const groups = this.groups(), flat = flatItems(groups);
+  content() {
+    const groups = this.place(), flat = flatItems(groups);
+    this.shown = flat.map((i) => i.id);
     // PRIORITY FILTER: a cursor on an item the filter hides (changed in another copy, a space priority change) goes to
     // the shown item that took its place on no row (keepCursor), so a key meant for the hidden one never answers it.
     if (!flat.length) {} // nothing shown: the cursor waits for its item
     else if (!this.cursor) this.cursor = { item: flat[0].id, q: this.stepFn()(flat[0]), row: 0 };
     else if (!flat.some((i) => i.id === this.cursor.item)) { this.cursor = keepCursor(flat, this.cursor, this.order, this.stepFn()); this.order = flat.map((i) => i.id); }
-    const children = [], layout = [];
-    if (this.scanError) { children.push(div().text_size(11.5).text_color(t.ansi1).child(this.scanError)); layout.push("error"); }
-    for (const g of groups) {
-      children.push(this.groupHeader(t, g));
-      layout.push(`group:${g.key}`);
-      for (const item of g.items) { children.push(this.widget(t, item)); layout.push(item.id); }
-    }
-    this.layout = layout;
-    const count = flat.length, total = this.counts?.all ?? count;
-    // PANEL VIEWS: no expand button (Questions shows only contained; a phone's full-window copy has no collapse either).
-    const ends = [panel ? panelCloseButton(t) : null].filter(Boolean);
-    const view = v_flex().id("herdr-questions").track_focus(this.handle).size_full().min_h(0).min_w(0).bg(panel ? t.background : t.popover)
-      .text_color(t.foreground).text_size(12.5)
-      .on_key_down((e, cx) => this.keyDown(e, cx, flat))
-      .when(!panel, (el) => el.on_mouse_down_out((_e, cx) => { cx.stop_propagation(); this.closeSelf(); }))
-      .child(h_flex().flex_none().h(panel ? 42 : 40).px(panel ? 14 : 16).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(div().text_size(panel ? 12.5 : 13.5).when(!panel, (d) => d.font_semibold()).child("Questions"))
-        .when(total > 0, (el) => el.child(div().px(6).rounded(8).bg(t.hover).text_size(11).text_color(t.muted).child(String(total))))
-        .child(div().flex_1())
-        .when(this.scanning || this.items === null, (el) => el.child(div().text_size(11).text_color(t.dim).child("reading…")))
-        .children(ends))
-      .when(this.items !== null, (el) => el.child(this.filterBar(t)))
-      .child(v_flex().id("questions-body").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).px(14).py(10).gap(10)
-        .when(this.items !== null && count === 0 && total > 0, (el) => el.child(v_flex().flex_1().items_center().justify_center().py(40).gap(6)
-          .child(div().text_size(13).text_color(t.muted).child("No questions with these priorities"))
-          .child(div().text_size(11.5).text_color(t.dim).child("Pick All to see every question"))))
-        .when(this.items !== null && total === 0, (el) => el.child(v_flex().flex_1().items_center().justify_center().py(40).gap(6)
-          .child(div().text_size(13).text_color(t.muted).child("Nothing waits on you"))
-          .child(div().text_size(11.5).text_color(t.dim).child("Questions, permissions and plans of every terminal show here"))))
-        .children(children))
-      .child(h_flex().flex_none().h(30).px(16).gap(14).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
-        .child(div().min_w(0).truncate().child(panel ? "↑↓ move · ⏎ answer · Space toggle · 1-9 pick · Tab next · L later · ⌘O terminal"
-          : "↑↓ move · ⏎ answer · Space toggle · 1-9 pick · Tab next · L later · ⌘O terminal · Esc close")));
-    return panel ? panelRoot(view) : view; // PANEL OVERLAY: the overlay copy as the panel card
+    return { groups, flat, ready: this.items !== null, reading: this.scanning || this.items === null };
   }
 
-  // As the space's row in the Spaces list: its project favicon (else its color square with the first letter), then its
-  // live name (the scan's `where` text when the space is not known here).
-  groupHeader(t, g) {
-    const s = (g.space && this.spaceById?.get(g.space)) || null;
-    const name = s?.name || g.name;
-    return h_flex().id(`qgroup-${g.key}`).flex_none().gap(8).pt(4).items_center()
-      .child(spaceAvatar(spaceIcon(s, this.allPanes), name, () => spaceColor(t, s)))
-      .child(div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(name))
-      .when(g.priority <= 5, (el) => el.child(div().flex_none().px(5).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(`P${g.priority}`)))
-      .child(div().flex_1().h(1).bg(t.border));
-  }
-
-  widget(t, item) {
+  card(t, item) {
     const selected = this.cursor?.item === item.id, pane = this.paneOf?.get(item.terminal);
     const draft = this.draftOf(item), busy = Boolean(this.busy[item.id]), error = this.errors[item.terminal]?.text;
     const step = stepOf(item, draft, this.cursor); // ONE QUESTION AT A TIME: the one question this card shows
@@ -565,14 +400,7 @@ export default class Questions extends View {
     if (item.draft) box.child(div().whitespace_normal().text_size(11).text_color(t.ansi3)
       .child(`Its input box holds an unsent draft: “${item.draft}”. Send or clear it in its terminal (Open) first.`));
     if (item.questions[step]) box.child(this.question(t, item, item.questions[step], step, draft, selected));
-    // SENDING LAYER: a dim layer over the whole card with a spinner in its middle; it takes the presses meant for the
-    // rows under it.
-    if (busy) box.relative().child(v_flex().id(`qsending-${item.id}`).absolute().inset_0().rounded(8).bg(SENDING_DIM)
-      .items_center().justify_center().gap(6).cursor_default()
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => cx.stop_propagation())
-      .child(spinner(MOD, 18, "#ffffff"))
-      .child(div().text_size(11.5).text_color("#ffffff").child("Sending…")));
+    if (busy) box.relative().child(this.sending(item).gap(6).child(div().text_size(11.5).text_color("#ffffff").child("Sending…"))); // SENDING LAYER
     if (error) box.child(div().whitespace_normal().text_size(11).text_color(t.ansi1).child(error));
     return box;
   }
@@ -623,12 +451,7 @@ export default class Questions extends View {
             .when(Boolean(o.description), (s) => s.child(div().whitespace_normal().text_size(11).text_color(t.muted).child(o.description))))
           .when(picked && !q.multi, (s) => s.child(div().flex_none().text_size(11).text_color(t.ansi5).child("✓")));
       } else if (row.kind === "other") {
-        const typing = this.editing && this.editing.item === item.id && this.editing.q === qi;
-        line.child(div().flex_none().w(18).text_size(11).text_color(t.dim).child("✎"));
-        if (typing) line.child(Textarea.new(this.input).flex_1().min_w(0).text_size(12.5));
-        else line.child(v_flex().flex_1().min_w(0).text_size(12.5).text_color(a?.text ? t.foreground : t.dim)
-          .children((a?.text || (q.options.length ? "Something else…" : "Type a reply…")).split("\n")
-            .map((l) => div().min_w(0).whitespace_normal().child(l || " "))));
+        this.textRow(t, line, this.editing?.item === item.id && this.editing.q === qi, a?.text, q.options.length ? "Something else…" : "Type a reply…");
       } else if (row.kind === "back") {
         line.child(div().flex_none().w(18).text_size(11).text_color(t.dim).child("←"))
           .child(div().flex_1().text_size(12.5).text_color(t.muted).child("Previous"));

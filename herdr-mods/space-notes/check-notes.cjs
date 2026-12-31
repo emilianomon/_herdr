@@ -10,7 +10,7 @@ const { integration, unregistered, element, nodes, find } = require("../integrat
 
 const source = (file) => fs.readFileSync(path.join(__dirname, file), "utf8")
   .replace(/^import [\s\S]*?;$/gm, "").replace(/export default /g, "").replace(/export /g, "");
-const MODULES = ["../responsive.js", "../terminal-icon.js", "../notes-view.js", "../notices.js", "../spinner.js", "overseer.js", "suggestions.js", "main.js"];
+const MODULES = ["../responsive.js", "../terminal-icon.js", "../notes-view.js", "../notices.js", "../spinner.js", "../own-writes.js", "../card-reader.js", "overseer.js", "suggestions.js", "main.js"];
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test("the panel saves one note under data/space-notes", () => {
@@ -43,11 +43,13 @@ test("the panel watches the notes folder for outside writes (bin/space-note.py) 
   assert.ok(fs.existsSync(path.join(__dirname, "..", "..", "bin", "space-note.py")));
 });
 
-// RESPONSIVE MODES: the header's × outside wide mode hides the side panel (PANEL ALWAYS OPEN exception).
-function notesPanel(mode) {
+// RESPONSIVE MODES: the header's × hides the side panel in every mode (PANEL ON CLICK).
+function notesPanel(mode, { agents = [], focus = null, alias = null } = {}) {
   const calls = [], values = mode ? { "herdr.responsive": { mode, short: false, region: "panel" } } : {};
+  values["herdr-tabs.alias"] = alias;
   const context = vm.createContext({ View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
-    theme: () => new Proxy({}, { get: () => "#abcdef" }), ...integration("/w/_herdr"), terminals: () => [], spaces: () => [], layout: () => null,
+    theme: () => new Proxy({}, { get: () => "#abcdef" }), ...integration("/w/_herdr", {}, "/w/orc"), terminals: () => agents, spaces: () => [],
+    focused: () => focus, panes: () => [{ tab: "t", pane: "p1", terminal: "w1" }], spinner: element, layout: () => null,
     shared: (key) => values[key], setShared: (key, value) => { values[key] = value; }, run: (name, args) => calls.push([name, args]),
     props: () => null, settings: () => ({}), window: () => null });
   for (const file of MODULES) vm.runInContext(source(file), context);
@@ -55,13 +57,23 @@ function notesPanel(mode) {
   return { calls, close: () => nodes(panel.render({})).find((n) => n.key === "panel-close") };
 }
 
-test("the Notes header gets a × only outside wide mode; it hides the panel", () => {
-  assert.equal(notesPanel().close(), undefined);
-  const { calls, close } = notesPanel("medium");
-  const button = close();
-  assert.deepEqual(button.style.size, [26]);
-  button.handlers.on_click();
-  assert.deepEqual(plain(calls), [["layout.hide", { id: "panel" }]]);
+test("the Notes header ends with a × in every mode; it hides the panel", () => {
+  for (const mode of [undefined, "medium"]) {
+    const { calls, close } = notesPanel(mode);
+    const button = close();
+    assert.deepEqual(button.style.size, [26]);
+    button.handlers.on_click();
+    assert.deepEqual(plain(calls), [["layout.hide", { id: "panel" }]]);
+  }
+});
+
+test("PANEL ON CLICK: the × gives the keyboard of the Overseer's terminal back to the shown tab's terminal or alias", () => {
+  const press = (options) => { const { calls, close } = notesPanel("wide", options); close().handlers.on_click(); return plain(calls); };
+  const agents = [{ address: "t9", state: "live", labels: { "herdr.overseer": "1" }, cwd: "/w/orc", program: { name: "Claude Code", agent: true } }];
+  const hide = ["layout.hide", { id: "panel" }], focus = { tab: "t", terminal: "t9" };
+  assert.deepEqual(press({ agents, focus }), [hide, ["pane.focus", { pane: "p1" }]]);
+  assert.deepEqual(press({ agents, focus, alias: { terminal: "a1" } }), [hide, ["pane.focus", { terminal: "a1" }]]);
+  assert.deepEqual(press({ agents, focus: { tab: "t", pane: "p1", terminal: "w1" } }), [hide], "the keyboard was elsewhere");
 });
 
 // PANEL OVERLAY: each open of the notes overlay is a new copy; the closing copy's write must not race the next copy's read.
@@ -334,7 +346,7 @@ function views({ width = 663, mode = "wide", over = integration("/w/_herdr", {},
   // As deep as the real layout: root > work > work-body > sheet > panel.
   const inside = (ids, child) => (ids.length ? { id: ids[0], type: "row", children: [{ id: `${ids[0]}-before`, type: "block" }, inside(ids.slice(1), child)] } : child);
   m.layout = inside(["root", "work", "work-body", "sheet"], { id: "panel", type: "column", size: { px: width }, children: [{ id: "panel-body", type: "stack",
-    active: "notes", children: [{ id: "pr", type: "block", content: { mod: "pr-flow", props: { mine: true } } }, { id: "notes", type: "block", content: { mod: "space-notes" } }] }] });
+    active: "notes", children: [{ id: "jobs", type: "block", content: { mod: "herdr-jobs" } }, { id: "notes", type: "block", content: { mod: "space-notes" } }] }] });
   const depth = (v) => (v && typeof v === "object" ? 1 + Math.max(0, ...Object.values(v).map(depth)) : 0);
   const win = () => ({ visible: true });
   win.viewport_size = () => m.size;
@@ -384,11 +396,11 @@ test("a phone shows the terminal above the note", () => {
 test("the terminal shows with the note only: another panel hides it at once, also one shown past the panel callers", () => {
   const m = views();
   m.sync();
-  vm.runInContext('openPanel("pr")', m.context);
+  vm.runInContext('openPanel("jobs")', m.context);
   assert.deepEqual(m.shown(), ["panel-body"]);
   vm.runInContext('openPanel("notes")', m.context);
   assert.deepEqual(m.shown(), ["notes-terminal", "panel-body"]);
-  find(m.layout, "panel-body").active = "pr";
+  find(m.layout, "panel-body").active = "jobs";
   assert.deepEqual(m.sync(), ["layout.hide"]);
   m.terminals = [{ ...OVERSEER, address: "t10" }];
   m.sync();
@@ -787,6 +799,23 @@ test("OVERSEER SUGGESTIONS: Cancel keeps the text; a card taken back while it is
   await m.click(view, "scancel-sa");
   assert.ok(!m.ids(view).includes("suggestion-sa"));
   assert.deepEqual([plain(m.execs), plain(m.values["space-notes.suggestion-drafts"])], [[], {}]);
+});
+
+test("OVERSEER SUGGESTIONS: a copy's own draft counts until it reads back, at most 2 s; another copy's draft counts at once", async () => {
+  const m = suggestionViews([suggestion("sa")]), view = m.copy(), key = "space-notes.suggestion-drafts";
+  const edited = () => m.ids(view).filter((id) => id.startsWith("ssave-"));
+  await m.click(view, "sedit-sa");
+  const own = m.values[key];
+  m.values[key] = null;
+  m.now += 1999;
+  assert.deepEqual(edited(), ["ssave-sa"]);
+  m.now += 1;
+  assert.deepEqual(edited(), [], "a lost write is given up");
+  m.values[key] = own;
+  assert.deepEqual(edited(), ["ssave-sa"]);
+  await m.click(view, "scancel-sa");
+  m.values[key] = { sb: { text: "theirs", card: suggestion("sb") } };
+  assert.deepEqual(edited(), ["ssave-sb"]);
 });
 
 test("OVERSEER SPINNER: the header's crown turns into the spinner only while the Overseer works", () => {

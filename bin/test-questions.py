@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """bin/questions.py: the question meta models (screens and session files of Claude Code 2.1.347 and codex-cli 0.172.0,
 captured 2026-12-14), who is shown, and the keys an answer sends."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -387,7 +389,7 @@ class Answers(unittest.TestCase):
             return screens[min(len(sent), len(screens) - 1)]
         with patch.object(Q, "live_rows", return_value=[row()]), patch.object(Q, "item_of", return_value=item), \
                 patch.object(Q, "read_screen", side_effect=read), \
-                patch.object(Q, "keys", side_effect=lambda addr, *k, dry=None: sent.append(list(k))), \
+                patch.object(Q, "keys", side_effect=lambda addr, *k: sent.append(list(k))), \
                 patch.object(Q.S, "hc_get", return_value={"status": {"state": "idle"}}), \
                 patch.object(Q.S, "shell_send", side_effect=lambda a, t: (sent.append(["send", t]), (0, "", ""))[1]), \
                 patch.object(Q.S, "wait_until", return_value={"status": {"state": "idle"}}), patch.object(Q.time, "sleep"), \
@@ -520,6 +522,25 @@ class Answers(unittest.TestCase):
         with patch.object(Q, "live_rows", return_value=[row()]), patch.object(Q, "item_of", return_value=dict(item, id="t1:other")):
             with self.assertRaises(Q.Refused):
                 Q.answer("t1", item["id"], [{"pick": [0]}, {"pick": [0]}])
+
+    def test_the_answer_command_prints_its_result(self):
+        seen = []
+
+        def run(result, *args, answer='{"answers": [{"pick": [0]}]}'):
+            out = io.StringIO()
+            with patch.object(Q, "answer", side_effect=lambda *a: seen.append(a) or result()), contextlib.redirect_stdout(out):
+                return Q.main(["answer", "--terminal", "t1", "--id", "i1", "--answer", answer, *args]), out.getvalue()
+
+        def refuse():
+            raise Q.Refused("terminal gone")
+        code, out = run(lambda: "answered", "--json")
+        self.assertEqual((code, json.loads(out)), (0, {"ok": True, "note": "answered"}))
+        self.assertEqual(run(lambda: "answered"), (0, "answered\n"))
+        code, out = run(refuse, "--json")
+        self.assertEqual((code, json.loads(out)), (3, {"ok": False, "error": "terminal gone"}))
+        self.assertEqual(run(refuse), (3, "terminal gone\n"))
+        self.assertEqual([a[:3] for a in seen], [("t1", "i1", [{"pick": [0]}])] * 4)
+        self.assertEqual(run(refuse, answer="{")[0], 2)
 
     def test_validation(self):
         item = self.item()
@@ -671,7 +692,7 @@ class QuestionSets(unittest.TestCase):
                 patch.object(Q, "read_screen", return_value=""), patch.object(Q.S, "typed_draft", return_value=""), \
                 patch.object(Q.S, "shell_send") as send:
             with self.assertRaises(Q.Refused):
-                Q.answer_set("t9", item, [{"pick": [0]}, {"pick": [0]}], None)
+                Q.answer_set("t9", item, [{"pick": [0]}, {"pick": [0]}])
         send.assert_not_called()
         self.assertEqual(Q.read_set("t9")["title"], "newer")
         self.assertEqual([f for f in Q.os.listdir(self.tmp.name)], ["t9.json"])
@@ -683,7 +704,7 @@ class QuestionSets(unittest.TestCase):
                 patch.object(Q, "read_screen", return_value=""), patch.object(Q.S, "typed_draft", return_value=""), \
                 patch.object(Q.S, "shell_send", return_value=(1, "", "gone")):
             with self.assertRaises(Q.Refused):
-                Q.answer_set("t9", item, [{"pick": [0]}, {"pick": [0]}], None)
+                Q.answer_set("t9", item, [{"pick": [0]}, {"pick": [0]}])
         self.assertEqual(Q.set_item_of(self.orc)["id"], item["id"])
 
     def test_title_is_one_line(self):

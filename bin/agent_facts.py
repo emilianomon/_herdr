@@ -1,6 +1,6 @@
 """What the scripts read about an agent without starting a program: its process (macOS `sysctl`), the end of its session
-file and the plan dialog on its screen. bin/session.py passes most names on; bin/agent-effort.py, which runs every 5 s,
-loads this module alone."""
+file and the plan dialog on its screen. bin/session.py passes `ANSI`, `alive`, `plan_dialog` and `proc_info` on;
+bin/agent-effort.py, which runs every 5 s, loads this module and not session.py."""
 import json
 import os
 import re

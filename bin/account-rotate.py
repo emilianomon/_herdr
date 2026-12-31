@@ -6,12 +6,8 @@ agents along.
   account-rotate.py tick [--dry-run] [--spaced] [--json]  one round (t3-limits runs it with --spaced every 60 s while Herdr
                                                        is open: skipped when a round started < 55 s ago)
   account-rotate.py status [--json]              each provider's live account, last decision, pending moves
-  account-rotate.py read [<provider>] [--json]   reads every account now (own probes), no decision, no switch
-  account-rotate.py enable|disable <provider>    the "Auto rotate" switch (Settings > Subscriptions; default off)
-  account-rotate.py resume-on|resume-off <provider>   the "Auto resume" switch (default off)
-  account-rotate.py feature <provider> <feature> on|off   any ACCOUNT FEATURES switch (bin/features.py)
+  account-rotate.py feature <provider> <feature> on|off   an ACCOUNT FEATURES switch (bin/features.py; default off)
   account-rotate.py resume [<provider>] [--dry-run] [--json]   only the auto resume step, now (after a reset credit)
-  account-rotate.py uninstall                    removes the legacy LaunchAgent (com.herdr.account-rotate)
 
 Rules: AGENTS.md, SUBSCRIPTION ROTATION. Spec: herdr-dev skill, references/system.md, SUBSCRIPTION ROTATION.
 - Gating windows: the 5h window, the weekly window, and the weekly window of each Claude model family models.json
@@ -66,9 +62,6 @@ OUT = DATA / "rotation"
 STATE = OUT / "state.json"
 CONFIG = OUT / "config.json"
 LOG = OUT / "log.jsonl"
-# The legacy LaunchAgent (removed, NO OS BACKGROUND JOBS): the Usage block (t3-limits) ticks while Herdr is open.
-LABEL = "com.herdr.account-rotate"
-PLIST = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 MODELS = ROOT / "models.json"
 
 LIMIT = 99.0                         # a gating window from here on: the account is not free
@@ -829,7 +822,7 @@ def stored_count(provider):
     return len(accts) if isinstance(accts, list) else None
 
 
-def tick_provider(provider, state, snap, dry, force_read=False, persist=None):
+def tick_provider(provider, state, snap, dry, persist=None):
     if not stored_count(provider):
         return None  # nothing stored: no list call each round
     ps = state.setdefault("providers", {}).setdefault(provider, {})
@@ -878,7 +871,7 @@ def tick_provider(provider, state, snap, dry, force_read=False, persist=None):
         if a["id"] in leaving and (pend.get("escalated") or moves(provider) == "relaunch"
                                             or now - pend.get("at", 0) >= FOLLOW_SETTLE):
             hot[a["id"]] = min(hot.get(a["id"], INF), HOT_GAP["pending"])
-    targets = accounts if force_read else probe_targets(accounts, ps, now, hot)
+    targets = probe_targets(accounts, ps, now, hot)
     if targets:
         before = json.loads(json.dumps((ps.get("readings") or {}).get(live["id"])))
         probe_all(provider, [a for a in targets if not a.get("pending") and (a.get("live") or a.get("readDir"))], ps)
@@ -1176,8 +1169,8 @@ def resume_now(provider, dry=False, wait=90, since=None):
         lock.__exit__(None, None, None)
 
 
-def tick(dry=False, only=None, force_read=False, save=False, spaced=False):
-    """One round. save (with dry: `read`): only the readings are kept.
+def tick(dry=False, spaced=False):
+    """One round.
     spaced: skip when a round started less than SPACING_MS ago (rotation/started; a stamp ahead of the clock is ignored)."""
     if os.path.exists(S.FROZEN):
         return {"skipped": "session frozen (shutdown)"}
@@ -1201,17 +1194,15 @@ def tick(dry=False, only=None, force_read=False, save=False, spaced=False):
         persist = None if dry else (lambda: write(STATE, state))
         reports = []
         for p in PROVIDERS:
-            if only and p != only:
-                continue
             try:
-                r = tick_provider(p, state, snap, dry, force_read, persist)
+                r = tick_provider(p, state, snap, dry, persist)
             except Exception as e:  # noqa: BLE001 (one provider's failure never stops the others or the save)
                 log({"provider": p, "action": "error", "why": f"{type(e).__name__}: {e}"[:200]})
                 r = {"provider": p, "decision": {"action": "wait", "reason": f"error: {e}"[:120]}, "rows": []}
             if r:
                 reports.append(r)
         try:
-            rows = resume_round(state, snap, dry, only)
+            rows = resume_round(state, snap, dry)
         except Exception as e:  # noqa: BLE001 (the rotation's round is saved whatever happens here)
             log({"action": "resume-error", "why": f"{type(e).__name__}: {e}"[:200]})
             rows = [{"terminal": "-", "action": "wait", "why": f"auto resume error: {e}"[:120]}]
@@ -1221,26 +1212,9 @@ def tick(dry=False, only=None, force_read=False, save=False, spaced=False):
         if not dry:
             state["lastTick"] = now_ms()
             write(STATE, state)
-        elif save:
-            kept = read(STATE, {})
-            for p, ps in (state.get("providers") or {}).items():
-                dst = kept.setdefault("providers", {}).setdefault(p, {})
-                if "readings" in ps:
-                    dst["readings"] = ps["readings"]
-            write(STATE, kept)
         return {"providers": reports}
     finally:
         lock.__exit__(None, None, None)
-
-
-def uninstall():
-    """Removes the legacy LaunchAgent of older installs; nothing to do when it is gone."""
-    target = f"gui/{os.getuid()}/{LABEL}"
-    run(["/bin/launchctl", "bootout", target], timeout=15)
-    if run(["/bin/launchctl", "print", target], timeout=15)[0] == 0:
-        raise RuntimeError("legacy LaunchAgent still loaded")
-    PLIST.unlink(missing_ok=True)
-    return {"removed": True}
 
 
 # ---------------------------------------------------------------- output
@@ -1303,35 +1277,21 @@ def main(argv):
     as_json = "--json" in flags
     if cmd == "tick":
         res = tick(dry="--dry-run" in flags, spaced="--spaced" in flags)
-    elif cmd == "read":
-        res = tick(dry=True, only=rest[0] if rest else None, force_read=True, save=True)
     elif cmd == "status":
         res = status()
         if not as_json:
             print(json.dumps(res, indent=1))
             return 0
-    elif cmd in ("enable", "disable") and rest and rest[0] in PROVIDERS:
-        F.save(rest[0], "enabled", cmd == "enable", CONFIG)
-        res = {"ok": True, "provider": rest[0], "enabled": cmd == "enable"}
-    elif cmd in ("resume-on", "resume-off") and rest and rest[0] in PROVIDERS:
-        F.save(rest[0], "resume", cmd == "resume-on", CONFIG)
-        res = {"ok": True, "provider": rest[0], "resume": cmd == "resume-on"}
     elif cmd == "feature" and len(rest) == 3 and rest[0] in F.FEATURES and rest[1] in F.FEATURES[rest[0]] \
             and rest[2] in ("on", "off"):
         F.save(rest[0], rest[1], rest[2] == "on", CONFIG)
         res = {"ok": True, "provider": rest[0], "feature": rest[1], "on": rest[2] == "on"}
     elif cmd == "resume" and (not rest or rest[0] in PROVIDERS):
         res = resume_now(rest[0] if rest else None, dry="--dry-run" in flags, since=since)
-    elif cmd == "uninstall":
-        try:
-            res = uninstall()
-        except RuntimeError as e:
-            print(json.dumps({"ok": False, "error": str(e)}))
-            return 1
     else:
         print(__doc__)
         return 2
-    print(json.dumps(res, ensure_ascii=False) if as_json or cmd not in ("tick", "read", "resume") else text(res))
+    print(json.dumps(res, ensure_ascii=False) if as_json or cmd not in ("tick", "resume") else text(res))
     return 0
 
 

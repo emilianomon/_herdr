@@ -13,15 +13,15 @@ The specs below are the rules of this repo. Read the file of the area you change
 |---|---|
 | Spaces list, terminal rows, badges, Usage block, favicons, hover cards (agent name / model / effort badges), sidebar logo | `references/sidebar.md` |
 | Pane header (app link, branch, Handoff pill), spinner, Cmd+W, tab strip, Orchestrator aliases, pinned tabs | `references/tabs-panes.md` |
-| Panel buttons, the Review dialog (file diff dialog, Push, Fetch), the Questions dialog (Cmd+Shift+E), PR panel, the Notes / Overseer (note and permanent Orchestrator side by side), dialogs | `references/panels.md` |
-| Default agent, Cmd+Shift+T (closed terminals) / O / F, Cmd+P search, Cmd+Shift+P actions, keyboard navigation, Ctrl+Tab switcher | `references/keys-picker.md` |
+| Panel buttons, the Review dialog (file diff dialog, Push, Fetch), the Questions dialog (Cmd+Shift+E), the Notes / Overseer (note and permanent Orchestrator side by side), dialogs | `references/panels.md` |
+| New agent terminals, Cmd+Shift+T (closed terminals) / O / F, Cmd+P search, Cmd+Shift+P actions, keyboard navigation, Ctrl+Tab switcher | `references/keys-picker.md` |
 | Agent watchdog, permanent Orchestrator, stall probe, mod memory guard, app icon, plan notifications, quiet agent terminals, `models.json` readers | `references/system.md` |
 | Jobs | `references/jobs.md` |
-| Responsive window: modes (wide / medium / tablet / phone), phone regions and bar, panel on demand, fitted overlays, the controller | `references/responsive.md` |
+| Responsive window: modes (wide / medium / tablet / phone), phone regions and bar, panel over the terminals, fitted overlays, the controller | `references/responsive.md` |
 
 ## 2. Install and checks
 - Mods are copied from the working tree: after a mod change run `bin/tab-namer-install.sh` (must end with `check passed`); `bin/setup-check.sh --fix` must end with `setup ok`.
-- Upstream mods (`pr-flow`, `t3-limits`; `git-graph` keeps its history only): the upstream commit and our `local:` changes are listed in each mod's `UPSTREAM`; re-apply them after an upstream update.
+- Upstream mods (`t3-limits`; `git-graph` keeps its history only): the upstream commit and our `local:` changes are listed in each mod's `UPSTREAM`; re-apply them after an upstream update.
 - README IN SYNC: update `README.md` in the same change.
 
 ## 3. Review applicability

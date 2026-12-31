@@ -53,7 +53,7 @@ test("herdr-app check starts nothing", async () => {
   assert.deepEqual([m.timers.length, m.runs.length], [0, 0]);
 });
 
-test("a round waits while a Push or PR creation holds its lock, not for an expired one", async () => {
+test("a round waits while a Push or Fetch holds its lock, not for an expired one", async () => {
   const m = app();
   await m.engine();
   m.stored["herdr-git.busy"] = { repo: { token: "t", expiresAt: Date.now() + 30000 } };

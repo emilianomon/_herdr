@@ -27,7 +27,7 @@ function fixture(stored = null) {
     HoverCard: { new: element }, Popup: { new: (_id, trigger) => element().child(trigger) },
     ...integration("/w/herdr", { provider: m.provider }, "/w/orchestrator"), Date: { now: () => m.now },
     spaces: () => m.spaces, panes: () => m.panes, terminals: () => m.terminals,
-    shared: (key) => (key === "pr-flow.branches" ? m.prs ?? null : key === "pr-flow.accounts" ? m.accounts ?? null : m.shared[key] ?? null), setShared: (key, value) => { m.shared[key] = value; }, run: (command, args) => m.calls.push({ command, args }), appWindow: () => ({ platform: "macos" }),
+    shared: (key) => m.shared[key] ?? null, setShared: (key, value) => { m.shared[key] = value; }, run: (command, args) => m.calls.push({ command, args }), appWindow: () => ({ platform: "macos" }),
     localStorage: { getItem: () => stored, setItem() {} },
     readTextFile: async (file) => {
       if (file.endsWith("/.session/space-prs.json")) {
@@ -55,13 +55,15 @@ function fixture(stored = null) {
   const source = ["responsive.js", "hover-summary.js"].map((file) => fs.readFileSync(path.join(__dirname, file), "utf8")
     .replace(/^import .*;.*$/gm, "").replace(/export /g, "")).join("\n"); // RESPONSIVE MODES helpers first
   vm.runInContext(fs.readFileSync(path.join(__dirname, "terminal-icon.js"), "utf8").replace(/^import .*;.*$/gm, "").replace(/export /g, ""), context);
-  vm.runInContext(source + "\nglobalThis.HoverSummaries = HoverSummaries; globalThis.rowActions = rowActions; globalThis.rowActionItems = rowActionItems; globalThis.refreshSpacePrsFor = refreshSpacePrsFor;", context);
+  vm.runInContext(source + "\nglobalThis.HoverSummaries = HoverSummaries; globalThis.rowActions = rowActions; globalThis.rowActionItems = rowActionItems; globalThis.refreshSpacePrsFor = refreshSpacePrsFor; globalThis.refreshAgentPrsFor = refreshAgentPrsFor;", context);
   m.h = new context.HoverSummaries();
   // RIGHT-CLICK ACTIONS: what a menu opened on a row offers (rowActions), as the menus call it.
   m.actions = (address = "server", space = "task") => context.rowActions(`agent:${address}`, space);
   m.spaceActions = (space) => context.rowActions(`space:${space}`, space);
   // SPACE PRS: what herdr-spaces does as it opens a space row's menu (the menu itself, then the background read).
   m.openSpaceMenu = async (space) => { const actions = m.spaceActions(space); await context.refreshSpacePrsFor(space); return actions; };
+  // The same for the menu of an agent row or a tab.
+  m.openAgentMenu = async (address) => { const actions = m.actions(address); await context.refreshAgentPrsFor(address); return actions; };
   m.warm = async () => { await m.actions(); await new Promise((resolve) => setImmediate(resolve)); }; // SPACE LINKS read once
   m.items = (actions) => context.rowActionItems(actions);
   m.titles = (actions) => actions.links.map((x) => x.title);
@@ -137,26 +139,50 @@ test("no Orchestrator folder set: no Orchestrator item and no links", async () =
   assert.equal(actions.orc, null);
 });
 
-test("the open PR of an agent row's repo + branch is an item", async () => {
+test("the open PR of an agent row's repo + branch is an item; it opens on GitHub", async () => {
   const m = fixture();
-  m.prs = [{ repo: "owner/portal", branch: "feature/a", number: 9, url: "https://github.com/owner/portal/pull/9" },
-    { repo: "owner/server", branch: "feature/a", number: 12, title: "Server PR", url: "https://github.com/owner/server/pull/12" }];
-  const actions = await m.actions();
-  assert.equal(actions.pr.number, 12);
-  const pr = m.items(actions).find((x) => x.key === "pr");
+  const server = (n) => `https://github.com/owner/server/pull/${n}`;
+  const read = (...prs) => { m.now += 3000; m.cache = { prs: prs.map((pr) => ({ repo: "owner/server", branch: "feature/a", state: "OPEN", url: server(pr.number), ...pr })) }; };
+  const number = async (...row) => (await m.actions(...row)).pr?.number ?? null;
+  read({ repo: "owner/portal", number: 9, url: "https://github.com/owner/portal/pull/9" }, { number: 12, title: "Server PR" });
+  const pr = m.items(await m.actions()).find((x) => x.key === "pr");
   assert.equal(pr.label, "Open PR #12");
   pr.run();
-  assert.ok(m.calls.some((c) => c.command === "pr-flow.show"));
+  assert.deepEqual(JSON.parse(JSON.stringify(m.calls.at(-1))), { command: "open", args: [server(12)] });
   m.branches["/w/orchestrator"] = "feature/a"; m.origins["/w/orchestrator"] = m.origins["/w/server-1"];
-  assert.equal((await m.actions("orc", "task")).pr.number, 12, "an alias row: the Orchestrator's own folder");
-  m.prs = null;
-  assert.equal((await m.actions()).pr, null);
+  assert.equal(await number("orc", "task"), 12, "an alias row: the Orchestrator's own folder");
+  read({ number: 12 }, { number: 14 }, { number: 15, state: "MERGED" });
+  assert.equal(await number(), 14, "the newest open one");
+  read({ number: 12, state: "MERGED" }, { number: 13, state: "CLOSED" });
+  assert.equal(await number(), null, "merged or closed: no item");
+  read({ number: 12, url: "https://evil.example/pull/12" });
+  assert.equal(await number(), null, "no GitHub link: no item");
+  m.branches["/w/server-1"] = "release";
+  read({ number: 30, branch: "release" });
+  assert.equal(await number(), 30, "a protected branch too");
+});
+
+test("SPACE PRS: opening the menu of an agent row or a tab reads the PRs of its own branch in the background", async () => {
+  const m = fixture();
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const runs = () => m.calls.filter((c) => c.command === "python3" && String(c.args[0]).endsWith("/bin/space-prs.py"));
+  m.prsReply = { code: 0, stdout: JSON.stringify({ prs: [{ repo: "owner/server", branch: "feature/a", state: "OPEN", number: 12, url: "https://github.com/owner/server/pull/12" }], failed: [] }) };
+  assert.equal((await m.openAgentMenu("server")).pr, null, "a menu never waits on gh");
+  await settle(); await settle();
+  assert.deepEqual(runs().map((c) => JSON.parse(c.args[2])), [[{ repo: "owner/server", branch: "feature/a" }]]);
+  m.now += 3000;
+  assert.equal((await m.openAgentMenu("server")).pr.number, 12);
+  await settle();
+  assert.equal(runs().length, 1, "read less than 60 s ago");
+  await m.openAgentMenu("gone");
+  await settle();
+  assert.equal(runs().length, 1, "a terminal that is gone reads none");
 });
 
 test("SPACE PRS: an Orchestrator's agents count for its row: all of them in the Orchestrator space, else those of its space", async () => {
   const m = fixture();
-  m.prs = [{ repo: "owner/server", branch: "feature/a", number: 12, url: "https://github.com/owner/server/pull/12" },
-    { repo: "owner/portal", branch: "feature/b", number: 7, url: "https://github.com/owner/portal/pull/7" }];
+  m.cache = { prs: [{ repo: "owner/server", branch: "feature/a", state: "OPEN", number: 12, url: "https://github.com/owner/server/pull/12" },
+    { repo: "owner/portal", branch: "feature/b", state: "OPEN", number: 7, url: "https://github.com/owner/portal/pull/7" }] };
   const numbers = async (space) => [...(await m.spaceActions(space)).prs.map((x) => x.number)];
   assert.deepEqual(await numbers("home"), [7, 12]);
   m.panes[0].tab = "server";
@@ -165,12 +191,12 @@ test("SPACE PRS: an Orchestrator's agents count for its row: all of them in the 
   assert.deepEqual(await numbers("other"), [7]);
 });
 
-test("SPACE PRS: a space row lists its branches' PRs (live and cached), once each, opening their URL", async () => {
+test("SPACE PRS: a space row lists its branches' PRs, once each, opening their URL", async () => {
   const m = fixture();
   const server = (n) => `https://github.com/owner/server/pull/${n}`, portal = (n) => `https://github.com/owner/portal/pull/${n}`;
-  m.prs = [{ repo: "owner/server", branch: "feature/a", number: 12, title: "Server PR", url: server(12) },
-    { repo: "owner/server", branch: "feature/other", number: 99, title: "Not ours", url: server(99) }];
-  m.cache = { prs: [{ repo: "Owner/Server", branch: "feature/a", state: "OPEN", number: 12, title: "Server PR", url: server(12) },
+  m.cache = { prs: [{ repo: "owner/server", branch: "feature/a", state: "OPEN", number: 12, title: "Server PR", url: server(12) },
+    { repo: "Owner/Server", branch: "feature/a", state: "OPEN", number: 12, title: "Server PR", url: server(12) },
+    { repo: "owner/server", branch: "feature/other", state: "OPEN", number: 99, title: "Not ours", url: server(99) },
     { repo: "owner/portal", branch: "feature/b", state: "MERGED", number: 7, title: "Portal PR", url: portal(7) },
     { repo: "owner/portal", branch: "release", state: "OPEN", number: 8, title: "Deploy", url: portal(8) }] };
   await m.warm();
@@ -182,24 +208,25 @@ test("SPACE PRS: a space row lists its branches' PRs (live and cached), once eac
   assert.deepEqual(JSON.parse(JSON.stringify(m.calls.at(-1))), { command: "open", args: [portal(7)] });
   assert.equal(m.items(actions).findIndex((x) => x.key === "pr-0"), m.items(actions).findIndex((x) => x.key === "link-1") + 1);
   // One repo: no repo prefix; a PR with no title reads "PR #n".
-  m.prs = null; m.now += 3000;
+  m.now += 3000;
   m.cache = { prs: [{ repo: "owner/server", branch: "feature/a", state: "MERGED", number: 3, url: server(3) }] };
   assert.deepEqual([...m.items(await m.spaceActions("task")).filter((x) => x.key.startsWith("pr-")).map((x) => x.label)], ["PR #3"]);
-  // An agent row keeps its single "Open PR #n" item (the PR panel); a non-GitHub link is never an item.
-  m.prs = [{ repo: "owner/server", branch: "feature/a", number: 12, title: "Server PR", url: server(12) }];
+  // An agent row keeps its single "Open PR #n" item; a non-GitHub link is never an item.
+  m.now += 3000;
+  m.cache = { prs: [{ repo: "owner/server", branch: "feature/a", state: "OPEN", number: 12, title: "Server PR", url: server(12) }] };
   const agent = await m.actions();
   assert.equal(agent.prs.length, 0);
   assert.deepEqual([...m.items(agent).filter((x) => x.key.startsWith("pr")).map((x) => x.key)], ["pr"]);
-  m.prs = null; m.now += 3000;
+  m.now += 3000;
   m.cache = { prs: [{ repo: "owner/server", branch: "feature/a", state: "OPEN", number: 4, url: "https://evil.example/pull/4" }] };
   assert.equal((await m.spaceActions("task")).prs.length, 0);
   // A protected branch (Settings workflow values) brings no PR.
   m.branches["/w/server-1"] = "release"; m.branches["/w/portal-1"] = "main"; m.now += 3000;
-  m.prs = [{ repo: "owner/server", branch: "release", number: 30, title: "Deploy", url: server(30) }];
-  m.cache = { prs: [{ repo: "owner/portal", branch: "main", state: "MERGED", number: 31, url: portal(31) }] };
+  m.cache = { prs: [{ repo: "owner/server", branch: "release", state: "OPEN", number: 30, title: "Deploy", url: server(30) },
+    { repo: "owner/portal", branch: "main", state: "MERGED", number: 31, url: portal(31) }] };
   assert.equal((await m.spaceActions("task")).prs.length, 0);
   // The menu does not scroll: at most 5 PRs, open ones first, then the newest.
-  m.branches["/w/server-1"] = "feature/a"; m.now += 3000; m.prs = null;
+  m.branches["/w/server-1"] = "feature/a"; m.now += 3000;
   m.cache = { prs: [1, 2, 3, 4, 5, 6, 7].map((n) => ({ repo: "owner/server", branch: "feature/a", state: n === 1 ? "OPEN" : "MERGED", number: n, url: server(n) })) };
   assert.deepEqual(JSON.parse(JSON.stringify((await m.spaceActions("task")).prs.map((x) => x.number))), [1, 4, 5, 6, 7]);
 });
@@ -209,16 +236,14 @@ test("SPACE PRS: opening a space menu reads its branches' PRs in the background 
   const server = (n) => `https://github.com/owner/server/pull/${n}`;
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   const runs = () => m.calls.filter((c) => c.command === "python3" && String(c.args[0]).endsWith("/bin/space-prs.py"));
-  m.accounts = { owner: "me" };
   m.prsReply = { code: 0, stdout: JSON.stringify({ prs: [{ repo: "owner/server", branch: "feature/a", state: "MERGED", number: 3, title: "Done", url: server(3) },
     { repo: "owner/server", branch: "feature/other", state: "MERGED", number: 4, url: server(4) }], failed: ["owner/portal"] }) };
   assert.equal((await m.openSpaceMenu("task")).prs.length, 0, "a menu never waits on gh");
   await settle(); await settle();
   assert.equal(runs().length, 1);
-  const [script, , branches, , accounts] = runs()[0].args;
+  const [script, , branches] = runs()[0].args;
   assert.equal(script, "/w/herdr/bin/space-prs.py");
   assert.deepEqual(JSON.parse(branches).map((b) => `${b.repo}:${b.branch}`).sort(), ["owner/portal:feature/b", "owner/server:feature/a"]);
-  assert.deepEqual(JSON.parse(accounts), { owner: "me" });
   // Only the branches asked for; a failed repo gets no read time (asked again once 60 s passed).
   assert.equal(m.writes.length, 1);
   assert.equal(m.writes[0].expected, null);
@@ -303,6 +328,35 @@ test("a hover locates only the row's own terminal (the branch line)", async () =
   m.h.want("agent:orc", ["orc"], ["--terminal", "orc"], m.cx);
   await m.flush();
   assert.deepEqual(Object.keys(m.h.where), ["orc"]);
+});
+
+test("SPACE PRS: a branch whose own read failed keeps its last PR and counts as not read", async () => {
+  const m = fixture(), url = "https://github.com/owner/server/pull/9";
+  m.cache = { prs: [{ repo: "owner/server", branch: "feature/a", state: "OPEN", number: 9, url }], read: { "owner/server:feature/a": m.now - 70000 } };
+  m.prsReply = { code: 0, stdout: JSON.stringify({ prs: [], failed: ["owner/server:feature/a"] }) };
+  await m.openSpaceMenu("task");
+  for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(m.cache.read, { "owner/server:feature/a": m.now - 70000, "owner/portal:feature/b": m.now });
+  m.now += 3000;
+  assert.equal((await m.actions()).pr?.number, 9);
+});
+
+test("SPACE PRS: a menu opened during a read gets the next one; a terminal on another machine has none", async () => {
+  const m = fixture(), waiting = [];
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const asked = () => m.calls.filter((c) => c.command === "python3").map((c) => JSON.parse(c.args[2]).map((b) => b.branch));
+  Object.defineProperty(m, "prsReply", { get: () => new Promise((resolve) => waiting.push(() => resolve({ code: 0, stdout: '{"prs": [], "failed": []}' }))) });
+  await m.openAgentMenu("server"); await m.openAgentMenu("portal"); await m.openAgentMenu("server");
+  assert.deepEqual(asked(), [["feature/a"]]);
+  waiting.shift()(); await settle(); await settle();
+  assert.deepEqual(asked(), [["feature/a"], ["feature/b"]]);
+  waiting.shift()(); await settle(); await settle();
+  assert.equal(asked().length, 2);
+  m.now += 120000;
+  m.panes.push({ ...m.panes[1], terminal: "box/server" });
+  m.terminals.push({ address: "box/server", state: "live" });
+  assert.equal((await m.openAgentMenu("box/server")).pr, null);
+  assert.equal(asked().length, 2);
 });
 
 test("failed summaries use a cooldown while the branch line stays usable", async () => {

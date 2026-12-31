@@ -19,7 +19,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, readTextFile, writeTextFile, props, closeOverlay, theme, settings, spaces, panes, shared, setShared, run } from "herdr";
-import { READ, STATUS, parseStatus, joinFilesZ, reviewFilesArgs } from "./git.js";
+import { READ, STATUS, parseStatus, joinFilesZ, reviewFilesArgs, objectId } from "./git.js";
 import { INTEGRATION_BRANCHES, ORC_HOMES, ORC_SPACES, refreshSettings, providerJson } from "./settings.js"; // the Settings Orchestrator folder
 import { pendingOrigin, LONG } from "./push.js";
 import { makeJob, pushJob, queueJob, runJob, watchJob, unwatchJob, failJob } from "./push-runner.js"; // PUSH RUNNER
@@ -56,9 +56,9 @@ const BRANCH = /^(?!-)[A-Za-z0-9._/-]+$/;
 // FETCH (Review): the shown project's `git fetch` with no prompt (as Manygit's fetch did), with the gh account the
 // remote URL names (GIT ACCOUNT OF THE URL).
 export const FETCH = ["GCM_INTERACTIVE=0", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "git", ...GH_URL_USER, "fetch", "--quiet"];
-const objectId = (s) => typeof s === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
 const trimSlash = (p) => String(p).replace(/\/+$/, "") || "/";
 const inside = (path, dir) => path === dir || path.startsWith(`${dir}/`);
+const working = (label, color) => h_flex().gap(6).items_center().child(spinner("git-graph", 12, color)).child(label);
 
 // The folders a space's projects may live in: the folders the provider's `space-info` names first (their order), then
 // the live folders of the terminals in its tabs. info: `space-info`'s answer ({ folders: [{ path, target }] }) or null.
@@ -83,69 +83,71 @@ export async function loadProject(root, source, git) {
 
 // PUSH (Review): the Git panel's Push rule (named branch, an origin remote, uncommitted files or
 // unpushed commits) and the ctx runPush (push.js) takes.
-// dirty: the number of uncommitted entries (`git status`).
-export async function pushSpec(root, branch, head, dirty, git) {
-  const remotes = await git(["remote"], root).then((r) => (r.code === 0 ? r.stdout.split("\n").map((x) => x.trim()).filter(Boolean) : []));
-  const current = branch && branch !== "HEAD" ? branch : null;
-  const ahead = current ? await pendingOrigin((args) => git(args, root), current, head, { root }).catch(() => 0) : 0;
-  return { ctx: { root, on: null, current, head, branches: [], remotes }, dirty, enabled: Boolean(head && current && remotes.includes("origin") && (dirty || ahead)) };
+// changes: the number of uncommitted entries (`git status`), or its promise.
+export async function pushSpec(root, branch, head, changes, git) {
+  const current = namedBranch(branch);
+  const [origin, ahead, dirty] = await Promise.all([
+    git(["remote"], root).then((r) => r.code === 0 && r.stdout.split("\n").some((x) => x.trim() === "origin")),
+    current ? pendingOrigin((args) => git(args, root), current, head, { root }).catch(() => 0) : 0, changes]);
+  return { ctx: { root, on: null, current, head }, dirty, enabled: Boolean(head && current && origin && (dirty || ahead)) };
 }
+
+const namedBranch = (branch) => (branch && branch !== "HEAD" ? branch : null);
+
+// Always a spec, so the tab always shows Push (off when there is nothing it may push: in branch mode, no commits ahead of
+// origin/<branch>).
+const projectPush = (root, branch, head, changes, git) => pushSpec(root, branch, head, changes, git)
+  .catch(() => ({ ctx: { root, on: null, current: namedBranch(branch), head }, enabled: false }));
 
 async function readProject(root, source, git) {
   const out = async (args) => { const r = await git(args, root); return r.code === 0 ? r.stdout.trim() : null; };
   const label = root.split("/").pop();
-  const head = await out(["rev-parse", "-q", "--verify", "HEAD^{commit}"]);
+  const [head, branch = ""] = (await out(["rev-parse", "HEAD^{commit}", "--abbrev-ref", "HEAD"]))?.split("\n") ?? [];
   if (!objectId(head)) return readUnborn(root, label, git, out);
-  const branch = (await out(["rev-parse", "--abbrev-ref", "HEAD"])) ?? "";
   const list = async (base) => {
     const args = reviewFilesArgs(base);
     const [status, numstat] = await Promise.all([git(args.status, root), git(args.numstat, root)]);
     if (status.code !== 0 || numstat.code !== 0) return { error: (status.stderr || numstat.stderr || "git diff failed").trim() };
     return { files: joinFilesZ(status.stdout, numstat.stdout) };
   };
-  const [changed, untracked] = await Promise.all([list(head), git(STATUS, root)]);
+  const status = git(STATUS, root).then((r) => (r.code === 0 ? parseStatus(r.stdout) : []));
+  const pushed = projectPush(root, branch, head, status.then((entries) => entries.length), git);
+  const [changed, entries] = await Promise.all([list(head), status]);
   if (changed.error) return { root, label, branch, head, base: head, files: [], more: 0, error: changed.error };
-  const entries = untracked.code === 0 ? parseStatus(untracked.stdout) : [];
   let files = changed.files, base = head, mode = "uncommitted", target = null, heading = "Uncommitted changes";
   const seen = new Set(files.map((f) => f.path));
   for (const f of entries) if (f.untracked && !seen.has(f.path)) files.push({ path: f.path, status: "A", add: 0, del: 0, untracked: true });
   if (!files.length) {
     // No uncommitted files: the branch's diff against its origin target.
+    let found = null;
     for (const b of [...new Set([source, ...(INTEGRATION_BRANCHES ?? []), "main", "master"])]) {
       if (!b || !BRANCH.test(b) || b.includes("..")) continue;
-      if (objectId(await out(["rev-parse", "-q", "--verify", `refs/remotes/origin/${b}^{commit}`]))) { target = b; break; }
+      const r = await git(["merge-base", "HEAD", `refs/remotes/origin/${b}`], root);
+      if (r.code === 0 || r.code === 1) { target = b; found = r.stdout.trim(); break; }
     }
-    const found = target ? await out(["merge-base", "HEAD", `refs/remotes/origin/${target}`]) : null;
     if (objectId(found)) {
       const committed = await list(found);
       if (committed.error) return { root, label, branch, head, base: head, target, files: [], more: 0, error: committed.error };
       files = committed.files;
       base = found;
       mode = "branch";
-      heading = `Diff from ${branch && branch !== "HEAD" ? branch : head.slice(0, 8)} to origin/${target}`;
+      heading = `Diff from ${namedBranch(branch) ?? head.slice(0, 8)} to origin/${target}`;
     }
   }
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  // Always a spec, so the tab always shows Push (off when there is nothing it may push: in branch mode, no commits ahead
-  // of origin/<branch>).
-  const push = await pushSpec(root, branch, head, entries.length, git)
-    .catch(() => ({ ctx: { root, on: null, current: branch && branch !== "HEAD" ? branch : null, head, branches: [], remotes: [] }, enabled: false }));
-  return { root, label, branch, head, base, mode, target, heading, push, files: files.slice(0, MAX_FILES), more: Math.max(0, files.length - MAX_FILES) };
+  return { root, label, branch, head, base, mode, target, heading, push: await pushed, files: files.slice(0, MAX_FILES), more: Math.max(0, files.length - MAX_FILES) };
 }
 
 // NO COMMITS YET: a repo with no commit (an unborn branch) lists every file of its working
 // tree (untracked and staged; one staged, then deleted, is gone), each shown whole; Push stays off until the first commit.
 // A status that fails keeps the message.
 async function readUnborn(root, label, git, out) {
-  const branch = (await out(["symbolic-ref", "--quiet", "--short", "HEAD"])) ?? "";
-  const status = await git(STATUS, root);
+  const [branch, status] = await Promise.all([out(["symbolic-ref", "--quiet", "--short", "HEAD"]).then((b) => b ?? ""), git(STATUS, root)]);
   if (status.code !== 0) return { root, label, branch, head: null, files: [], more: 0, error: "No commits yet" };
   const files = parseStatus(status.stdout).filter((f) => f.status !== "D")
     .map((f) => ({ path: f.path, status: "A", add: 0, del: 0, untracked: true }));
-  const push = await pushSpec(root, branch, null, files.length, git)
-    .catch(() => ({ ctx: { root, on: null, current: branch || null, head: null, branches: [], remotes: [] }, enabled: false }));
-  return { root, label, branch, head: null, base: null, mode: "uncommitted", target: null, heading: "No commits yet", push,
-    files: files.slice(0, MAX_FILES), more: Math.max(0, files.length - MAX_FILES) };
+  return { root, label, branch, head: null, base: null, mode: "uncommitted", target: null, heading: "No commits yet",
+    push: await projectPush(root, branch, null, files.length, git), files: files.slice(0, MAX_FILES), more: Math.max(0, files.length - MAX_FILES) };
 }
 
 // The projects of a space: one per git top, the Orchestrator folder left out of any space but an Orchestrator space
@@ -155,10 +157,9 @@ export async function reviewProjects(space, ps, info, git, homes, orcSpaces = []
   const skip = (Array.isArray(homes) ? homes : [homes]).filter(Boolean).map(trimSlash);
   const orcSpace = orcSpaces.includes(String(space?.name ?? "").toLowerCase());
   const { folders, sources } = reviewFolders(space, ps, info);
-  const tops = new Map();
-  for (const folder of folders) {
-    const r = await git(["rev-parse", "--show-toplevel"], folder).catch(() => null);
-    const top = r?.code === 0 ? trimSlash(r.stdout.trim()) : null;
+  const tops = new Map(), found = await Promise.all(folders.map((folder) => git(["rev-parse", "--show-toplevel"], folder).catch(() => null)));
+  for (const [i, folder] of folders.entries()) {
+    const r = found[i], top = r?.code === 0 ? trimSlash(r.stdout.trim()) : null;
     if (!top || tops.has(top)) continue;
     if (!orcSpace && skip.some((h) => inside(top, h))) continue;
     tops.set(top, sources.get(top) ?? sources.get(folder) ?? null);
@@ -182,7 +183,7 @@ export class ReviewDialog {
     this.state = "loading";
     this.projects = [];
     this.views = new Map(); // tab index -> its embedded DiffDialog
-    this.spin = new SpinPool(cx, 1); // its own pool: the Push spinner of a tab with no diff dialog
+    this.spin = new SpinPool(cx, 2); // its own pool: the footer's Fetch and Push spinners
     this.at = 0;
     this.gen = 0; // each load: an older load's result is dropped
     this.space = this.spec.space ?? null;
@@ -224,8 +225,11 @@ export class ReviewDialog {
       watch(cx);
       cx.timer.every(PANEL_WATCH_MS, watch);
     }
+    // A lock left by a cut-off Git action ends by its lease alone (no shared write): look again.
+    cx.timer.every(5000, (cx) => { if (!this.closed && this.shownLock && !operationBusy(this.shownLock)) { this.shownLock = null; cx.notify(); } });
     cx.timer.every(40, (cx) => {
       if (this.closed) return;
+      this.followPushes(cx);
       if (this.parts) {
         for (let n = this.queue.length; n > 0 && !this.closed; n--) this.queue.shift()(cx);
         if (this.dirty) { this.dirty = false; cx.notify(); }
@@ -257,27 +261,10 @@ export class ReviewDialog {
       if (q && q.at === null && this.state === "ready") q.at = this.at;
       if (q && Date.now() > q.until) this.pushQueued = null;
       else if (q && q.at !== null) {
-        const view = this.views.get(q.at), proj = this.projects[q.at], ctx = view?.spec.push?.ctx ?? proj?.push?.ctx;
-        if (q.at !== this.at || Date.now() > q.until || view?.pushing?.() || proj?.pushState?.busy) this.pushQueued = null;
-        else if (!(this.blocked(q.at) || (ctx && operationBusy(ctx)))) {
-          this.pushQueued = null;
-          if (view?.spec.push) view.push(cx);
-          else if (!view) this.pushBare(q.at, cx);
-        }
+        const ctx = this.projects[q.at]?.push?.ctx;
+        if (q.at !== this.at || this.pushing(q.at)) this.pushQueued = null;
+        else if (!(this.blocked(q.at) || (ctx && operationBusy(ctx)))) { this.pushQueued = null; this.push(q.at, cx); }
       }
-      // PUSH RUNNER: a tab's Push this copy follows at the tab (a bare tab's, or one started before it opened): its step
-      // label redraws, its end is handled once; a tab view that follows the same job handles the end itself.
-      this.projects.forEach((q, i) => {
-        const job = q.job;
-        if (!job || (job.pinned && job.home === this)) return;
-        if (job.state.busy) { if (job.rev !== q.jobRev) { q.jobRev = job.rev; cx.notify(); } return; }
-        if (this.views.get(i)?.job === job) this.dropJob(q);
-        else this.bareEnded(i, q, job, cx);
-      });
-      // A re-read held back by a running Push of that tab runs once it ends.
-      if (this.state === "ready") this.projects.forEach((q, i) => {
-        if (q.reloadPending && !q.reloading && !this.holdReload(i)) { q.reloadPending = false; cx.spawn(async (cx) => this.reload(i, cx)); }
-      });
     });
     if (!this.inPanel) this.load(this.spec.space, cx);
     // REVIEW CHAT: the dialog with a chat tells it what the user looks at (context.json in the chat's folder: the space's
@@ -381,7 +368,7 @@ export class ReviewDialog {
     (this.views.get(this.at)?.handle ?? this.handle).focus();
   }
 
-  // The project tab strip, with the expand / collapse button at its right end (the panel's × after it outside wide mode).
+  // The project tab strip, with the expand / collapse button at its right end (the panel's × after it).
   tabStrip(t) {
     const panel = this.inPanel;
     const carry = () => carryView("review", { root: this.projects[this.at]?.root ?? null });
@@ -410,8 +397,7 @@ export class ReviewDialog {
   // The foot part: the shown tab's buttons (its diff footer, or Fetch / Push of a tab with no diff).
   footPart(t) {
     const p = this.projects[this.at], view = this.views.get(this.at);
-    const file = view?.files?.[view.index];
-    const row = view ? (file && !view.spec.on ? view.footer(t) : null) : p && this.state === "ready" ? this.bareFooter(t, this.at) : null;
+    const row = view ? view.footer(t) : p && this.state === "ready" ? this.footer(t, this.at) : null;
     return v_flex().size_full().bg(t.popover).text_color(t.foreground).text_size(12.5)
       .child(row ?? h_flex().h(48).flex_none().border_t(1).border_color(t.border));
   }
@@ -422,7 +408,7 @@ export class ReviewDialog {
     const remote = spaces().find((s) => s.id === this.space)?.machine;
     const error = this.chatError ?? (remote ? "A remote space has no chat" : null);
     const busy = Boolean(this.chatStarting || this.chatReady);
-    const label = busy ? h_flex().gap(6).items_center().child(spinner("git-graph", 12, t.solid_foreground)).child("Starting chat…")
+    const label = busy ? working("Starting chat…", t.solid_foreground)
       : error ? "Try again" : "Start chat";
     return v_flex().id("review-chat-card").size_full().p(16).gap(10).items_center().justify_center().bg(t.popover).text_color(t.foreground)
       .child(div().text_size(13).text_color(t.muted).child("Chat about this review"))
@@ -464,7 +450,7 @@ export class ReviewDialog {
       this.state = "ready";
       // PUSH RUNNER: a tab whose Push still runs (started before this copy opened) follows it, shown or not, so its end
       // reads the tab again.
-      this.projects.forEach((p, i) => { const live = p.push ? pushJob(p.push.ctx) : null; if (live) this.attachBare(i, p, live); });
+      this.projects.forEach((_p, i) => this.pickUp(i));
       // The project (and, after a re-open, the file and Diff / Edit mode) an expand, collapse or re-open handed over.
       const carried = this.spec.carry ?? takeCarry("review"), kept = carried ? this.projects.findIndex((p) => p.root === carried.root) : -1;
       this.spec.carry = null;
@@ -492,12 +478,11 @@ export class ReviewDialog {
     if (!view && p.files.length) {
       view = new DiffDialog();
       const at = this.at;
-      view.init(cx, { passive: this.inPanel && !this.hasFocus(), inPanel: this.inPanel, key: `p${at}-`, root: p.root, on: null, head: p.head, commit: { hash: "*", parents: [], uncommitted: true, base: p.base },
-        files: p.files, index: 0, title: "Review", heading: p.heading ?? null, overlay: this.inPanel ? null : this.spec.overlay, push: p.push ?? null, embedded: true,
-        onPush: (cx, phase, pushed) => { if (phase === "end") this.dropJob(this.projects[at]); this.pushEvent(at, phase, pushed, cx); },
-        blocked: () => this.blocked(at), fetch: this.fetchSpec(at), seen: () => this.seenTab(at), held: () => this.anyPinned(), home: this,
-        chat: this.inPanel ? () => this.expandWithChat() : null, parts: this.parts, act: this.parts ? (fn) => this.queue.push(fn) : null });
-      this.views.set(this.at, view);
+      view.init(cx, { passive: this.inPanel && !this.hasFocus(), inPanel: this.inPanel, key: `p${at}-`, root: p.root, head: p.head, base: p.base,
+        files: p.files, index: 0, heading: p.heading, parts: this.parts, act: (fn) => this.act(fn),
+        footer: (t, wrap, edit) => this.footer(t, at, wrap, edit) });
+      this.views.set(at, view);
+      this.pickUp(at);
     }
     // PANEL VIEWS: the contained copy keeps the keyboard where it is unless it already has it.
     if (!this.inPanel || this.hasFocus()) {
@@ -523,19 +508,9 @@ export class ReviewDialog {
     setShared(REVIEW_PANEL, next);
   }
 
-  // A tab's Push started or ended (its view's or the bare one): the flag says so; a pushed tab is read again, a failed
-  // one keeps its error (a held re-read is dropped).
-  pushEvent(at, phase, pushed, cx) {
-    if (this.closed) return;
-    this.beat();
-    if (phase !== "end") return;
-    if (pushed) cx.spawn(async (cx) => this.reload(at, cx));
-    else if (this.projects[at]) this.projects[at].reloadPending = false;
-  }
+  pushing(at) { return Boolean(this.projects[at]?.pushState?.busy); }
 
-  anyPushing() {
-    return [...(this.views?.values() ?? [])].some((v) => v.pushing?.()) || (this.projects ?? []).some((p) => p.pushState?.busy);
-  }
+  anyPushing() { return this.projects.some((p) => p.pushState?.busy); }
 
   // Push waits while its project is fetched or read again.
   blocked(at) {
@@ -543,18 +518,12 @@ export class ReviewDialog {
     return Boolean(p?.fetching || p?.reloading);
   }
 
-  // A re-read would drop a running Push's result: it waits for it.
-  holdReload(at) {
-    const view = this.views.get(at), p = this.projects[at];
-    return Boolean(view?.pushing?.() || p?.pushState?.busy);
-  }
-
   // PUSH RUNNER: a Push that runs in this copy itself (no runner), so closing the copy would stop it.
   anyPinned() {
     return this.pinnedJobs().length > 0;
   }
 
-  // The Pushes this copy runs itself (no runner), its tab views' included (also a re-read tab's old view's).
+  // The Pushes this copy runs itself (no runner).
   pinnedJobs() {
     return (this.projects ?? []).map((p) => p.push ? pushJob(p.push.ctx) : null).filter((j) => j?.pinned && j.home === this);
   }
@@ -564,8 +533,7 @@ export class ReviewDialog {
     return !this.closed && this.at === at && (!this.inPanel || copyShown("review"));
   }
 
-  attachBare(at, p, job) {
-    this.dropJob(p);
+  attach(at, p, job) {
     p.job = job;
     p.jobRev = job.rev;
     p.pushState = job.state;
@@ -574,49 +542,79 @@ export class ReviewDialog {
   }
 
   dropJob(p) {
-    if (p?.job) unwatchJob(p.job, p.seen);
-    if (p) p.job = null;
+    unwatchJob(p.job, p.seen);
+    p.job = null;
   }
 
-  // A bare tab's Push ended: a failed one keeps its error, and a commit made before the push failed moved HEAD, so the
-  // retry starts from it; a pushed tab is read again (pushEvent).
-  bareEnded(at, p, job, cx) {
-    if (p.job !== job) return;
+  pickUp(at) {
+    const p = this.projects[at], job = p.push && !p.job ? pushJob(p.push.ctx) : null;
+    if (job) this.attach(at, p, job);
+    return Boolean(job);
+  }
+
+  // PUSH RUNNER: a tab's Push that runs in the runner (this copy's, or one started before it opened) is followed here:
+  // its step label redraws, its end is handled once. A pinned job of this copy ends through runJob's onEnd instead.
+  followPushes(cx) {
+    this.projects.forEach((p, at) => {
+      const job = p.job;
+      // A Push another copy started after this tab's view was made (the contained Review and the dialog open together).
+      if (!job) { if (this.views.has(at) && this.pickUp(at)) cx.notify(); return; }
+      if (job.pinned && job.home === this) return;
+      if (job.state.busy) { if (job.rev !== p.jobRev) { p.jobRev = job.rev; cx.notify(); } return; }
+      this.pushEnded(at, p, job, cx);
+    });
+  }
+
+  // A tab's Push ended: a failed one keeps its error, and a commit made before the push failed moved HEAD, so the retry
+  // starts from it; a pushed tab is read again.
+  pushEnded(at, p, job, cx) {
     this.dropJob(p);
-    if (!job.pushed && job.after) p.push = { ...p.push, ctx: { ...p.push.ctx, head: job.after.head, current: job.after.current } };
-    this.pushEvent(at, "end", job.pushed, cx);
+    if (!job.pushed && job.after) p.push = { ...p.push, ctx: { ...job.after, space: this.space } };
+    this.beat();
+    if (job.pushed) cx.spawn(async (cx) => this.reload(at, cx));
     cx.notify();
   }
 
-  // Push of a tab with no diff dialog (no uncommitted files, but commits still to push): the dialog's Push flow
-  // (push.js runPush, run by the PUSH RUNNER), its state on the project.
-  pushBare(at, cx) {
+  // Push (push.js runPush, run by the PUSH RUNNER, push-runner.js): a pushed project is read again, a failed one stays
+  // with the error; a push origin refused as behind turns the button into "Merge origin and push", which runs runPush's
+  // reconcile (merge origin, then push). The dialog may close while the runner pushes; with no runner the Push runs in
+  // this copy, which then stays open until it ends.
+  push(at, cx) {
     const p = this.projects[at];
     if (!p?.push || this.closed) return;
-    const reconcile = p.pushState?.reconcile ?? null, ctx = { ...(reconcile ?? p.push.ctx) };
-    if (p.pushState?.busy || this.blocked(at) || !(p.push.enabled || reconcile) || operationBusy(ctx) || pushJob(ctx)) return;
+    const reconcile = p.pushState?.reconcile ?? null, ctx = reconcile ?? p.push.ctx;
+    if (this.blocked(at) || !(p.push.enabled || reconcile) || operationBusy(ctx) || pushJob(ctx)) return;
     const job = makeJob(ctx, Boolean(reconcile));
-    this.attachBare(at, p, job);
+    this.attach(at, p, job);
     const own = !queueJob(job); // first: the start's open flag says whether this copy now holds a Push
-    if (own) { job.owner = this; job.home = this; }
-    this.pushEvent(at, "start", false, cx);
-    if (own) runJob(job, cx, (cx, job) => this.bareEnded(at, p, job, cx));
+    if (own) job.home = this;
+    this.beat();
+    if (own) runJob(job, cx, (cx, job) => this.pushEnded(at, p, job, cx));
     cx.notify();
   }
 
-  pushBareButton(t, at) {
-    const p = this.projects[at], state = p.pushState, running = Boolean(state?.busy);
-    const busy = running || this.blocked(at) || operationBusy(p.push.ctx);
-    const reconcile = !busy && state?.reconcile;
-    const label = running ? state.label : busy ? "Working" : reconcile ? "Merge origin and push" : "Push";
-    const text = busy ? h_flex().gap(6).items_center().child(spinner("git-graph", 12, t.solid_foreground)).child(label) : label;
-    return agentButton(t, "review-push", text, true, this.act((cx) => this.pushBare(at, cx)), !(p.push.enabled || reconcile) || busy)
-      .tooltip(reconcile ? "origin moved: merge origin into this branch, then push" : "Stage all changes, generate a message, commit, and push to origin");
+  // The footer of tab `at`, Fetch and Push at its right, a Push or Fetch error at its left. A tab with files hands over
+  // its Edit button and whether the row wraps (diff-dialog.js).
+  footer(t, at, wrap = false, edit = null) {
+    const p = this.projects[at], push = p.pushState?.error, error = edit ? push ?? p.fetchError : p.fetchError ?? push;
+    return h_flex().id("review-footer").when(!wrap, (e) => e.h(48)).when(wrap, (e) => e.py(8).flex_wrap()).flex_none().px(14).gap(8).items_center().justify_end().border_t(1).border_color(t.border)
+      .when(Boolean(error), (e) => e.child(div().id("review-error").flex_1().min_w(0).truncate().text_size(11).text_color(t.ansi1).tooltip(error).child(error)))
+      .children([edit, this.inPanel ? this.chatButton(t) : null, this.fetchButton(t, at), this.pushButton(t, at)].filter(Boolean));
   }
 
-  // FETCH: the button right of Fork (diff-dialog.js) or beside a tab's message: state and action of project `at`.
-  fetchSpec(at) {
-    return { busy: () => Boolean(this.projects[at]?.fetching || this.projects[at]?.reloading), error: () => this.projects[at]?.fetchError ?? null, run: (cx) => this.fetch(at, cx) };
+  fetchButton(t, at) {
+    const { fetchError: failed } = this.projects[at], on = this.blocked(at);
+    return agentButton(t, "review-fetch", on ? working("Fetching", t.foreground) : "Fetch", false, this.act((cx) => this.fetch(at, cx)), on || this.pushing(at))
+      .tooltip(failed ? `Fetch failed: ${failed}` : "Fetch origin for this project");
+  }
+
+  pushButton(t, at) {
+    const { push, pushState: state } = this.projects[at], running = this.pushing(at);
+    const busy = Boolean(push) && (running || this.blocked(at) || operationBusy(push.ctx)), reconcile = !busy && state?.reconcile;
+    this.shownLock = busy && !running ? push.ctx : null;
+    const label = running ? state.label : busy ? "Working" : reconcile ? "Merge origin and push" : "Push";
+    return agentButton(t, "review-push", busy ? working(label, t.solid_foreground) : label, true, this.act((cx) => this.push(at, cx)), !(push?.enabled || reconcile) || busy)
+      .tooltip(!push ? "Nothing to push" : reconcile ? "origin moved: merge origin into this branch, then push" : "Stage all changes, generate a message, commit, and push to origin");
   }
 
   // `git fetch` in project `at` (under the repo's Git action lock), then the project is read again.
@@ -627,7 +625,7 @@ export class ReviewDialog {
     if (!p || p.fetching || p.reloading || this.closed || (opts.quiet && p.error)) return;
     const ctx = { root: p.root, on: null };
     if (operationBusy(ctx)) {
-      if (!opts.quiet) { p.fetchError = "A Git or PR action is already running for this repository"; cx.notify(); }
+      if (!opts.quiet) { p.fetchError = "A Git action is already running for this repository"; cx.notify(); }
       return;
     }
     if (opts.throttle) panelFetched.set(p.root, Date.now()); // counted only once it really runs
@@ -672,29 +670,25 @@ export class ReviewDialog {
   // view and its selection stay. While its Push runs the state is left to that push.
   async refreshPush(at, cx) {
     const p = this.projects[at];
-    const pushing = () => Boolean(this.views.get(at)?.pushing?.() || p?.pushState?.busy);
-    if (!p?.push || this.closed || pushing()) return;
+    if (!p?.push || this.closed || this.pushing(at)) return;
     const push = await pushSpec(p.root, p.branch, p.head, p.push.dirty ?? 0, this.git).catch(() => null);
-    if (!push || this.closed || this.projects[at] !== p || pushing()) return;
+    if (!push || this.closed || this.projects[at] !== p || this.pushing(at)) return;
     this.spaced(push);
     p.push = push;
-    const view = this.views.get(at);
-    if (view?.spec.push) view.spec.push = push;
     cx.notify();
   }
 
   // Project `at` read again (after its Push or Fetch): a new tab view, so its files and Push state are current.
   async reload(at, cx) {
     const old = this.projects[at];
-    if (!old || this.closed || old.reloading) return;
-    if (this.holdReload(at)) { old.reloadPending = true; return; }
+    if (!old || this.closed || old.reloading || old.job) return;
     old.reloading = true; // Push waits (blocked) until the new view is in
     cx.notify();
     const fresh = await loadProject(old.root, old.source, this.git)
       .catch((e) => ({ ...old, files: [], more: 0, push: null, pushState: null, reloading: false, error: String(e?.message ?? e) }));
     old.reloading = false;
     if (this.closed || this.projects[at] !== old) return;
-    if (this.holdReload(at)) { old.reloadPending = true; cx.notify(); return; }
+    if (old.job) { cx.notify(); return; }
     this.spaced(fresh.push);
     this.projects[at] = fresh;
     this.views.get(at)?.close();
@@ -723,9 +717,7 @@ export class ReviewDialog {
   outside(e) {
     if (this.inPanel) return; // PANEL VIEWS: the panel card closes by panelRoot's own outside press
     if (this.parts && this.inDialog(e)) return;
-    const view = this.views.get(this.at);
-    if (view) view.outside();
-    else if (!this.closed && !this.anyPinned()) closeOverlay(this.spec.overlay);
+    if (!this.closed && !this.anyPinned()) closeOverlay(this.spec.overlay);
   }
 
   // REVIEW CHAT IN THE DIALOG: a press in the head, the foot, the chat or its card is inside the dialog; only a press
@@ -743,12 +735,12 @@ export class ReviewDialog {
   }
 
   // The shown tab's dialog takes every other key, also when the focus sits here (a press on the tab strip): its own
-  // keyDown stops the keys it handles, so a key that bubbled up from it is passed on harmlessly.
+  // keyDown stops the keys it handles, so a key that bubbled up from it is passed on harmlessly. Esc it leaves closes.
   keyDown(e, cx) {
-    const m = e.modifiers ?? {}, view = this.views.get(this.at);
+    const m = e.modifiers ?? {};
     if (m.control && !m.platform && e.key === "]") this.show(this.at + 1, cx);
     else if (m.control && !m.platform && e.key === "[") this.show(this.at - 1, cx);
-    else if (view) { view.keyDown(e, cx); return; }
+    else if (this.views.get(this.at)?.keyDown(e, cx)) return;
     else if (e.key === "escape") { if (!this.inPanel && !this.anyPinned()) closeOverlay(this.spec.overlay); }
     else return;
     cx.stop_propagation();
@@ -776,20 +768,10 @@ export class ReviewDialog {
       .child(v_flex().id("review-empty").flex_1().min_h(0).p(16).gap(6).items_center().justify_center()
         .child(div().text_size(13).text_color(failed ? t.ansi1 : t.muted).child(text))
         .when(Boolean(detail), (e) => e.child(div().text_size(11.5).text_color(t.dim).child(detail))))
-      .when(!this.parts, (e) => e.child(this.bareFooter(t, at)));
+      .when(!this.parts, (e) => e.child(this.footer(t, at)));
   }
 
-  bareFooter(t, at) {
-    const p = this.projects[at], busy = Boolean(p?.fetching), error = p?.fetchError ?? p?.pushState?.error;
-    return h_flex().id("review-footer").h(48).flex_none().px(14).gap(8).items_center().justify_end().border_t(1).border_color(t.border)
-      .when(Boolean(error), (e) => e.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.ansi1).tooltip(error).child(error)))
-      .when(this.inPanel, (e) => e.child(this.chatButton(t))) // REVIEW CHAT
-      .child(agentButton(t, "review-fetch", busy ? h_flex().gap(6).items_center().child(spinner("git-graph", 12, t.foreground)).child("Fetching") : "Fetch",
-        false, this.act((cx) => this.fetch(at, cx)), busy || Boolean(p?.pushState?.busy)).tooltip("Fetch origin for this project"))
-      .child(p?.push ? this.pushBareButton(t, at) : agentButton(t, "review-push", "Push", true, () => {}, true).tooltip("Nothing to push"));
-  }
-
-  // REVIEW CHAT: the contained copy's Chat (the diff dialog's footer has the same one).
+  // REVIEW CHAT: the contained copy's Chat: it expands to the dialog, where the space's chat shows beside or below the diff.
   chatButton(t) {
     return agentButton(t, "review-chat", "Chat", false, () => this.expandWithChat())
       .tooltip("Ask about the code or send instructions to the Orchestrator: the Review dialog with its chat");

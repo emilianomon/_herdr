@@ -591,71 +591,9 @@ def require_placement(address, location, deadline=None):
 
 def resolve_report(src):
     original = src.get("parent")
-    if original and any(t["address"] == original for t in live_terminals()):
-        return original, None
-    address, seen, evidence = original, set(), []
-    previous = None
-    try:
-        for _ in range(32):
-            if not isinstance(address, str) or not re.fullmatch(r"t[a-z0-9]+", address) or address in seen:
-                raise ValueError("missing parent address or cyclic successor chain")
-            seen.add(address)
-            record_path = OUT / f"{address}.json"
-            record = json.loads(record_path.read_text())
-            if not isinstance(record, dict) or record.get("address") != address:
-                raise ValueError("transfer record has a conflicting source")
-            successor = record.get("new_address")
-            if (record.get("step") != "done" or record.get("mode") != "orchestrator"
-                    or not isinstance(successor, str) or not re.fullmatch(r"t[a-z0-9]+", successor)
-                    or successor in seen):
-                raise ValueError("no completed Orchestrator replacement")
-            metadata_path = Path(record["handoff"]).resolve()
-            metadata_path.relative_to(HANDOFFS.resolve())
-            metadata = json.loads(metadata_path.read_text())
-            old = metadata["source"]
-            started, captured, updated = record["started"], metadata["captured_at"], record["updated"]
-            if not 0 < started <= captured <= updated < float("inf"):
-                raise ValueError("invalid transfer timestamps")
-            if (old["address"] != address or not is_orchestrator_dir(old["cwd"])
-                    or not isinstance(old["created_ms"], int) or old["created_ms"] > started * 1000
-                    or not record.get("tab_id") or not record.get("space_id")
-                    or any(record[key] != metadata[key] for key in ("tab_id", "space_id"))):
-                raise ValueError("capture metadata does not match the replacement")
-            if previous and not previous["started"] * 1000 <= old["created_ms"] <= previous["updated"] * 1000:
-                raise ValueError("replacement chain has a conflicting terminal identity")
-            if not evidence and not any(
-                    child.get("address") == src["address"] and child.get("parent") == original
-                    and child.get("cwd") == src.get("cwd") and child.get("name") == src.get("name")
-                    for child in metadata["children"]):
-                raise ValueError("parent capture does not identify this worker")
-            evidence.append({"source": address, "successor": successor,
-                             "record": str(record_path), "metadata": str(metadata_path)})
-            terminal = get(successor)
-            if terminal and terminal.get("state") == "live":
-                placement = location_of(successor)
-                if (terminal.get("address") != successor or not foreground_harness(terminal)
-                        or not is_orchestrator_dir(terminal.get("cwd", ""))
-                        or not isinstance(terminal.get("created_ms"), int)
-                        or not started * 1000 <= terminal["created_ms"] <= updated * 1000
-                        or any(placement.get(key) != record[key] for key in ("tab_id", "space_id"))):
-                    raise ValueError("live successor does not match the saved Orchestrator")
-                identity = json.loads(json.dumps({key: terminal.get(key)
-                                                for key in ("address", "created_ms", "cwd", "foreground")}))
-                return successor, {"original_parent": original, "report": successor, "evidence": evidence,
-                                   "successor_identity": identity,
-                                   "successor_location": {key: placement[key] for key in ("tab_id", "space_id")}}
-            address, previous = successor, record
-        raise ValueError("successor chain exceeds 32 replacements")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        raise Fail(f"worker has no live original parent {original}; cannot verify its successor: {error}",
-                   "parent_resolution_failed") from None
-
-
-def require_report(src, resolution):
-    if resolution:
-        _, current = resolve_report(src)
-        if current != resolution:
-            raise Fail("reporting successor changed; handoff stopped", "reporting_successor_changed")
+    if not original or all(t["address"] != original for t in live_terminals()):
+        raise Fail(f"worker has no live original parent {original}", "parent_resolution_failed")
+    return original
 
 
 def default_target(cur):
@@ -749,7 +687,6 @@ def finish(a, src, run, record):
         require_identity(original, location)
     children = facts.get("children", [])
     require_child_links(children)
-    require_report(original, facts.get("parent_resolution"))
     if phase in ("preflight", "capture", "stop") and foreground_harness(src) == record.get("source_harness"):
         if src["foreground"]["pid"] != record.get("source_pid"):
             raise Fail("source process changed since the failed handoff")
@@ -790,7 +727,6 @@ def finish(a, src, run, record):
             run.log(warning)
     require_target(original, location, run)
     require_child_links(children)
-    require_report(original, facts.get("parent_resolution"))
     if not record.get("fresh") and delivery != "confirmed":
         prompt = Path(record["prompt"]).read_text().strip()
         if log and log not in prompt:
@@ -831,11 +767,8 @@ def transfer(a, src, run):
     extra = Path(a.handoff).resolve() if a.handoff else None
     if extra and (not extra.is_file() or not extra.stat().st_size):
         raise Fail(f"extra context {extra} is missing or empty")
-    report, resolution = (None, None) if orc else resolve_report(src)
-    warnings = ([f"Explicit reports go to {report}; native parent {src.get('parent')} is unchanged. "
-                 "Native child notifications, sidebar ownership and hc wait --children are not repaired."]
-                if resolution else [])
-    run.data.update(original_parent=src.get("parent"), report=report, parent_resolution=resolution, warnings=warnings)
+    report = None if orc else resolve_report(src)
+    run.data["report"] = report
     command = template_cmd(to)
     worker_brief = ""
     if not orc:
@@ -846,18 +779,13 @@ def transfer(a, src, run):
             raise Fail("target worker template has no rules")
     children = child_links(address)
     if sid is None:
-        return fresh_transfer(a, src, run, cur, to, command, location, children, report, resolution, warnings,
-                              orc, slug, clone, extra)
+        return fresh_transfer(a, src, run, cur, to, command, location, children, report, orc, slug, clone, extra)
     if not orc:
         worker_brief = (template[2].strip() + "\n\nMode: PLAN\n" + worker_brief_of(slug, clone["repo"])
                         + f"\nFolder: {cwd}. Orchestrator: {report}. Report with: hc send {report} \"<one line, at most 300 characters; longer results in your report file, its path at the end>\".")
-    if warnings:
-        worker_brief += "\n" + " ".join(warnings)
     if a.dry_run:
         run.log(f"capture {source}; switch {address} from {cur} to {to} in its existing pane "
                 f"{location['pane']} and tab {location['tab_id']}; preserve all parent and child links")
-        if warnings:
-            run.log(" ".join(warnings))
         return
     bundle = run.bundle()
     history, metadata = bundle / "history.jsonl", bundle / "metadata.json"
@@ -871,7 +799,7 @@ def transfer(a, src, run):
     facts = {"source": src, "source_harness": cur, "session": sid, "source_history": str(source),
              "history": str(history), "captured_at": time.time(), "task": slug, "clone": clone,
              "branch": git(cwd, "branch", "--show-current"), "report": report, "children": children,
-             "original_parent": src.get("parent"), "parent_resolution": resolution, "warnings": warnings,
+             "original_parent": src.get("parent"),
              "extra_context": str(bundle / "extra-context.txt") if extra else None, **location}
     metadata.write_text(json.dumps(facts, indent=2) + "\n")
     prompt = continuation_prompt(name, history, metadata)
@@ -881,7 +809,6 @@ def transfer(a, src, run):
         prompt = worker_brief + "\n\n" + prompt
     prompt_path.write_text(prompt + "\n")
     require_identity(src, location)
-    require_report(src, resolution)
     run.step("stop", f"stopping {cur} inside {address}; preserving the terminal")
     recover_shell(src, cur, sid, location)
     copy_history(source, history)
@@ -892,23 +819,20 @@ def transfer(a, src, run):
     run.step("plan", f"verifying {address}'s plan mode")
     verify_plan(address, to)
     require_target(src, location, run)
-    require_report(src, resolution)
     deliver(run, address, prompt)
     require_target(src, location, run)
     require_child_links(children)
     run.step("done", f"{name} ({LABEL[to]}) is planning unfinished work in the same terminal; "
-             "pane, tab and child connections preserved" + (". " + " ".join(warnings) if warnings else ""),
-             warnings=warnings)
+             "pane, tab and child connections preserved")
 
 
-def fresh_transfer(a, src, run, cur, to, command, location, children, report, resolution, warnings, orc, slug, clone,
-                   extra):
+def fresh_transfer(a, src, run, cur, to, command, location, children, report, orc, slug, clone, extra):
     """A source with no session yet (e.g. an idle worker): no history to carry and no prompt. Stop it, start the
     target in plan mode in the same terminal and leave it idle; its own idle brief gets the target's rules."""
     name, address = src.get("name") or src["address"], src["address"]
     brief, brief_text, skipped = (None, None, None) if orc or not src.get("name") else fresh_brief(src, cur, to)
-    warnings = warnings + [w for w in (skipped, f"extra context {extra} is kept in the bundle; no prompt is sent"
-                                       if extra else None) if w]
+    warnings = [w for w in (skipped, f"extra context {extra} is kept in the bundle; no prompt is sent"
+                            if extra else None) if w]
     after = f"its idle brief {brief} now has the {LABEL[to]} rules" if brief else "no prompt sent"
     if a.dry_run:
         run.log(f"fresh start (no session yet): switch {address} from {cur} to {to} in its existing pane "
@@ -927,12 +851,11 @@ def fresh_transfer(a, src, run, cur, to, command, location, children, report, re
                                     "captured_at": time.time(), "task": slug, "clone": clone,
                                     "branch": git(src["cwd"], "branch", "--show-current"), "report": report,
                                     "children": children, "original_parent": src.get("parent"),
-                                    "parent_resolution": resolution, "warnings": warnings,
+                                    "warnings": warnings,
                                     "brief": str(brief) if brief else None,
                                     "extra_context": str(bundle / "extra-context.txt") if extra else None,
                                     **location}, indent=2) + "\n")
     require_identity(src, location)
-    require_report(src, resolution)
     run.step("stop", f"stopping {cur} inside {address} (no session yet); preserving the terminal")
     recover_shell(src, cur, None, location)
     run.step("start", f"starting {to} inside {address}")

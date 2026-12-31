@@ -1,4 +1,3 @@
-import { shared } from "herdr";
 import { acquireOperation, GH_URL_USER } from "./git-operation.js";
 import { READ } from "./git.js";
 import { INTEGRATION_BRANCHES } from "./settings.js"; // the Settings Orchestrator folder's workflow values
@@ -30,7 +29,7 @@ export async function pendingOrigin(git, branch, head, { root, on } = {}) {
 
 // REVIEW COMMIT NOTE: made gets { sha, branch, subject } of each commit this Push makes (the commit, a finished or
 // reconcile merge, a GH013 recut), also when its push fails after it.
-export async function runPush(ctx, { exec, generate, timer, progress = () => {}, cache = {}, reconcile = false, made = [] }) {
+export async function runPush(ctx, { exec, generate, timer, progress = () => {}, reconcile = false, made = [] }) {
   const branch = ctx.branch ?? ctx.current;
   if (!ctx.root || !branch) throw new Error("Select a repository with a named branch before pushing");
   const lock = acquireOperation(ctx, timer), git = (args) => exec("git", args, { cwd: ctx.root, on: ctx.on, timeout: LONG });
@@ -51,7 +50,7 @@ export async function runPush(ctx, { exec, generate, timer, progress = () => {},
     return head;
   };
   // FINISH THE MERGE: Push finishes a merge, or a single cherry-pick or revert, that
-  // is waiting for its commit (e.g. the CI fix's uncommitted target merge); a rebase or a sequence still stops it.
+  // is waiting for its commit (e.g. an uncommitted target merge); a rebase or a sequence still stops it.
   const operations = async () => {
     const r = await exec("sh", ["-c", 'for name in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply sequencer; do path=$(git rev-parse --git-path "$name") || exit 2; if [ -e "$path" ]; then printf "%s\\n" "$name"; fi; done; exit 0'], { cwd: ctx.root, on: ctx.on });
     if (r.code !== 0) throw new Error("Cannot verify Git operation state");
@@ -209,14 +208,8 @@ export async function runPush(ctx, { exec, generate, timer, progress = () => {},
         let message;
         if (mergeHead) message = await mergeMessage(mergeHead);
         else {
-          const fingerprint = JSON.stringify([ctx.on ?? null, ctx.root, branch, expectedHead, tree]);
-          message = cache.fingerprint === fingerprint ? cache.message : null;
-          if (!message) {
-            step("Generating");
-            message = await generate({ ...ctx, branch });
-            cache.message = message;
-            cache.fingerprint = fingerprint;
-          }
+          step("Generating");
+          message = await generate({ ...ctx, branch });
         }
         if (!message?.trim()) throw new Error("Commit message generation returned an empty message");
         await identity();
@@ -230,7 +223,6 @@ export async function runPush(ctx, { exec, generate, timer, progress = () => {},
         output(await git(["commit", "-m", message]));
         expectedHead = output(await git([...READ, "rev-parse", "HEAD"]));
         record(expectedHead, branch, message);
-        if (!mergeHead) { delete cache.message; delete cache.fingerprint; }
       }
     }
     await identity();
@@ -250,12 +242,28 @@ export async function runPush(ctx, { exec, generate, timer, progress = () => {},
 }
 
 const repoOf = (origin) => /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(origin ?? "");
-// gh as the account pr-flow keeps for the repo's owner, else the active one.
-function gh(m, args, exec, cwd) {
-  const account = (shared("pr-flow.accounts") ?? {})[m[1].toLowerCase()];
-  return account
-    ? exec("sh", ["-c", 'token=$(gh auth token --user "$1") || exit 1; shift; GH_TOKEN="$token" exec gh "$@"', "sh", account, ...args], { cwd })
-    : exec("gh", args, { cwd });
+// gh as the login that last read a repo of this owner, else the active one, else each other logged-in one.
+const readers = new Map(); // owner -> login
+async function gh(m, args, exec, cwd) {
+  const owner = m[1].toLowerCase(), known = readers.get(owner);
+  const as = (login) => (login
+    ? exec("sh", ["-c", 'token=$(gh auth token --user "$1") || exit 1; shift; GH_TOKEN="$token" exec gh "$@"', "sh", login, ...args], { cwd })
+    : exec("gh", args, { cwd }));
+  const first = await as(known);
+  if (first.code === 0) return first;
+  for (const { login, active } of await ghLogins(exec, cwd)) {
+    if (login === known || (active && !known)) continue;
+    const r = await as(login);
+    if (r.code === 0) { readers.set(owner, login); return r; }
+  }
+  return first;
+}
+
+async function ghLogins(exec, cwd) {
+  try {
+    const r = await exec("gh", ["auth", "status", "--json", "hosts"], { cwd });
+    return JSON.parse(r.stdout).hosts["github.com"].filter((a) => a.state === "success").sort((a, b) => Number(b.active) - Number(a.active));
+  } catch { return []; }
 }
 
 // The base of the branch's open PR, or null (no GitHub origin, no PR, gh unavailable).
@@ -281,5 +289,5 @@ async function actionsFor(ctx, exec) {
 export async function pipelineFor(ctx, exec) {
   const status = await actionsFor(ctx, exec);
   if (!ctx.recut) return status;
-  return { ...status, message: `GH013: recut as ${ctx.branch} from origin/${ctx.recut.target}; open its PR in the PR panel (${ctx.recut.from} keeps the old one) · ${status.message}` };
+  return { ...status, message: `GH013: recut as ${ctx.branch} from origin/${ctx.recut.target}; open its PR on GitHub (${ctx.recut.from} keeps the old one) · ${status.message}` };
 }

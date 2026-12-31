@@ -14,17 +14,7 @@ source "$(dirname "$0")/_lib.sh"
 APP_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 python3 "$HERDR_DIR/bin/herdr-settings.py" refresh || echo "settings: workflow values not refreshed; run bin/herdr-settings.py refresh"
 python3 "$HERDR_DIR/bin/mod-files.py" install "$APP_HOME"
-rm -rf "$APP_HOME"/mods/{browser-tabs,herdr-files,herdr-board}  # the Browser panel, the Files panel and the Board (removed)
-rm -f "$HERDR_STATE/.session/board-cache.json"  # the PR and summary cache of the Board (removed; SPACE PRS: .session/space-prs.json)
-# The queue of the Review's Prompt (replaced by the REVIEW CHAT): removed when no prompt waits in it (a .txt or .unsent left there is kept and listed).
-if [ -d "$APP_HOME/data/git-graph/prompt" ]; then
-  if find "$APP_HOME/data/git-graph/prompt" -type f \( -name '*.txt' -o -name '*.unsent' \) | grep -q .; then
-    echo "kept $APP_HOME/data/git-graph/prompt: unsent prompts of the removed Review Prompt"
-  else
-    rm -rf "$APP_HOME/data/git-graph/prompt"
-  fi
-fi
-rm -rf "$APP_HOME/data/git-graph/explain"  # the answer cache of the Git diff dialog's Explain (removed)
+rm -rf "$APP_HOME"/{mods/pr-flow,data/pr-flow,data/pr-flow.paused}  # the PR panel and its copies of what it read from GitHub (removed)
 python3 "$HERDR_DIR/bin/favicon-collect.py" >/dev/null && echo "favicons copied to $APP_HOME/mods/herdr-spaces/favicons"
 
 python3 "$HERDR_DIR/bin/space-note.py" migrate || echo "warning: the old space notes were not moved into the note; they stay in $APP_HOME/data/space-notes"
@@ -84,4 +74,3 @@ else
   echo "Herdr window not running: open it, then run this script again (or pick layout herdr)"
 fi
 for mod in "$HERDR_DIR"/herdr-mods/*/mod.json; do herdr-app check "$APP_HOME/mods/$(basename "$(dirname "$mod")")"; done
-rm -rf "$APP_HOME"/mods/{herdr-changes,herdr-agents}  # the Diff panel and the Orchestrators list (removed)

@@ -8,3 +8,4 @@
 __pycache__/
 favicons.local/
 gpui-kit.d.ts
+jsconfig.json

@@ -44,8 +44,8 @@ class RestoreAutoTests(unittest.TestCase):
 
     def test_lost_entries_counts_agents_and_apps(self):
         data = snap({"kind": "claude", "lost": True}, {"kind": "codex", "lost": True}, {"kind": "app", "lost": True},
-                    {"kind": "claude"}, {"kind": "shell", "lost": True}, hidden=[{"kind": "claude", "lost": True}, {"kind": "grok", "lost": True}])
-        self.assertEqual(S.lost_entries(data), (3, 1), "a retired kind (grok) is never counted as a lost agent")
+                    {"kind": "claude"}, {"kind": "shell", "lost": True}, hidden=[{"kind": "claude", "lost": True}])
+        self.assertEqual(S.lost_entries(data), (3, 1))
         self.assertEqual(S.lost_entries(None), (0, 0))
 
     def test_nothing_lost_is_a_silent_noop(self):
@@ -168,74 +168,56 @@ class RestoreAutoTests(unittest.TestCase):
 
 
 
-class RetiredGrokTests(unittest.TestCase):
-    """GROK REMOVED: a saved kind "grok" record never crashes and is skipped with its reason."""
-    REASON = "Grok is no longer a Herdr harness"
+class StoredSessionTests(unittest.TestCase):
     SID = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
-        self.grok = {"kind": "grok", "name": None, "address": "t9", "session": self.SID, "cwd": "/w",
-                     "title": "port the parser", "status": "idle"}
-        self.snap = snap({"kind": "claude", "session": "c1", "address": "t1"}, self.grok)
+        self.codex = {"kind": "codex", "name": None, "address": "t9", "session": self.SID, "cwd": "/w",
+                      "title": "port the parser", "status": "idle"}
+        self.snap = snap({"kind": "claude", "session": "c1", "address": "t1"}, self.codex)
         self.snap.update(taken_at="2026-12-10 10:00")
         self.file = os.path.join(self.dir.name, "latest.json")
         with open(self.file, "w") as f:
             json.dump(self.snap, f)
 
-    def test_grok_is_not_an_agent_kind(self):
-        self.assertNotIn("grok", S.AGENT_KINDS)
-        self.assertEqual(S.resumable(self.grok), (False, self.REASON))
-
-    def test_restore_skips_it_with_the_reason(self):
-        with patch.object(S, "app_records", return_value={}):
-            r = S.Restore(self.snap, dry=True)
-            with patch("sys.stdout", new=__import__("io").StringIO()):
-                r.restore_space(snap(self.grok)["spaces"][0], {}, {}, {}, {})
-        self.assertEqual(r.rows, [("⏭️", "s / t: grok", "skipped: " + self.REASON)])
-
-    def test_restore_session_keeps_it_and_skips_it(self):
-        one = S.session_snapshot(self.snap, self.SID)
-        self.assertEqual([t["kind"] for _, _, t in S.iter_terminals(one)], ["grok"])
-
-    def test_find_lists_it_as_skipped_without_a_restore_line(self):
-        import contextlib
-        import io
-        with patch.object(S, "snapshot_files", return_value=[self.file]), patch.object(S, "HOME", self.dir.name), \
-                patch.object(S, "codex_threads", return_value={}), \
-                patch.object(S, "live_sessions", return_value=({}, {}, {})), patch.object(S, "hc_get", return_value={}), \
-                patch.object(S, "SESSION_DIR", self.dir.name):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(S.find([self.SID[:8], "--json"]), 0)
-            rows = json.loads(out.getvalue())
-            self.assertEqual([(r["harness"], r["skipped"]) for r in rows], [("grok", self.REASON)])
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(S.find(["port", "parser"]), 0)
-            self.assertIn("⏭️ skipped: " + self.REASON, out.getvalue())
-            self.assertNotIn("restore --session", out.getvalue())
-
-    def test_check_reports_it_as_skipped_not_bad(self):
-        import contextlib
-        import io
+    def printed(self, call, *args):
         out = io.StringIO()
-        with patch.object(S, "claude_transcript", return_value="/x.jsonl"), contextlib.redirect_stdout(out):
-            self.assertEqual(S.check(self.file), 0)
-        self.assertIn("skipped: " + self.REASON, out.getvalue())
+        with contextlib.redirect_stdout(out):
+            code = call(*args)
+        return code, out.getvalue()
 
-    def test_carry_over_never_brings_it_back(self):
-        live_shell = {"kind": "shell", "name": None, "address": "t9", "cwd": "/w", "tpid": 2, "running": ["grok"]}
-        now = S.carry_over(dict(snap(live_shell), _live={"t9": None}), dict(snap(dict(self.grok, tpid=1))))
-        self.assertEqual([t["kind"] for _, _, t in S.iter_terminals(now)], ["shell"])
-        moved = S.carry_over(dict(snap(), _live={"t9": None}), dict(snap(dict(self.grok, tpid=1))))
-        self.assertEqual(list(S.iter_terminals(moved)), [], "an unshown live Grok is not kept as a saved agent")
+    def find(self, *args, live=()):
+        with patch.object(S, "snapshot_files", return_value=[self.file]), patch.object(S, "HOME", self.dir.name), \
+                patch.object(S, "codex_threads", return_value={}), patch.object(S, "SESSION_DIR", self.dir.name), \
+                patch.object(S, "live_sessions", return_value=({}, {}, dict(live))), patch.object(S, "hc_get", return_value={}):
+            return self.printed(S.find, list(args))
 
-    def test_diff_does_not_count_it_as_missing(self):
-        keys = S.keys_of(self.snap)
-        self.assertFalse([k for k in keys if k.startswith("grok")], keys)
-        self.assertTrue([k for k in keys if k.startswith("claude ")], keys)
+    def test_a_snapshot_is_cut_down_to_one_session(self):
+        self.assertEqual([t["address"] for _, _, t in S.iter_terminals(S.session_snapshot(self.snap, self.SID))], ["t9"])
+        self.assertIsNone(S.session_snapshot(self.snap, "c2"))
+
+    def test_find_shows_a_session_and_how_to_restore_it(self):
+        restore = f"   restore: python3 bin/session.py restore --session {self.SID} --dry-run"
+        code, text = self.find("port", "parser")
+        self.assertEqual((code, text.splitlines()[0], text.splitlines()[-1]), (0, f"1. 🛑 not running · codex {self.SID}", restore))
+        code, text = self.find("port", "parser", live={self.SID: "t9"})
+        self.assertEqual((code, text.splitlines()[0], restore in text), (0, f"1. ✅ live t9 · codex {self.SID}", False))
+        code, text = self.find(self.SID[:8], "--json")
+        self.assertEqual((code, [(r["harness"], r["session"], r["where"], r["old_address"]) for r in json.loads(text)]),
+                         (0, [("codex", self.SID, "s / t", "t9")]))
+        self.assertEqual(self.find("nothing", "like", "this")[0], 1)
+
+    def test_check_names_a_session_that_cannot_be_resumed(self):
+        with patch.object(S, "claude_transcript", return_value="/x.jsonl"):
+            for transcript, code, named in (("/y.jsonl", 0, False), (None, 1, True)):
+                with patch.object(S, "codex_transcript", return_value=transcript):
+                    result, text = self.printed(S.check, self.file)
+                self.assertEqual((result, "⚠️ s / t: codex (t9, idle): no Codex session file found" in text), (code, named))
+
+    def test_the_keys_of_a_snapshot_name_its_agents_by_session(self):
+        self.assertEqual([k for k in S.keys_of(self.snap) if "session" in k], ["claude  session c1", f"codex  session {self.SID}"])
 
 
 def agent(**k):

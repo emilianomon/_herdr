@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks bin/agent_facts.py: process start and environment against the real `ps`, the end of a session file.
+"""Checks bin/agent_facts.py: process start against the real `ps`, a process's environment, the end of a session file.
 Run: python3 -B bin/test-agent-facts.py"""
 import datetime
 import json

@@ -2,8 +2,8 @@
 // sidebar toggle (SIDEBAR OPEN OR HIDDEN). Copied into every mod that adapts to the window by bin/tab-namer-install.sh.
 // The controller mod herdr-responsive is the only writer of the mode; every other mod reads it here.
 //   wide   the terminal keeps at least 720 px beside the sidebar and the side panel: as on the desktop (no change)
-//   medium below that, down to 1100: the side panel is hidden (opens on demand) so the terminal keeps its room
-//   tablet  700-1099: side panel hidden (opens on demand), tab bar buttons as icons; the sidebar as the user left it
+//   medium below that, down to 1100: an opened side panel covers the terminals, so the terminal keeps its room
+//   tablet  700-1099: as medium, tab bar buttons as icons; the sidebar as the user left it
 //   phone   < 700: one region at a time (sidebar / terminal / panel) fills the window
 //   short   (flag) height < 560
 // Logical px = the window's drawable area / settings().zoom. Leaving a mode needs 40 px more (no flapping).
@@ -17,6 +17,7 @@ export const DESKTOP = "herdr.responsive.desktop"; // the desktop sizes saved wh
 // PANEL OVERLAY (medium, tablet): the side panel opened over the dimmed terminals as a full-window dialog.
 export const PANEL_OVERLAY = "herdr.responsive.panel";            // {id, child, w, h, mode, at, terminal?} of the open panel overlay, else null
 const PANEL_CLOSED = "herdr.responsive.panel-closed";
+export const PANEL_RESIZED = "herdr.responsive.panel-resized"; // when the controller last closed an open panel because of a resize
 export const PANEL_CHILDREN = "herdr.responsive.panel-children";  // overlay ids the panel's mods opened over it (menus, dialogs)
 export const PANEL_VIEWS = "herdr.responsive.panel-views";        // {<child>: plain view state}: each panel's view, kept across opens
 export const TABLET = 1100; // below: tablet
@@ -30,7 +31,7 @@ export const DEFAULT_PANEL = 707;
 export const REGIONS = ["sidebar", "terminal", "panel"];
 export const MODES = ["wide", "medium", "tablet", "phone"];
 
-// The width from which the side panel is shown again (wide): sidebar + panel + the terminal's minimum.
+// The width from which an opened side panel stands beside the terminals (wide): sidebar + panel + the terminal's minimum.
 export function wideFrom(desktop) {
   // A hidden sidebar takes no room (the user hid it on a desktop window).
   const sidebar = desktop?.sidebarHidden ? 0 : Number(desktop?.sidebarPx) > 0 ? Number(desktop.sidebarPx) : DEFAULT_SIDEBAR;
@@ -78,8 +79,6 @@ export function state() {
 export const mode = () => state().mode ?? "wide";
 // Tablet or phone: icons-only buttons, shorter names, fitted cards.
 export const isCompact = () => ["tablet", "phone"].includes(mode());
-// The side panel is always shown only in wide; elsewhere it opens on demand (PANEL ALWAYS OPEN exception).
-export const panelOnDemand = () => mode() !== "wide";
 export const isPhone = () => mode() === "phone";
 // PANEL OVERLAY: in medium and tablet the panel opens over the terminals, never beside them.
 export const overlayMode = () => ["medium", "tablet"].includes(mode());
@@ -158,15 +157,16 @@ export function runAll(commands) {
 }
 
 // Show one phone region (sidebar / terminal / panel). Outside phone mode: in medium and tablet "panel" opens the
-// panel overlay over the terminals and "terminal" closes it (PANEL OVERLAY); in wide the panel is always shown.
+// panel overlay over the terminals and "terminal" closes it (PANEL OVERLAY); in wide "panel" shows the layout panel.
 export function setRegion(target, child) {
   if (!REGIONS.includes(target)) return;
   const s = state();
   if (s.mode === "phone") {
+    if (target !== "panel" && shared(PANEL_RESIZED)) setShared(PANEL_RESIZED, null); // closed by hand
     runAll(regionCommands(target));
     setShared(STATE, { ...s, region: target });
   } else if (overlayMode()) {
-    if (target === "panel") openPanelOverlay(child ?? find(layout(), "panel-body")?.active ?? "pr");
+    if (target === "panel") openPanelOverlay(child ?? find(layout(), "panel-body")?.active ?? "notes");
     else if (target === "terminal") { closePanelOverlay(); if (!find(layout(), "panel")?.hidden) runAll([["layout.hide", { id: "panel" }]]); }
   } else if (target === "panel") {
     runAll([["layout.show", { id: "panel" }]]);
@@ -183,7 +183,7 @@ export function selectPanel(child) {
   if (beside && Boolean(beside.hidden) === (child === "notes")) runAll([[child === "notes" ? "layout.show" : "layout.hide", { id: "notes-terminal" }]]);
 }
 
-// Open a side panel child ("pr", "notes", "jobs"): the panel callers of every mode.
+// Open a side panel child ("notes", "jobs"): the panel callers of every mode.
 export function openPanel(child) {
   if (child) selectPanel(child);
   setRegion("panel", child);
@@ -257,6 +257,7 @@ export function openPanelOverlay(child) {
 
 // Close the panel overlay.
 export function closePanelOverlay() {
+  if (shared(PANEL_RESIZED)) setShared(PANEL_RESIZED, null);
   const open = panelOverlay();
   if (!open) return;
   setShared(PANEL_OVERLAY, null);
@@ -291,7 +292,10 @@ export function panelCopyInit() {
 export function panelCopyClose() {
   const p = props() ?? {};
   if (p.panelOverlay) {
-    if (panelOverlay()?.id === p.overlay) { setShared(PANEL_CLOSED, panelOverlay()); setShared(PANEL_OVERLAY, null); setShared(PANEL_CHILDREN, []); }
+    if (panelOverlay()?.id === p.overlay) {
+      setShared(PANEL_CLOSED, panelOverlay()); setShared(PANEL_OVERLAY, null); setShared(PANEL_CHILDREN, []);
+      if (shared(PANEL_RESIZED)) setShared(PANEL_RESIZED, null); // Esc: closed by hand
+    }
   } else if (p.overlay) {
     const ids = shared(PANEL_CHILDREN) ?? [];
     if (ids.includes(p.overlay)) setShared(PANEL_CHILDREN, ids.filter((id) => id !== p.overlay));
@@ -363,9 +367,10 @@ export function responsiveCommand(name) {
   return true;
 }
 
-// Hide the side panel (its × outside wide mode).
+// Hide the side panel (PANEL ON CLICK: its ×, its button again), in every mode.
 export function closePanel() {
-  setRegion("terminal");
+  if (mode() === "wide") runAll([["layout.hide", { id: "panel" }]]);
+  else setRegion("terminal");
 }
 
 // PANEL VIEWS: Notes, Review, Questions and Feedbacks each show either contained (its side panel child: the layout panel in
@@ -408,11 +413,11 @@ export function wantsFocus(item, seen = 0) {
   if (!f || f.item !== item || !(f.at > seen) || !(Date.now() - f.at < VIEW_FOCUS_MS) || !copyShown(item)) return 0;
   return f.at;
 }
-// RESPONSIVE PANELS: the × that hides an on-demand panel (outside wide mode), at the right end of a panel header.
-export function panelCloseButton(t = theme() ?? {}) {
-  if (!panelOnDemand()) return null;
+// PANEL ON CLICK: the × that hides the panel, at the right end of a panel header. `close`: how (the Notes give the
+// keyboard back).
+export function panelCloseButton(t = theme() ?? {}, close = closePanel) {
   return div().id("panel-close").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
-    .hover((s) => s.bg(t.hover)).tooltip("Close the panel").on_click(() => { if (!reviewPanelBusy()) closePanel(); }).child(svg("mods/pane/close.svg").size(13).text_color(t.muted));
+    .hover((s) => s.bg(t.hover)).tooltip("Close the panel").on_click(() => { if (!reviewPanelBusy()) close(); }).child(svg("mods/pane/close.svg").size(13).text_color(t.muted));
 }
 // The expand (contained copy) or collapse (dialog copy) button at the top right of an item's header; none on a phone.
 // `before`: runs first (the copy hands its state over with carryView).

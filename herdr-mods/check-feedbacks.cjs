@@ -44,9 +44,12 @@ function env(folder = true) {
   });
   spaceSquare(context);
   vm.runInContext(source("questions.js"), context);
+  vm.runInContext(source("own-writes.js"), context);
+  vm.runInContext(source("card-reader.js"), context);
   vm.runInContext(source("feedbacks.js"), context);
+  vm.runInContext(source("feed-view.js"), context);
   vm.runInContext(source("herdr-feedbacks/main.js"), context);
-  m.F = vm.runInContext("({ feedbackItems, feedbackState, toggleFeedbacks, FeedbackReader, Feedbacks, FEEDBACKS_OPEN, FEEDBACK_CARDS, FEEDBACK_DRAFTS, FEEDBACK_LATER, FEEDBACK_RETRY_MS })", context);
+  m.F = vm.runInContext("({ feedbackItems, feedbackState, toggleFeedbacks, FeedbackReader, Feedbacks, FEEDBACKS_OPEN, FEEDBACK_CARDS, FEEDBACK_DRAFTS, FEEDBACK_LATER, CARD_RETRY_MS })", context);
   m.folder = (on) => { context.hasOrchestrator = () => on; };
   m.cards = (...items) => { m.shared[m.F.FEEDBACK_CARDS] = { items, at: (m.at = (m.at ?? 0) + 1) }; };
   m.answer = (verb, out, code = 0) => { m.answers[verb] = { code, stdout: JSON.stringify(out) }; };
@@ -147,7 +150,7 @@ test("the reader keeps typed text until its card is gone, and the cards when a s
   await flush();
   assert.equal(m.shared[m.F.FEEDBACK_CARDS].items.length, 1);
   const n = m.scans();
-  r.tick(Date.now() + m.F.FEEDBACK_RETRY_MS ** 2);
+  r.tick(Date.now() + m.F.CARD_RETRY_MS ** 2);
   await flush();
   assert.equal(m.scans(), n + 1, "a failed scan is tried again");
 });

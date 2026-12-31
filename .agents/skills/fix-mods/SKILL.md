@@ -1,6 +1,6 @@
 ---
 name: fix-mods
-description: Routine to repair these Herdr mods when they stop working, mostly right after a Herdr app update (no tab names, stock sidebar or tab bar, no app links, no Usage / Notifications / PR panels). Finds the cause (layout `herdr` rejected, a block not placed, a mod failing to load) and fixes it in `bin/herdr-layout.py` or the mod. Use for "my mods stopped working", "mods broken after the update", "fix the mods", "/fix-mods". A reinstall or new machine is /herdr-setup.
+description: Routine to repair these Herdr mods when they stop working, mostly right after a Herdr app update (no tab names, stock sidebar or tab bar, no app links, no Usage / Notifications / Jobs panels). Finds the cause (layout `herdr` rejected, a block not placed, a mod failing to load) and fixes it in `bin/herdr-layout.py` or the mod. Use for "my mods stopped working", "mods broken after the update", "fix the mods", "/fix-mods". A reinstall or new machine is /herdr-setup.
 ---
 
 # Fix mods

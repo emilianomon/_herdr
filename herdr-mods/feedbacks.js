@@ -2,10 +2,11 @@
 // (mod herdr-feedbacks): its shared keys, the open cards as the feed shows them, the state line of a card, and the one
 // reader of the cards (FeedbackReader, run by the always-shown tab bar). Copied into herdr-feedbacks and herdr-tabs by
 // bin/tab-namer-install.sh, next to questions.js, whose feed helpers both panels use.
-import { checking, exec, shared, setShared, terminals, watchFolder } from "herdr";
+import { shared, setShared, terminals } from "herdr";
+import { CardReader, CARD_RETRY_MS } from "./card-reader.js";
 import { HERDR_DIR, HERDR_STATE } from "./config.js";
 import { runsAgent } from "./terminal-icon.js";
-import { hasOrchestrator, inOrchestratorHome, refreshSettings } from "./settings.js";
+import { inOrchestratorHome } from "./settings.js";
 import { toggleQuestions, normLater } from "./questions.js";
 
 export const FEEDBACKS_OPEN = "herdr-feedbacks.open"; // { overlay, seen }: the dialog's flag, as questions.js OPEN
@@ -15,7 +16,7 @@ export const FEEDBACK_FILTER = "herdr-feedbacks.filter";
 export const FEEDBACK_LATER = "herdr-feedbacks.later";
 export const FEEDBACK_SCRIPT = `${HERDR_DIR}/bin/feedbacks.py`;
 const FEEDBACK_DIR = `${HERDR_STATE}/.session/feedbacks`;
-const FEEDBACK_TICK_MS = 2000, FEEDBACK_RETRY_MS = 6000, FEEDBACK_BACK_MS = 60000;
+const FEEDBACK_BACK_MS = 60000;
 
 // Open the Feedbacks dialog (a phone, or a layout with no panel child), or close it when it is open; `api` as
 // questions.js toggleQuestions.
@@ -55,33 +56,13 @@ export function feedbackState(card) {
   return out;
 }
 
-// The one reader: a scan at the start, on a change of the cards folder and when an Orchestrator terminal appears or
-// ends. An Orchestrator that comes back is known by its session, which its terminal shows only later (its launcher, a
-// /resume): while a card's Orchestrator is closed and another is live, it looks again. No scan while no Orchestrator
-// folder is set. Every write of a shared key redraws every mod, so the cards
-// are written only when they changed.
-export class FeedbackReader {
-  start(cx) {
-    if (checking()) return;
-    this.cx = cx;
-    this.tick();
-    cx.timer?.every?.(FEEDBACK_TICK_MS, () => this.tick());
-  }
+// The reader of the cards (card-reader.js): it also scans when an Orchestrator terminal appears or ends. An Orchestrator
+// that comes back is known by its session, which its terminal shows only later (its launcher, a /resume): while a card's
+// Orchestrator is closed and another is live, it looks again.
+export class FeedbackReader extends CardReader {
+  constructor() { super(FEEDBACK_CARDS, FEEDBACK_SCRIPT, FEEDBACK_DIR); }
 
-  close() {
-    this.closed = true;
-    try { this.watch?.cancel?.(); } catch {}
-  }
-
-  tick(now = Date.now()) {
-    if (this.closed) return;
-    refreshSettings();
-    if (!hasOrchestrator()) {
-      if (shared(FEEDBACK_CARDS)) setShared(FEEDBACK_CARDS, null);
-      this.failed = true; // scan when a folder is set again
-      return;
-    }
-    if (!this.watching) { this.watching = true; this.watchCards(); return; }
+  look(now) {
     const items = shared(FEEDBACK_CARDS)?.items ?? [];
     const live = items.length ? this.orchestrators() : "";
     if (items.length > 0 && live !== this.live) { this.scan(now); return; }
@@ -89,7 +70,7 @@ export class FeedbackReader {
     const open = this.failed || items.some((c) => c.gone === null || c.feedback?.state === "sending");
     const back = live && items.some((c) => c.gone);
     if (!open && !back) return;
-    const wait = open || now - this.changedAt < FEEDBACK_BACK_MS ? FEEDBACK_RETRY_MS : FEEDBACK_BACK_MS;
+    const wait = open || now - this.changedAt < FEEDBACK_BACK_MS ? CARD_RETRY_MS : FEEDBACK_BACK_MS;
     if (now - (this.scannedAt ?? 0) >= wait) this.scan(now);
   }
 
@@ -98,48 +79,18 @@ export class FeedbackReader {
       && runsAgent(t) && inOrchestratorHome(t.cwd)).map((t) => t.address).sort().join(" ");
   }
 
-  watchCards() {
-    this.cx.spawn(async (cx) => {
-      const pause = () => new Promise((resolve) => cx.timer.after(FEEDBACK_RETRY_MS, resolve));
-      while (!this.closed) {
-        const started = Date.now();
-        let changed = null;
-        try {
-          await exec("mkdir", ["-p", FEEDBACK_DIR]);
-          this.watch = watchFolder(FEEDBACK_DIR);
-          this.scan(); // after the watch started, so no write falls between two watches
-          changed = await this.watch;
-        } catch { changed = null; }
-        if (this.closed) return;
-        if (!changed || (!changed.length && Date.now() - started < 100)) await pause();
-      }
-    });
-  }
-
-  scan(now = Date.now()) {
-    if (this.closed || !hasOrchestrator()) return;
-    if (this.scanning) { this.again = true; return; }
-    this.scanning = true;
-    this.scannedAt = now;
+  starting(now) {
     const live = this.orchestrators();
     if (live !== this.live) this.changedAt = now;
     this.live = live;
-    this.cx.spawn(async () => {
-      let items = null;
-      try {
-        const keep = Object.keys(feedbackDrafts(shared(FEEDBACK_DRAFTS))).join(",");
-        const r = await exec("python3", [FEEDBACK_SCRIPT, "scan", ...(keep ? ["--keep", keep] : [])], { timeout: 120000 });
-        if (r?.code === 0) items = JSON.parse(r.stdout).items;
-      } catch { items = null; }
-      this.scanning = false;
-      this.failed = !Array.isArray(items);
-      if (this.closed) return;
-      if (!this.failed && hasOrchestrator()) this.publish(items);
-      if (this.again) { this.again = false; this.scan(); }
-    });
   }
 
-  publish(items) {
+  options() {
+    const keep = Object.keys(feedbackDrafts(shared(FEEDBACK_DRAFTS))).join(",");
+    return keep ? ["--keep", keep] : [];
+  }
+
+  publish({ items }) {
     const ids = new Set(items.map((c) => c.id));
     if (JSON.stringify(items) !== JSON.stringify(shared(FEEDBACK_CARDS)?.items)) setShared(FEEDBACK_CARDS, { items, at: Date.now() });
     for (const [key, store] of [[FEEDBACK_DRAFTS, feedbackDrafts(shared(FEEDBACK_DRAFTS))], [FEEDBACK_LATER, normLater(shared(FEEDBACK_LATER))]]) {

@@ -1,6 +1,6 @@
 // Model constants (_herdr/models.json, the one place that names the models; bin/models.py reads the same file).
 //   p1Model / p2Model = { harness, model, effort }   agents
-//   cheapModel = { harness: "claude", model, effort }     quick `claude -p` routines (commit message, PR text), run at its effort
+//   cheapModel = { harness: "claude", model, effort }     quick `claude -p` routines (commit message), run at its effort
 //   claudeReviewModel / codexReviewModel  _herdr's own reviewer subagents per harness (bin/models.py sync-agents)
 //   claudeImpartialityModel  the impartiality-check reviewer on Claude (bin/models.py sync-agents)
 import { readTextFile } from "herdr";

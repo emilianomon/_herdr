@@ -39,7 +39,9 @@ export const tabOf = (item) => String(item?.where ?? "").split(" / ").slice(1).j
 // 1..5 (SPACE PRIORITIES). Order (prioritized tasks before unprioritized ones): P1 ... P5, then
 // no priority; inside a priority the groups with an Orchestrator item first, then the oldest waiting item first, then
 // the name. Inside a group: Orchestrator items first, then KINDS, then the oldest. `head` (FIRST STAYS FIRST, keepHead):
-// that item, when there, goes first with its group; everything else keeps this order below it. `later` (LATER, normLater):
+// that item, when there, goes first with its group; everything else keeps this order below it. A list of ids: the last is
+// that item, the ones before it stay above it in this order; one of another space goes there without its group (a group
+// of its own, key `held:<id>`), so nothing new of that space comes above the last. `later` (LATER, normLater):
 // the items sent to the end of the queue leave their group and come after every group, in the order they were sent
 // back (`at`), each run of one space as a group of its own (key `later:<n>:<key>`, `later: true`, its space's priority);
 // a sent-back head is no head.
@@ -66,12 +68,17 @@ export function groupItems(items, spaceIdOf = () => null, priorities = new Map()
     return meta(g);
   });
   out.sort((a, b) => a.priority - b.priority || Number(b.orc) - Number(a.orc) || a.oldest - b.oldest || a.name.localeCompare(b.name));
-  const hg = head ? out.findIndex((g) => g.items.some((i) => i.id === head)) : -1;
-  if (hg >= 0) {
-    const [g] = out.splice(hg, 1);
-    g.items.unshift(...g.items.splice(g.items.findIndex((i) => i.id === head), 1));
-    out.unshift(g);
+  let top = null, from = null; // the first group so far, and the group its items are from
+  for (const id of [head ?? []].flat().reverse()) {
+    const g = out.find((x) => x.items.some((i) => i.id === id));
+    if (!g) continue;
+    const [item] = g.items.splice(g.items.findIndex((i) => i.id === id), 1);
+    if (g === from) { top.items.unshift(item); continue; }
+    if (top) { top = { ...g, key: `held:${id}`, items: [item] }; out.unshift(top); }
+    else { top = g; g.items.unshift(item); out.unshift(...out.splice(out.indexOf(g), 1)); }
+    from = g;
   }
+  for (let k = out.length - 1; k >= 0; k--) if (!out[k].items.length) out.splice(k, 1);
   back.sort((a, b) => a.at - b.at || a.item.id.localeCompare(b.item.id));
   let last = null;
   for (const b of back) {
@@ -86,13 +93,16 @@ export function groupItems(items, spaceIdOf = () => null, priorities = new Map()
 // FIRST STAYS FIRST (it stays first until it leaves the feed, and the new questions keep the normal order below it).
 // The feed head after a scan: `head` while it is still in `flat` (the normal order, no head); else the first item of
 // the previous order when the cursor sits on it, it is still there and the normal order puts a new item above it; else
-// none.
-export function keepHead(head, flat, cursor, oldOrder = []) {
+// none. `sending` (Set of ids): items whose answer is being sent; an item with only such ones above it is a first one
+// too, and takes over from a head being sent.
+// `placed` (Set of ids): items whose space is known only now, which count as new.
+export function keepHead(head, flat, cursor, oldOrder = [], sending = new Set(), placed = new Set()) {
   const ids = (flat ?? []).map((i) => i.id);
-  if (head && ids.includes(head)) return head;
-  const first = oldOrder[0];
-  if (!first || cursor?.item !== first || !ids.includes(first) || ids[0] === first) return null;
-  return ids.slice(0, ids.indexOf(first)).some((id) => !oldOrder.includes(id)) ? first : null; // a new item above it
+  const held = head && ids.includes(head) ? head : null;
+  if (held && !sending.has(held)) return held;
+  const first = cursor?.item, at = oldOrder.indexOf(first);
+  if (at < 0 || !ids.includes(first) || oldOrder.slice(0, at).some((id) => !sending.has(id))) return held;
+  return ids.slice(0, ids.indexOf(first)).some((id) => placed.has(id) || !oldOrder.includes(id)) ? first : held; // a new item above it
 }
 
 export const flatItems = (groups) => groups.flatMap((g) => g.items);

@@ -26,10 +26,10 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, agents, terminals, focused, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, nextCommand, settings } from "herdr";
 import { KEY as FAVICONS, COLLECTOR, WORKSPACE, favicons, repoOf, repoIcon, spaceDirs, spaceIcon, isTaskSpace, spaceColor, keepSpaceColors, spaceAvatar } from "./space-icon.js";
-import { HoverSummaries, AGENT_INFO, sidebarSnapshot, naturalCompare, orchestratorOf, refreshSpacePrsFor } from "./hover-summary.js";
+import { HoverSummaries, AGENT_INFO, sidebarSnapshot, naturalCompare, orchestratorOf, refreshSpacePrsFor, refreshAgentPrsFor } from "./hover-summary.js";
 import { terminalIcon, displayProgram, isAgentPane, isOrchestratorTerminal, agentLike, isReviewChat, isOverseer, taskMark } from "./terminal-icon.js";
 // _herdr: the terminal rows (agent-rows.js), their spinners, pins (tab-pins.js) and the _herdr path.
-import { kidStatus, parkedState, statusMark, modeBadge, cardBadges, dirtyBadge, spaceDirtyBadge, foldedMarks, foldChevron, treeLines } from "./agent-rows.js";
+import { kidStatus, parkedState, statusMark, modeBadge, cardBadges, dirtyBadge, spaceDirtyBadge, foldedMarks, foldChevron, treeLine } from "./agent-rows.js";
 import { UncommittedCounts } from "./uncommitted.js";
 import { SpinPool, beginSpinners } from "./spinner.js";
 import { pins, setPin, spacePins, setSpacePin, isTopSpace, setSpaceOrder, spacePriorities, setSpacePriority, spaceGroup, NO_PRIORITY } from "./tab-pins.js";
@@ -241,9 +241,12 @@ export default class Spaces extends View {
   }
 
   // _herdr: model, effort, mode and parked job state of every local agent in one bin/agent-effort.py run every 5 s
-  // (screens every 6th run); redraws only when one changed. Terminals started as Claude or Codex (label or
-  // launcher) go too (agentLike). Their folders go to the uncommitted count (UNCOMMITTED COUNT).
+  // (screens every 6th run); redraws only when one changed. Rests while the window is hidden; checkNew runs it at once,
+  // with screens, when the window shows again. Terminals started as Claude or Codex (label or launcher) go too
+  // (agentLike). Their folders go to the uncommitted count (UNCOMMITTED COUNT).
   readEfforts(cx) {
+    this.resting = window()?.visible === false;
+    if (this.resting) { this.effortRuns = 0; return; }
     const list = [...new Set([
       ...agents().map((a) => a.address),
       ...terminals().filter((t) => t.state === "live" && agentLike(t)).map((t) => t.address),
@@ -433,10 +436,11 @@ export default class Spaces extends View {
       // the actions only.
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
+        refreshAgentPrsFor(kid.address).catch((e) => console.log(`herdr-spaces: agent PRs read failed: ${e}`)); // _herdr: SPACE PRS, in this copy
         openOverlay({ mod: "herdr-tabs", kind: "popup", width: fit(260).width,
           props: { tabMenu: { id: kid.tab?.id ?? null, space: w.id, term: kid.address, actionsOnly: kid.alias || !kid.tab } } });
       })
-      .child(treeLines(t))
+      .child(treeLine(t))
       .when(Boolean(pic), (el) => el.child(div().mr(8).child(pic)))
       .child(h_flex().flex_1().min_w(0).gap(5).items_center()
         .child(div().min_w(0).truncate().text_color(on ? t.foreground : t.muted).child(kid.name || k.name || kid.address))
@@ -511,6 +515,7 @@ export default class Spaces extends View {
   }
 
   checkNew(cx) {
+    if (this.resting) this.readEfforts(cx);
     const now = Date.now();
     const sp = spaces();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;

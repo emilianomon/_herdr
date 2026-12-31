@@ -3,7 +3,6 @@ import contextlib
 import importlib.util
 import io
 import json
-import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -568,10 +567,23 @@ class TransferTests(unittest.TestCase):
 
     def test_worker_with_missing_parent_does_not_choose_another(self):
         self.src["cwd"] = str(self.root / "repo-1")
-        self.src["parent"] = "gone"
         self.mock("clone_of", return_value=("task", {"repo": "repo"}))
-        with self.assertRaisesRegex(T.Fail, "no live original parent"):
+        (T.OUT / "gone.json").write_text(json.dumps({"address": "gone", "new_address": "t5", "step": "done", "mode": "orchestrator"}))
+        for parent in ("gone", None):
+            with self.subTest(parent=parent):
+                self.src["parent"] = parent
+                with self.assertRaisesRegex(T.Fail, f"worker has no live original parent {parent}") as error:
+                    self.run_transfer()
+                self.assertEqual(error.exception.code, "parent_resolution_failed")
+                self.assertEqual(self.events, [])
+
+    def test_an_unavailable_terminal_list_is_not_a_missing_parent(self):
+        self.src["cwd"] = str(self.root / "repo-1")
+        self.mock("clone_of", return_value=("task", {"repo": "repo"}))
+        T.live_terminals.side_effect = T.Fail("query unavailable", "terminal_query_failed")
+        with self.assertRaises(T.Fail) as error:
             self.run_transfer()
+        self.assertEqual(error.exception.code, "terminal_query_failed")
         self.assertEqual(self.events, [])
 
     def fresh_worker(self, rules="You are a worker agent.\nolder codex worker rules\n"):
@@ -675,127 +687,6 @@ class TransferTests(unittest.TestCase):
         self.assertIn("send", kinds)
         self.assertIn("plan", kinds)
         self.assertNotIn("brief", kinds)
-
-
-    def replacement(self, old, new, started=10):
-        bundle = T.HANDOFFS / old
-        bundle.mkdir(parents=True, exist_ok=True)
-        metadata = {"source": {"address": old, "cwd": str(self.root), "created_ms": 1},
-                    "captured_at": started + 0.1, "children": [dict(self.src)],
-                    "tab_id": "tb1", "space_id": "sp1"}
-        path = bundle / "metadata.json"
-        path.write_text(json.dumps(metadata))
-        record = {"address": old, "new_address": new, "step": "done", "mode": "orchestrator",
-                  "handoff": str(path), "started": started, "updated": started + 2,
-                  "tab_id": "tb1", "space_id": "sp1"}
-        (T.OUT / f"{old}.json").write_text(json.dumps(record))
-        return record, metadata, path
-
-    def orphan(self):
-        self.src["cwd"] = str(self.root / "repo-1")
-        self.current = json.loads(json.dumps(self.src))
-        self.records = [r for r in self.records if r["address"] != "t0"]
-        self.successor = {"address": "t3", "state": "live", "created_ms": 11000,
-                          "cwd": str(self.root), "foreground": {"pid": 333, "argv": ["codex"]}}
-        T.get.side_effect = lambda term, **kwargs: self.current if term == "t1" else (
-            self.successor if term == "t3" else None)
-        self.mock("clone_of", return_value=("task", {"repo": "repo"}))
-        self.mock("worker_brief_of", return_value="Task brief")
-        return self.replacement("t0", "t3")
-
-    def test_recorded_successor_restores_reports_without_reparenting(self):
-        self.orphan()
-        run = self.run_transfer()
-        self.assertEqual(run.data["report"], "t3")
-        self.assertEqual(self.current["parent"], "t0")
-        self.assertEqual(run.data["original_parent"], "t0")
-        facts = json.loads(Path(run.data["handoff"]).read_text())
-        self.assertEqual(facts["parent_resolution"]["evidence"][0]["source"], "t0")
-        self.assertIn("hc send t3", Path(run.data["prompt"]).read_text())
-        self.assertIn("not repaired", run.data["message"])
-        self.assertFalse(any(e[0] in ("run", "kill", "rm") for e in self.events))
-
-    def test_successor_dry_run_is_read_only(self):
-        self.orphan()
-        before = {str(p): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
-        run = self.run_transfer(dry=True)
-        self.assertEqual(run.data["report"], "t3")
-        self.assertEqual(self.events, [])
-        self.assertEqual(before, {str(p): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
-
-    def test_successor_chain_requires_matching_creation_identity(self):
-        self.orphan()
-        self.replacement("t0", "t2")
-        _, metadata, path = self.replacement("t2", "t3", started=20)
-        metadata["source"]["created_ms"] = 11000
-        path.write_text(json.dumps(metadata))
-        self.successor["created_ms"] = 21000
-        self.assertEqual(len(T.resolve_report(self.src)[1]["evidence"]), 2)
-        metadata["source"]["created_ms"] = 15000
-        path.write_text(json.dumps(metadata))
-        with self.assertRaisesRegex(T.Fail, "conflicting terminal identity"):
-            self.run_transfer()
-        self.assertEqual(self.events, [])
-
-    def test_invalid_successor_evidence_never_stops_worker(self):
-        for case in ("missing", "malformed", "incomplete", "wrong_source", "wrong_child", "cycle",
-                     "wrong_tab", "wrong_cwd", "shell", "wrong_age", "metadata_source", "timestamps"):
-            with self.subTest(case=case):
-                record, metadata, path = self.orphan()
-                if case == "incomplete": record["step"] = "failed"
-                if case == "wrong_source": record["address"] = "t9"
-                if case == "wrong_child": metadata["children"] = []
-                if case == "cycle": record["new_address"] = "t0"
-                if case == "wrong_tab": record["tab_id"] = metadata["tab_id"] = "tb9"
-                if case == "wrong_cwd": self.successor["cwd"] = str(self.root / "repo-9")
-                if case == "shell": self.successor["foreground"]["argv"] = ["zsh"]
-                if case == "wrong_age": self.successor["created_ms"] = 1
-                if case == "metadata_source": metadata["source"]["address"] = "t9"
-                if case == "timestamps": record["started"] = "bad"
-                path.write_text(json.dumps(metadata))
-                record_path = T.OUT / "t0.json"
-                record_path.write_text(json.dumps(record))
-                if case == "missing": record_path.unlink()
-                if case == "malformed": record_path.write_text("{")
-                with self.assertRaises(T.Fail) as error:
-                    self.run_transfer()
-                self.assertEqual(error.exception.code, "parent_resolution_failed")
-                self.assertEqual(self.events, [])
-
-    def test_successor_chain_is_bounded(self):
-        self.orphan()
-        for n in range(32):
-            old = "t0" if n == 0 else f"tx{n}"
-            _, metadata, path = self.replacement(old, f"tx{n+1}", started=10 + n * 10)
-            if n:
-                metadata["source"]["created_ms"] = (1 + n * 10) * 1000
-                path.write_text(json.dumps(metadata))
-        with self.assertRaisesRegex(T.Fail, "exceeds 32"):
-            self.run_transfer()
-        self.assertEqual(self.events, [])
-
-    def test_successor_changes_before_shutdown_or_prompt_stop_transfer(self):
-        for phase in ("shutdown", "prompt"):
-            with self.subTest(phase=phase):
-                self.orphan()
-                self.events = []
-                if phase == "shutdown":
-                    T.worker_brief_of.side_effect = lambda *args: self.successor.update(created_ms=11500) or "Task brief"
-                else:
-                    T.worker_brief_of.side_effect = None
-                    T.verify_plan.side_effect = lambda *args: self.successor["foreground"].update(pid=444)
-                with self.assertRaisesRegex(T.Fail, "successor changed"):
-                    self.run_transfer()
-                self.assertFalse(any(e[0] == "brief" for e in self.events))
-                self.assertEqual(any(e[0] == "signal" for e in self.events), phase == "prompt")
-
-    def test_unavailable_successor_query_is_not_a_missing_parent(self):
-        self.orphan()
-        T.get.side_effect = T.Fail("query unavailable", "terminal_query_failed")
-        with self.assertRaises(T.Fail) as error:
-            self.run_transfer()
-        self.assertEqual(error.exception.code, "terminal_query_failed")
-        self.assertEqual(self.events, [])
 
 
 class HistoryTests(unittest.TestCase):

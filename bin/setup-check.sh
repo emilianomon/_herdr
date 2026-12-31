@@ -34,23 +34,20 @@ check() {
   rows mod-files.py check "$APP_HOME"
   [ "$(grep -o '"mod": "herdr-responsive"' "$APP_HOME/layouts/herdr.json" 2>/dev/null | wc -l)" -ge 2 ] && ok "layout herdr: responsive controllers (RESPONSIVE MODES)" || bad "layout herdr: responsive-controller blocks missing"
   if in_layout '"id": "changes"'; then bad "obsolete Diff layout block"; fi
-  if in_layout '"id": "files"' || [ -e "$APP_HOME/mods/herdr-files" ]; then bad "obsolete Files panel (layout block or herdr-files mod)"; fi
+  if in_layout '"id": "files"'; then bad "obsolete Files layout block"; fi
   local fav_ok=1
   for f in "$HERDR_DIR"/favicons/*; do [ -e "$f" ] || continue; cmp -s "$f" "$APP_HOME/mods/herdr-spaces/favicons/$(basename "$f")" || fav_ok=0; done
   [ "$fav_ok" = 1 ] && ok "favicons copied" || bad "favicons not copied to $APP_HOME/mods/herdr-spaces/favicons"
   [ -f "$APP_HOME/layouts/herdr.json" ] && ok "layout herdr file" || bad "layout herdr file"
   in_layout '"mod": "t3-limits"' && ok "layout herdr: t3-limits in sidebar" || bad "layout herdr: no t3-limits block"
-  in_layout '"mod": "pr-flow"' && ok "layout herdr: pr-flow in side panel" || bad "layout herdr: no pr-flow block"
-  in_layout '"mod": "browser-tabs"' && bad "layout herdr: an old Browser panel block is left (bin/install.sh drops it)" || ok "layout herdr: no Browser panel block (removed)"
-  [ -e "$APP_HOME/mods/browser-tabs" ] && bad "mod browser-tabs left (removed; bin/install.sh deletes it)" || ok "no browser-tabs mod left"
-  [ -e "$APP_HOME/mods/herdr-board" ] && bad "mod herdr-board left (the Board, removed; bin/install.sh deletes it)" || ok "no herdr-board mod left"
+  in_layout '"mod": "pr-flow"' && bad "layout herdr: an old PR panel block is left (bin/install.sh drops it)" || ok "layout herdr: no PR panel block"
+  [ -e "$APP_HOME/mods/pr-flow" ] && bad "mod pr-flow left (the PR panel, removed; bin/install.sh deletes it)" || ok "no pr-flow mod left"
   in_layout '"mod": "herdr-notices"' && ok "layout herdr: Notifications list in sidebar" || bad "layout herdr: no herdr-notices block"
   in_layout '"mod": "mem-guard"' && ok "layout herdr: mem-guard (MOD MEMORY GUARD)" || bad "layout herdr: mem-guard block missing"
   in_layout '"toast": "quiet-toast"' && ok "layout herdr: no in-app toasts (quiet-toast)" || bad "layout herdr: toast is not quiet-toast"
   for node in jobs job-controller; do
     in_layout "\"id\": \"$node\"" && ok "layout herdr: $node" || bad "layout herdr: $node missing"
   done
-  in_layout '"id": "graph"' && bad "layout herdr: old Git panel block" || ok "layout herdr: no Git panel"
   for node in review questions feedbacks; do  # PANEL VIEWS: the contained Review, Questions and Feedbacks
     in_layout "\"id\": \"$node\"" && ok "layout herdr: $node panel" || bad "layout herdr: $node panel missing"
   done
@@ -141,12 +138,6 @@ PY
   else
     bad "claude account moves not pre-approved: rotated sessions stop on 'belongs to another account' (bin/claude-account.py approve-moves)"
   fi
-  local legacy="" label
-  for label in com.herdr.account-rotate com.herdr.jobs; do
-    { [ -e "$HOME/Library/LaunchAgents/$label.plist" ] || launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; } && legacy="$legacy $label"
-  done
-  [ -z "$legacy" ] && ok "no OS background jobs (rotation and jobs tick inside the app)" \
-    || bad "legacy LaunchAgent(s):$legacy (bin/install.sh removes them)"
 
   # AGNOSTIC REPO: tracked lines that hold a value of this environment (a warning; the pre-commit hook refuses new ones).
   local agnostic

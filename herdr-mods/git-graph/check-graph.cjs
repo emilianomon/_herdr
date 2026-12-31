@@ -27,7 +27,7 @@ function fixture(t) {
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const root = path.join(temp, "repo"), origin = path.join(temp, "origin.git");
   fs.mkdirSync(root);
-  const m = { root, origin, temp, calls: [], shared: {}, stages: [], generated: 0, cache: {} };
+  const m = { root, origin, temp, calls: [], shared: {}, stages: [], generated: 0 };
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.test", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.test" };
   m.exec = async (program, args, options) => {
     m.calls.push({ program, args: [...args], timeout: options?.timeout });
@@ -51,9 +51,9 @@ function fixture(t) {
   m.beats = [];
   m.timer = { every: (ms, beat) => { const task = { ms, beat, cancelled: false, cancel() { this.cancelled = true; } }; m.beats.push(task); return task; } };
   m.gitHelpers = load("git.js", "READ,parseStatus");
-  const push = load("push.js", "runPush,pendingOrigin,pipelineFor", { ...integration("/w/herdr", {}, "/w/orchestrator"), ...shared, ...m.lock, READ: m.gitHelpers.READ });
+  const push = load("push.js", "runPush,pendingOrigin,pipelineFor", { ...integration("/w/herdr", {}, "/w/orchestrator"), ...m.lock, READ: m.gitHelpers.READ });
   m.generate = async () => { m.generated++; return "✨ feature: add test content"; };
-  m.push = (extra = {}) => push.runPush(m.context(), { exec: m.exec, generate: (...args) => m.generate(...args), timer: m.timer, cache: m.cache, progress: (step) => m.stages.push(step), ...extra });
+  m.push = (extra = {}) => push.runPush(m.context(), { exec: m.exec, generate: (...args) => m.generate(...args), timer: m.timer, progress: (step) => m.stages.push(step), ...extra });
   m.pending = () => push.pendingOrigin((args) => m.exec("git", args, { cwd: root }), "feature/test", m.context().head, { root, on: null });
   m.pushModule = push;
   return m;
@@ -113,7 +113,7 @@ test("a failed push retries without creating a duplicate commit", async (t) => {
   assert.ok(network.length && network.every((c) => c.args.slice(3, 5).join("\0") === m.lock.GH_URL_USER.join("\0")));
 });
 
-test("generation and commit failures preserve staged work and reuse only matching messages", async (t) => {
+test("generation and commit failures preserve staged work", async (t) => {
   const m = fixture(t);
   m.write("a", "one"); m.generate = async () => { throw new Error("generation unavailable"); };
   await assert.rejects(m.push(), /generation unavailable/);
@@ -123,10 +123,10 @@ test("generation and commit failures preserve staged work and reuse only matchin
   m.override = async (program, args) => program === "git" && args[0] === "commit" ? { code: 1, stdout: "", stderr: "hook rejected commit" } : null;
   await assert.rejects(m.push(), /hook rejected/);
   m.override = null; await m.push();
-  assert.equal(m.generated, 1);
+  assert.equal(m.generated, 2);
 });
 
-test("index changes during generation stop the commit and invalidate the message", async (t) => {
+test("index changes during generation stop the commit; the retry generates a new message", async (t) => {
   const m = fixture(t); m.write("a", "one");
   m.generate = async () => { m.generated++; m.write("b", "two"); m.git("add", "b"); return "🧹 chore: add a"; };
   await assert.rejects(m.push(), /staged changes changed/);
@@ -161,7 +161,7 @@ test("missing origin, multiple push URLs, and detached HEAD cannot stage", async
   await assert.rejects(m.pushModule.runPush({ root: m.root, current: null }, { exec: m.exec }), /named branch/);
 });
 
-test("shared locking excludes a PR action and releases on failure", async (t) => {
+test("shared locking excludes another Git action and releases on failure", async (t) => {
   const m = fixture(t); m.write("a", "one");
   const lock = m.lock.acquireOperation(m.context(), m.timer);
   await assert.rejects(m.push(), /already running/);
@@ -181,6 +181,19 @@ test("a lock whose holder stops beating frees itself after its lease", async (t)
   held().expiresAt = Date.now() - 1;
   assert.equal(m.lock.operationBusy(m.context()), false);
   await m.push();
+  assert.equal(m.lock.operationBusy(m.context()), false);
+});
+
+test("an old action whose lock expired cannot release or renew the newer one", async (t) => {
+  const m = fixture(t); m.write("a", "one");
+  const locks = () => m.shared["herdr-git.busy"], id = m.lock.operationId(m.context());
+  const old = m.lock.acquireOperation(m.context(), m.timer);
+  locks()[id].expiresAt = Date.now() - 1;
+  const newer = m.lock.acquireOperation(m.context(), m.timer), token = locks()[id].token;
+  assert.throws(() => old.renew(), /expired/);
+  old.release();
+  assert.equal(locks()[id].token, token);
+  newer.release();
   assert.equal(m.lock.operationBusy(m.context()), false);
 });
 
@@ -349,7 +362,7 @@ test("a GH013 refusal recuts the work onto <branch>-v2 from the target and pushe
   const ranges = [];
   m.generate = async (input) => { m.generated++; ranges.push(input.range ?? null); return "✨ feature: add work"; };
   const made = [];
-  const result = await m.pushModule.runPush(m.context(), { exec: m.exec, generate: m.generate, timer: m.timer, cache: m.cache, progress: (s) => m.stages.push(s), made });
+  const result = await m.pushModule.runPush(m.context(), { exec: m.exec, generate: m.generate, timer: m.timer, progress: (s) => m.stages.push(s), made });
   assert.equal(result.branch, "feature/test-v2");
   // REVIEW COMMIT NOTE: the recut commit on the new branch (the old branch's commit was made by the refused Push above).
   assert.deepEqual(made.map((c) => c.branch), ["feature/test-v2"]);
@@ -369,7 +382,7 @@ test("a GH013 refusal recuts the work onto <branch>-v2 from the target and pushe
   m.git("push", "-q", "origin", "HEAD:refs/heads/feature/test-v3");
   m.git("checkout", "-q", "feature/test");
   m.write("c", "again\n");
-  const again = await m.pushModule.runPush(m.context(), { exec: m.exec, generate: m.generate, timer: m.timer, cache: {}, progress() {} });
+  const again = await m.pushModule.runPush(m.context(), { exec: m.exec, generate: m.generate, timer: m.timer, progress() {} });
   assert.equal(again.branch, "feature/test-v4");
 });
 
@@ -451,6 +464,38 @@ test("uncommitted files are sorted by full path, untracked files included", () =
   assert.deepEqual(Array.from(files, (f) => f.status), ["A", "A", "D", "M"]);
 });
 
+// The gh calls after a push: `reads` = the logins that can read the repo ("" = the active one).
+function pushLogins(reads, hosts = [{ login: "one", state: "success", active: true }, { login: "old", state: "error" }, { login: "two", state: "success" }]) {
+  const m = { tried: [], lists: 0, reads };
+  const { pipelineFor } = load("push.js", "pipelineFor", { ...integration("/w/herdr", {}, "/w/orchestrator"), READ: [] });
+  const exec = async (cmd, args) => {
+    if (cmd === "gh" && args[0] === "auth") { m.lists++; return hosts ? { code: 0, stdout: JSON.stringify({ hosts: { "github.com": hosts } }) } : { code: 1, stdout: "" }; }
+    const login = cmd === "sh" ? args[3] : "";
+    m.tried.push(login);
+    return m.reads.includes(login) ? { code: 0, stdout: JSON.stringify([{ url: `run-${login}` }]) } : { code: 1, stdout: "", stderr: "not found" };
+  };
+  m.push = (owner = "Acme") => pipelineFor({ origin: `git@github.com:${owner}/server.git`, branch: "fix", head: "h", root: "/r" }, exec);
+  return m;
+}
+
+test("a push reads GitHub with the active login, else each other one; the one that can read the owner's repos comes first next time", async () => {
+  const m = pushLogins(["two"]);
+  assert.equal((await m.push()).url, "run-two");
+  assert.deepEqual([m.tried, m.lists], [["", "two"], 1], "never the active login twice, nor a signed-out one");
+  assert.equal((await m.push("acme")).url, "run-two");
+  assert.deepEqual([m.tried, m.lists], [["", "two", "two"], 1]);
+  m.reads = ["", "one"]; m.tried = [];
+  assert.equal((await m.push()).url, "run-one", "the remembered login lost its access");
+  assert.deepEqual(m.tried, ["two", "one"]);
+  m.tried = [];
+  await m.push("other");
+  assert.deepEqual(m.tried, [""], "another owner starts at the active login");
+});
+
+test("a push whose logins cannot read the repo says so", async () => {
+  for (const hosts of [undefined, null]) assert.equal((await pushLogins([], hosts).push()).message, "Pushed · Actions lookup unavailable");
+});
+
 // PUSH RUNNER: push-runner.js with the stubs of env (runPush, pipelineFor, exec, notify); its job registry is its own.
 function runnerModule(env = {}) {
   return load("push-runner.js", "makeJob, pushJob, queueJob, runJob, watchJob, unwatchJob, failJob, PushRunner", {
@@ -459,23 +504,24 @@ function runnerModule(env = {}) {
     operationId: ({ root, on }) => JSON.stringify([on ?? null, root]), ...env });
 }
 
-function diffDialog(env = {}, spec = {}) {
+function dialogModule(env = {}) {
   const scrolled = [], stored = {};
   const base = { shared: (key) => stored[key], setShared: (key, value) => { stored[key] = value; }, settings: () => ({ zoom: 1 }), VirtualListScrollHandle: { new: () => ({ scroll_to_item: (i) => scrolled.push(i), release() {} }) },
     READ: [], diffArgs: () => [], diffAllArgs: () => ["all"], diffContent: (...a) => load("git.js", "diffContent", { exports: {} }).diffContent(...a),
     InputState: { new: () => searchState() }, exec: async () => ({ code: 0, stdout: "@@ -1 +1 @@" }), syntaxColors: () => ({}), rowSpans: () => null, highlighter: () => null,
-    SpinPool: function SpinPool() {}, beginSpinners() {}, spinner: () => element(), operationBusy: () => false, notify() {}, generateMessage: async () => "m",
-    runPush: async () => { throw new Error("runPush not stubbed"); }, pipelineFor: async () => ({}), ...env };
+    notify() {}, generateMessage: async () => "m", runPush: async () => { throw new Error("runPush not stubbed"); }, pipelineFor: async () => ({}), ...env };
   const view = load("../diff-view.js", "FilesSplit, filesColumn, diffPane, DiffSelection, diffRows, PAINT_ROWS, STACK_BELOW", base);
   const runner = env.runner ?? runnerModule(base);
-  const { DiffDialog } = load("diff-dialog.js", "DiffDialog", { ...base, ...view, ...runner, ...env,
-    props: () => ({ root: "/repo", on: null, head: "a", commit: { hash: "*", parents: [], uncommitted: true }, title: "Uncommitted changes",
-      files: [{ path: "a" }, { path: "b" }, { path: "c" }], index: 1, ...spec }) });
-  const d = new DiffDialog(), jobs = [];
+  return { ...load("diff-dialog.js", "DiffDialog", { ...base, ...view, ...runner, ...env }), runner, scrolled, stored };
+}
+
+function diffDialog(env = {}, spec = {}) {
+  const { DiffDialog, ...rest } = dialogModule(env), d = new DiffDialog(), jobs = [];
   const cx = { notify() {}, focus_handle: () => ({ focus() {} }) };
   cx.spawn = (fn) => jobs.push(fn({ ...cx, sleep: async () => {} }));
-  d.init(cx);
-  return { d, cx, jobs, scrolled, stored, runner };
+  d.init(cx, { root: "/repo", head: "a", base: null, heading: "Uncommitted changes", files: [{ path: "a" }, { path: "b" }, { path: "c" }], index: 1,
+    act: (fn) => (_e, cx) => fn(cx), footer: (_t, wrap, edit) => element().id("footer").flex_wrap(wrap).child(edit), ...spec });
+  return { d, cx, jobs, ...rest };
 }
 
 function searchState() {
@@ -486,12 +532,11 @@ function searchState() {
 }
 
 test("diffAllArgs reads the listed files' changes with no context lines and literal paths", () => {
-  const { diffAllArgs } = load("git.js", "diffAllArgs", { exports: {} });
-  const base = ["-c", "core.quotePath=false"], opts = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", "--src-prefix=a/", "--dst-prefix=b/"];
-  const only = ["--", ":(literal)a b", ":(literal)*.ts"];
-  assert.deepEqual([...diffAllArgs({ uncommitted: true }, ["a b", "*.ts"])], [...base, "diff", ...opts, "HEAD", ...only]);
-  assert.deepEqual([...diffAllArgs({ hash: "a".repeat(40), parents: [] }, ["a b", "*.ts"])], [...base, "show", ...opts, "--format=", "a".repeat(40), ...only]);
-  assert.deepEqual([...diffAllArgs({ hash: "a".repeat(40), parents: ["b".repeat(40)] }, ["a b", "*.ts"])], [...base, "diff", ...opts, "b".repeat(40), "a".repeat(40), ...only]);
+  const { diffAllArgs } = load("git.js", "diffAllArgs", { exports: {} }), base = "b".repeat(40);
+  const args = (from) => ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", "--src-prefix=a/", "--dst-prefix=b/",
+    from, "--", ":(literal)a b", ":(literal)*.ts"];
+  assert.deepEqual([...diffAllArgs(null, ["a b", "*.ts"])], args("HEAD"));
+  assert.deepEqual([...diffAllArgs(base, ["a b", "*.ts"])], args(base));
 });
 
 test("diffContent keeps each file's added and removed lines, lowercase, never headers or quoted paths", () => {
@@ -590,20 +635,17 @@ test("the file list shows the search, its count and clear button, or the no-matc
   assert.match(text, /0 of 3/);
 });
 
-test("esc clears the search first, then closes; cmd+f and / focus the search", () => {
-  const closed = [];
-  const { d, cx } = diffDialog({ closeOverlay: (o) => closed.push(o) }, { overlay: "o" });
+test("esc clears the search, with none it is the Review's; cmd+f and / focus the search", () => {
+  const { d, cx } = diffDialog();
   const key = (k, mods = {}) => d.keyDown({ key: k, modifiers: mods }, { ...cx, stop_propagation() {} });
   d.content = new Map();
   d.search.type("b", cx);
   assert.deepEqual(d.shown, [1]);
-  key("escape");
+  assert.ok(key("escape"));
   assert.equal(d.query, "");
   assert.equal(d.search.value(), "");
   assert.deepEqual(d.shown, [0, 1, 2]);
-  assert.deepEqual(closed, []);
-  key("escape");
-  assert.deepEqual(closed, ["o"]);
+  assert.ok(!key("escape"));
   key("f", { platform: true });
   key("/");
   assert.equal(d.search.focused, 2);
@@ -657,6 +699,38 @@ test("the diff cache drops the oldest files past its row budget, never the shown
   assert.deepEqual([...d.diffs.keys()], ["b"]);
 });
 
+test("Open in VS Code opens a folder, or a file as the folder's tab, and says when it cannot", async () => {
+  const bench = (codes = {}, apps = "/A/Code.app\n") => {
+    const calls = [], notes = [];
+    const exec = async (bin, args) => {
+      const name = bin.split("/").pop(), code = codes[name] ?? 0;
+      calls.push([name, ...args]);
+      if (code === "throws") throw new Error(`no ${name}`);
+      return { code, stdout: name === "mdfind" ? apps : "", stderr: code ? `${name} failed` : "" };
+    };
+    return { calls, notes, ...load("../open-vscode.js", "openInVSCode", { exec, notify: (n) => notes.push(plain(n)) }) };
+  };
+  const app = ["open", "-b", "com.microsoft.VSCode"], lookup = ["mdfind", "kMDItemCFBundleIdentifier == 'com.microsoft.VSCode'"];
+  let b = bench();
+  await b.openInVSCode("/repo");
+  assert.deepEqual(b.calls, [[...app, "/repo"]]);
+  b = bench();
+  await b.openInVSCode("/repo", "src/a.js");
+  assert.deepEqual(b.calls, [["test", "-e", "/repo/src/a.js"], lookup, ["code", "/repo", "/repo/src/a.js"]]);
+  assert.deepEqual(b.notes, []);
+  b = bench({ test: 1 });
+  await b.openInVSCode("/repo", "gone.js");
+  assert.deepEqual([b.calls, b.notes], [[["test", "-e", "/repo/gone.js"]], [{ title: "Not in the working tree", body: "gone.js", level: "warning" }]]);
+  for (const [codes, apps, asked] of [[{ code: 1 }, undefined, true], [{ code: "throws" }, undefined, true], [{}, "", false], [{ mdfind: 1 }, undefined, false], [{ test: "throws" }, "", false]]) {
+    b = bench(codes, apps);
+    await b.openInVSCode("/repo", "a.js");
+    assert.deepEqual(b.calls.slice(2), [...(asked ? [["code", "/repo", "/repo/a.js"]] : []), [...app, "/repo", "/repo/a.js"]]);
+  }
+  b = bench({ open: 1 });
+  await b.openInVSCode("/repo");
+  assert.deepEqual(b.notes, [{ title: "Open in VS Code failed", body: "open failed", level: "error" }]);
+});
+
 test("dragging the divider resizes the file list within its limits and saves the width", () => {
   const { d, cx, stored } = diffDialog();
   const stop = { ...cx, stop_propagation() {} };
@@ -683,7 +757,9 @@ test("the saved file list width is read on open and a double-click resets it", (
   const stored = { "git-graph.diff-files-width": 420 };
   const { d, cx } = diffDialog({ shared: (key) => stored[key], setShared: (key, value) => { stored[key] = value; } });
   assert.equal(d.split.width, 420);
-  d.split.start({ click_count: 2, position: { x: 0 } }, { ...cx, stop_propagation() {} });
+  let redraws = 0;
+  d.split.start({ click_count: 2, position: { x: 0 } }, { ...cx, notify: () => redraws++, stop_propagation() {} });
+  assert.equal(redraws, 1);
   assert.equal(d.split.width, 280);
   assert.equal(stored["git-graph.diff-files-width"], 280);
   assert.equal(d.split.drag, null);
@@ -698,88 +774,14 @@ const dialogUi = { div: element, h_flex: element, v_flex: element, image: elemen
 
 const PUSH = { ctx: { root: "/repo", on: null, current: "feature/x", head: "a" }, enabled: true };
 
-test("the diff dialog footer has Edit and a primary Push, only in a local repo; no Prompt or Explain; Chat only with its hook", () => {
-  const primary = [];
-  const { d, cx } = diffDialog({ ...dialogUi, agentButton: (t, id, text, isPrimary, ...rest) => { primary.push([id, isPrimary]); return stubButton(t, id, text, isPrimary, ...rest); } }, { push: PUSH });
-  const nodes = descendants(d.render()), ids = nodes.map((n) => n.key).filter((id) => /^git-diff-(raw|prompt|chat|push|explain)$/.test(id));
-  assert.deepEqual(ids, ["git-diff-raw", "git-diff-push"]);
-  assert.deepEqual(primary.filter(([id]) => id !== "git-diff-raw"), [["git-diff-push", true]]);
-  const label = () => find(d.render(), "git-diff-raw").items[0];
-  assert.equal(label(), "Edit", "the whole-file button reads Edit");
+test("the diff dialog's Edit button reads Diff in the Edit view", () => {
+  const { d, cx } = diffDialog(dialogUi), label = () => find(d.render(), "git-diff-raw").items[0];
+  assert.equal(label(), "Edit");
   d.toggleMode(cx);
-  assert.equal(label(), "Diff", "in the Edit view it reads Diff");
-  // REVIEW CHAT: the contained Review's footer has Chat (its spec.chat hook: the dialog with the chat), left of Push.
-  let chats = 0;
-  const contained = diffDialog({ ...dialogUi }, { push: PUSH, chat: () => chats++ }).d;
-  const cids = nodeIds(contained).filter((id) => /^git-diff-(raw|chat|push)$/.test(id));
-  assert.deepEqual(cids, ["git-diff-raw", "git-diff-chat", "git-diff-push"]);
-  clickId(contained, "git-diff-chat", {});
-  assert.equal(chats, 1);
-  assert.ok(!nodeIds(diffDialog({ ...dialogUi }).d).includes("git-diff-push"), "no Push without the panel's push props");
-  const off = diffDialog({ ...dialogUi }, { push: { ...PUSH, enabled: false } }).d;
-  assert.ok(descendants(off.render()).some((n) => n.items.includes("Push (off)")));
-  const remote = diffDialog({ ...dialogUi }, { on: "m1", push: PUSH }).d;
-  assert.ok(!nodeIds(remote).includes("git-diff-raw") && !nodeIds(remote).includes("git-diff-push"));
+  assert.equal(label(), "Diff");
 });
 
-test("Push in the diff dialog pushes and closes (embedded: its Review tab reads again); a refused push offers Merge origin and push", async () => {
-  const closed = [], notes = [], runs = [];
-  const env = { ...dialogUi, closeOverlay: (id) => closed.push(id), notify: (n) => notes.push(n.title),
-    runPush: async (ctx, o) => { runs.push(ctx); o.progress("Pushing"); return { root: "/repo", on: null, branch: "feature/x" }; },
-    pipelineFor: async () => ({ url: "https://actions", message: "run" }) };
-  const { d, cx, jobs, stored } = diffDialog(env, { push: PUSH, overlay: "diff-1" });
-  cx.timer = {};
-  clickId(d, "git-diff-push", cx);
-  assert.equal(d.pushState.label, "Pushing");
-  const busy = find(d.render(), "git-diff-push");
-  assert.ok(busy.items.includes("(off)") && descendants(busy.items[0]).some((n) => n.items.includes("Pushing")), "busy: spinner + step label, no second click");
-  d.keyDown({ key: "escape" }, { ...cx, stop_propagation() {} });
-  d.outside(cx);
-  assert.deepEqual(closed, [], "Esc and a press beside wait for the push");
-  await Promise.all(jobs);
-  assert.deepEqual(JSON.parse(JSON.stringify(runs)), [PUSH.ctx]);
-  assert.ok(!("git-graph.push-result" in stored) && !("git-graph.changed" in stored), "no Git panel writes");
-  assert.deepEqual(notes, ["Pushed"]);
-  assert.deepEqual(closed, ["diff-1"]);
-
-  // Embedded in the Review dialog: the tab stays and its project is read again.
-  const reloads = [];
-  const embedded = diffDialog(env, { push: PUSH, overlay: "review-1", embedded: true, onPush: (_cx, phase, pushed) => reloads.push([phase, pushed]) });
-  embedded.cx.timer = {};
-  clickId(embedded.d, "git-diff-push", embedded.cx);
-  await Promise.all(embedded.jobs);
-  assert.deepEqual(closed, ["diff-1"], "the Review dialog stays open");
-  assert.deepEqual(reloads, [["start", false], ["end", true]]);
-
-  const err = Object.assign(new Error("rejected: fetch first"), { reconcile: true, context: { root: "/repo", on: null, branch: "feature/x", current: "feature/x" } });
-  const modes = [];
-  const failed = diffDialog({ ...env, runPush: async (ctx, o) => { modes.push([ctx.branch ?? null, o.reconcile]); if (!o.reconcile) throw err; return { root: "/repo", branch: "feature/x" }; } }, { push: PUSH, overlay: "diff-2" });
-  failed.cx.timer = {};
-  clickId(failed.d, "git-diff-push", failed.cx);
-  await Promise.all(failed.jobs);
-  assert.deepEqual(closed, ["diff-1"], "a failed push keeps the dialog");
-  const note = find(failed.d.render(), "git-diff-push-error");
-  assert.ok(note.items.includes("rejected: fetch first"));
-  assert.ok(descendants(failed.d.render()).some((n) => n.items.includes("Merge origin and push")), "origin moved: merge and push");
-  clickId(failed.d, "git-diff-push", failed.cx);
-  await Promise.all(failed.jobs);
-  assert.deepEqual(modes, [[null, false], ["feature/x", true]], "the retry merges origin, from the refused push's context");
-  assert.deepEqual(closed, ["diff-1", "diff-2"]);
-
-  // A commit made before the push failed: the retry starts from the new HEAD.
-  const seen = [];
-  const retry = diffDialog({ ...env, runPush: async (ctx) => { seen.push(ctx.head); throw new Error("offline"); },
-    exec: async (_p, args) => (args.includes("rev-parse") ? { code: 0, stdout: "c2\n" } : args.includes("symbolic-ref") ? { code: 0, stdout: "feature/x\n" } : { code: 0, stdout: "@@ -1 +1 @@" }) },
-    { push: PUSH, overlay: "diff-3" });
-  retry.cx.timer = {};
-  clickId(retry.d, "git-diff-push", retry.cx);
-  await Promise.all(retry.jobs);
-  clickId(retry.d, "git-diff-push", retry.cx);
-  await Promise.all(retry.jobs);
-  assert.deepEqual(seen, ["a", "c2"]);
-});
-
-test("the diff dialog header has Fork right of VS Code, opening the repo root, only in a local repo", () => {
+test("the diff dialog header has the heading, VS Code and, right of it, Fork, opening the repo root", () => {
   const calls = [];
   const { d } = diffDialog({ ...dialogUi, openInVSCode: (root, file) => calls.push(["vscode", root, file]), openInFork: (root) => calls.push(["fork", root]) });
   const ids = nodeIds(d);
@@ -787,37 +789,11 @@ test("the diff dialog header has Fork right of VS Code, opening the repo root, o
   clickId(d, "graph-diff-vscode", {});
   clickId(d, "graph-diff-fork", {});
   assert.deepEqual(calls, [["vscode", "/repo", "b"], ["fork", "/repo"]]);
-  const remote = diffDialog({ ...dialogUi }, { on: "m1" }).d;
-  assert.ok(!nodeIds(remote).includes("graph-diff-vscode") && !nodeIds(remote).includes("graph-diff-fork"));
-  assert.ok(!ids.includes("graph-diff-fetch"), "Fetch only with the Review dialog's hook");
-  assert.ok(!ids.includes("git-diff-fetch"), "Fetch only with the Review dialog's hook");
-  // REVIEW HEADING: the Review dialog's mode replaces the file name, highlighted; other dialogs keep the file name.
-  assert.ok(!ids.includes("graph-diff-heading") && nodeTexts(d).includes("b"));
+  assert.ok(!ids.includes("graph-diff-fetch"), "no Fetch icon in the header");
+  // REVIEW HEADING: the Review dialog's mode, highlighted, no file name.
   const headed = diffDialog({ ...dialogUi }, { heading: "Diff from feature/x to origin/release" }).d;
   assert.ok(nodeIds(headed).includes("graph-diff-heading"));
-  assert.ok(nodeTexts(headed).includes("Diff from feature/x to origin/release") && !nodeTexts(headed).includes("b"), "the heading replaces the file name");
-  // FETCH (Review): a footer button right of Edit and left of Push, none in the header; a click runs the hook; busy
-  // shows a spinner and takes no click; a failure shows at the footer's left.
-  const runs = [];
-  let busy = false, failed = null;
-  const review = diffDialog({ ...dialogUi }, { fetch: { busy: () => busy, error: () => failed, run: () => runs.push(1) },
-    push: { ctx: { root: "/repo" }, enabled: true } }).d;
-  const rids = nodeIds(review);
-  assert.ok(!rids.includes("graph-diff-fetch"), "no Fetch icon in the header");
-  assert.equal(rids.indexOf("git-diff-fetch"), rids.indexOf("git-diff-raw") + 1);
-  assert.equal(rids.indexOf("git-diff-push"), rids.indexOf("git-diff-fetch") + 1);
-  clickId(review, "git-diff-fetch", {});
-  assert.deepEqual(runs, [1]);
-  busy = true;
-  const fetch = find(review.render(), "git-diff-fetch");
-  assert.ok(fetch.items.includes("(off)"), "no second fetch while one runs");
-  busy = false;
-  failed = "could not resolve host";
-  const note = find(review.render(), "git-diff-push-error");
-  assert.ok(note.items.includes("could not resolve host"));
-  // RAW ON THE RIGHT: the error at the footer's left, then Edit, Fetch and Push.
-  const fids = nodeIds(review).filter((id) => /^git-diff-(push-error|raw|fetch|push)$/.test(id));
-  assert.deepEqual(fids, ["git-diff-push-error", "git-diff-raw", "git-diff-fetch", "git-diff-push"]);
+  assert.ok(nodeTexts(headed).includes("Diff from feature/x to origin/release") && !nodeTexts(headed).includes("b"), "no file name");
 });
 
 function fakeCode(text) {
@@ -839,7 +815,7 @@ function runnerBench(extra = {}) {
   const execs = [], notes = [], beats = [], spawned = [];
   let release;
   const gate = new Promise((r) => { release = r; });
-  const env = { ...dialogUi, notify: (n) => notes.push(n.title), closeOverlay: (id) => extra.closed?.push(id),
+  const env = { ...dialogUi, notify: (n) => notes.push(n.title),
     exec: async (program, args) => { execs.push([program, ...args]); return { code: 0, stdout: "", stderr: "" }; },
     runPush: async (ctx, o) => { o.progress("Generating"); await gate; if (extra.fail) throw new Error(extra.fail); return { root: ctx.root, on: null, branch: "feature/x" }; },
     pipelineFor: async () => ({ message: "Pushed · GitHub Actions" }) };
@@ -851,94 +827,39 @@ function runnerBench(extra = {}) {
   return { env, runner, cx, timer, beats, spawned, execs, notes, release, tickAll };
 }
 
-test("PUSH RUNNER: the Review's Push runs in the runner; Esc closes the dialog meanwhile and the push ends in a notification", async () => {
-  const closed = [];
-  const b = runnerBench({ closed });
-  const pr = new b.runner.PushRunner();
-  pr.init(b.cx);
-  const reloads = [];
-  const { d, cx } = diffDialog({ ...b.env, runner: b.runner }, { push: PUSH, overlay: "review-1", embedded: true,
-    onPush: (_cx, phase, pushed) => reloads.push([phase, pushed]) });
-  cx.timer = b.timer;
-  clickId(d, "git-diff-push", cx);
-  assert.equal(d.pushing(), true, "the button shows the push");
-  assert.equal(d.pinned(), false, "the runner runs it: nothing holds the dialog");
-  assert.ok(b.runner.pushJob(PUSH.ctx), "the repo's running job");
-  b.tickAll(); // the runner starts it
-  assert.equal(d.pushState.label, "Generating");
-  d.keyDown({ key: "escape" }, { ...cx, stop_propagation() {} });
-  assert.deepEqual(closed, ["review-1"], "Esc closes during the push");
-  d.close();
-  b.release();
-  await Promise.all(b.spawned);
-  assert.deepEqual(b.notes, ["Pushed"]);
-  const mac = b.execs.find(([program, , script]) => program === "sh" && /terminal-notifier/.test(script));
-  assert.ok(mac, "a macOS notification: no shown dialog follows it");
-  assert.deepEqual(mac.slice(-2), ["Pushed", "feature/x · Pushed · GitHub Actions"]);
-  assert.equal(b.runner.pushJob(PUSH.ctx), null, "ended: no running job");
-  assert.deepEqual(reloads, [["start", false]], "a closed dialog hears no end");
+test("PUSH RUNNER: the runner runs a queued Push; its end is a notification only when no shown dialog follows it", async () => {
+  for (const [follow, told] of [[null, [["Pushed", "feature/x · Pushed · GitHub Actions"]]], [() => false, [["Pushed", "feature/x · Pushed · GitHub Actions"]]], [() => true, []]]) {
+    const b = runnerBench(), job = b.runner.makeJob(PUSH.ctx);
+    new b.runner.PushRunner().init(b.cx);
+    assert.equal(b.runner.queueJob(job), true);
+    assert.deepEqual([b.runner.pushJob(PUSH.ctx) === job, job.pinned], [true, false], "the repo's running job; the runner runs it: nothing holds the dialog");
+    if (follow) b.runner.watchJob(job, follow);
+    b.tickAll();
+    assert.equal(job.state.label, "Generating");
+    b.release();
+    await Promise.all(b.spawned);
+    assert.deepEqual([b.runner.pushJob(PUSH.ctx), job.pushed, b.notes], [null, true, ["Pushed"]]);
+    assert.deepEqual(b.execs.filter(([program]) => program === "sh").map((x) => x.slice(-2)), told);
+  }
 });
 
-test("PUSH RUNNER: a dialog opened during the push follows it, shows its end and sends no notification", async () => {
-  const b = runnerBench({ fail: "network unavailable" });
-  const pr = new b.runner.PushRunner();
+test("PUSH RUNNER: a runner that goes tells of a failed job no shown dialog follows; a followed one is not told", () => {
+  const b = runnerBench(), pr = new b.runner.PushRunner();
   pr.init(b.cx);
-  const first = diffDialog({ ...b.env, runner: b.runner }, { push: PUSH, overlay: "review-1", embedded: true, onPush() {} });
-  first.cx.timer = b.timer;
-  clickId(first.d, "git-diff-push", first.cx);
-  b.tickAll();
-  first.d.close();
-  const reloads = [];
-  const again = diffDialog({ ...b.env, runner: b.runner }, { push: PUSH, overlay: "review-2", embedded: true,
-    onPush: (_cx, phase, pushed) => reloads.push([phase, pushed]) });
-  // diffDialog's init ran without a timer: follow by hand, as its followBeat does.
-  assert.equal(again.d.pushing(), true, "opened during the push: it shows it");
-  b.release();
-  await Promise.all(b.spawned);
-  again.d.followJob(again.cx);
-  assert.deepEqual(reloads, [["end", false]]);
-  assert.equal(again.d.pushState.error, "network unavailable", "the error stays shown");
-  assert.ok(!b.execs.some(([, , script]) => /terminal-notifier/.test(script ?? "")), "seen: no notification");
-});
-
-test("PUSH RUNNER: with no runner the Push runs in the dialog's copy, which stays open; a runner that goes fails its jobs", async () => {
-  const closed = [];
-  const b = runnerBench({ closed });
-  const ends = [];
-  const { d, cx, jobs } = diffDialog({ ...b.env, runner: b.runner }, { push: PUSH, overlay: "review-1", embedded: true, onPush: (_cx, phase, pushed) => ends.push([phase, pushed]) });
-  cx.timer = b.timer;
-  clickId(d, "git-diff-push", cx);
-  assert.equal(d.pinned(), true, "no runner: pinned to this copy");
-  d.keyDown({ key: "escape" }, { ...cx, stop_propagation() {} });
-  d.outside(cx);
-  assert.deepEqual(closed, [], "Esc and a press beside wait for it");
-  b.release();
-  await Promise.all(jobs);
-  assert.deepEqual(ends, [["start", false], ["end", true]], "its own end, at once");
-  assert.equal(d.pinned(), false);
-
-  const c = runnerBench();
-  const pr = new c.runner.PushRunner();
-  pr.init(c.cx);
-  const job = c.runner.makeJob(PUSH.ctx);
-  assert.equal(c.runner.queueJob(job), true);
+  const [alone, shown, ended] = ["/a", "/b", "/c"].map((root) => b.runner.makeJob({ ...PUSH.ctx, root }));
+  for (const job of [alone, shown, ended]) assert.equal(b.runner.queueJob(job), true);
+  b.runner.watchJob(shown, () => true);
+  b.runner.failJob(ended, "ended before");
   pr.close();
-  assert.equal(job.state.busy, false);
-  assert.match(job.state.error, /push runner stopped/);
-  assert.equal(c.runner.queueJob(c.runner.makeJob(PUSH.ctx)), false, "a closed runner takes no job");
+  const stopped = "The push runner stopped; check the branch, then push again";
+  assert.deepEqual([alone, shown, ended].map((job) => [job.state.busy, job.state.error]), [[false, stopped], [false, stopped], [false, "ended before"]]);
+  assert.deepEqual(b.execs.map((x) => x.slice(-2)), [["Push failed", `feature/x: ${stopped}`]]);
+  assert.equal(b.runner.queueJob(b.runner.makeJob(PUSH.ctx)), false, "a closed runner takes no job");
 });
 
-// PUSH RUNNER review fixes: the Review holds Esc while any tab pins a Push (spec.held); a pinned job its copy drops ends
-// as failed and a late end of it is ignored; a view made before a job another copy started follows it.
-test("PUSH RUNNER: held by another tab, a failed pinned job stays failed, and a view adopts a later job", async () => {
-  const closed = [];
-  const b = runnerBench({ closed });
-  const { d, cx } = diffDialog({ ...b.env, runner: b.runner }, { push: PUSH, overlay: "review-1", embedded: true, held: () => true, onPush() {} });
-  cx.timer = b.timer;
-  d.keyDown({ key: "escape" }, { ...cx, stop_propagation() {} });
-  d.outside(cx);
-  assert.deepEqual(closed, [], "another tab's pinned Push holds the dialog");
-
+// PUSH RUNNER: a pinned job its copy drops ends as failed and a late end of it is ignored.
+test("PUSH RUNNER: a failed pinned job stays failed", async () => {
+  const b = runnerBench();
   const ends = [];
   const job = b.runner.makeJob(PUSH.ctx);
   assert.equal(b.runner.queueJob(job), false, "no runner: pinned");
@@ -950,20 +871,6 @@ test("PUSH RUNNER: held by another tab, a failed pinned job stays failed, and a 
   assert.deepEqual(ends, [], "the late end of a failed job is ignored");
   assert.equal(job.pushed, false);
   assert.match(job.state.error, /Review closed/);
-
-  const c = runnerBench();
-  const { d: view, cx: vcx } = diffDialog({ ...c.env, runner: c.runner }, { push: PUSH, overlay: "review-1", embedded: true, onPush() {} });
-  vcx.timer = c.timer;
-  assert.equal(view.job ?? null, null);
-  const pr = new c.runner.PushRunner();
-  pr.init(c.cx);
-  const other = c.runner.makeJob(PUSH.ctx);
-  c.runner.queueJob(other);
-  view.followJob(vcx);
-  assert.equal(view.job, other, "the view follows a job started after it was made");
-  assert.equal(view.pushing(), true);
-  view.close();
-  pr.close();
 });
 
 // REVIEW COMMIT NOTE: runPush lists each commit it makes (sha, branch, subject), also when its push fails after it.
@@ -1000,7 +907,7 @@ test("REVIEW COMMIT NOTE: a reconcile records its merge commit, not a fast-forwa
   ff.write("remote", "remote\n"); ff.git("add", "-A"); ff.git("commit", "-m", "remote work"); ff.git("push", "origin", "HEAD");
   ff.git("reset", "--hard", start);
   const ffMade = [];
-  await ff.pushModule.runPush({ ...ff.context(), head: start }, { exec: ff.exec, generate: ff.generate, timer: ff.timer, cache: {}, progress() {}, reconcile: true, made: ffMade });
+  await ff.pushModule.runPush({ ...ff.context(), head: start }, { exec: ff.exec, generate: ff.generate, timer: ff.timer, progress() {}, reconcile: true, made: ffMade });
   assert.deepEqual(ffMade, [], "a fast-forward makes no commit");
 });
 
@@ -1063,8 +970,8 @@ test("the file editor takes its language from the file's ending; the caller says
   assert.deepEqual([readonly, font_size, folding], [false, 14, false]);
 });
 
-test("Edit shows the whole file read-only: the working tree's, a commit's, a deleted file's last version; none in a remote dialog", async () => {
-  const hash = "2".repeat(40), parent = "1".repeat(40), opened = [];
+test("Edit shows the whole file read-only: the working tree's, a deleted file's last version", async () => {
+  const base = "1".repeat(40), note = "Read-only · deleted file, last version", opened = [];
   const env = { newEditor: (...args) => { opened.push(args); return fakeCode(args[0]); },
     exec: async (_p, args) => (args[0] !== "show" ? { code: 0, stdout: "@@ -1 +1 @@" } : args[1].startsWith("3") ? { code: 128, stdout: "" } : { code: 0, stdout: `shown ${args[1]}` }) };
   const open = async (spec) => {
@@ -1074,12 +981,12 @@ test("Edit shows the whole file read-only: the working tree's, a commit's, a del
     const { code, error } = m.d.raw;
     return [code?.value() ?? error, Boolean(code) && descendants(m.d.render()).some((n) => n.asset === code), nodeTexts(m.d).filter((x) => x.startsWith("Read-only"))];
   };
+  const gone = (from) => open({ files: [{ path: "b", status: "D" }], index: 0, base: from });
   assert.deepEqual(await open(), ["x\r\ny", true, []]);
-  assert.deepEqual(await open({ files: [{ path: "b", status: "D" }], index: 0 }), ["shown HEAD:b", true, ["Read-only · deleted file, last version"]]);
-  assert.deepEqual(await open({ commit: { hash, parents: [parent] } }), [`shown ${hash}:b`, true, ["Read-only · 22222222"]]);
-  assert.deepEqual(await open({ commit: { hash: "3".repeat(40), parents: [] } }), ["This file is not in this version", false, ["Read-only · 33333333"]]);
+  assert.deepEqual(await gone(null), ["shown HEAD:b", true, [note]]);
+  assert.deepEqual(await gone(base), [`shown ${base}:b`, true, [note]]);
+  assert.deepEqual(await gone("3".repeat(40)), ["This file is not in this version", false, [note]]);
   assert.deepEqual(opened.map(([, path, readonly, options]) => [path, readonly, { ...options }]), Array(3).fill(["b", true, { soft_wrap: true }]));
-  assert.ok(!nodeIds(editDialog({}, { on: "m1" }).d).includes("git-diff-raw"));
 });
 
 test("Edit says why it cannot show a file, and reads it again when it opens once more", async () => {
@@ -1149,14 +1056,7 @@ test("Diff again takes the keyboard back and loads a diff not seen yet; Edit aga
   assert.deepEqual([d.showingRaw(), d.raw.code === code, read], [true, true, ["/repo/b", "/repo/c"]]);
 });
 
-test("a press beside the diff dialog closes it", () => {
-  const closed = [];
-  const { d, cx } = editDialog({ closeOverlay: (id) => closed.push(id) }, { overlay: "diff-1" });
-  find(d.render(), "git-graph-diff").handlers.on_mouse_down_out({}, cx);
-  assert.deepEqual(closed, ["diff-1"]);
-});
-
-// RESPONSIVE MODES: the panel's × outside wide mode, the phone toolbar, fitted overlays and the stacked diff dialog.
+// RESPONSIVE MODES: the panel's ×, the phone toolbar, fitted overlays and the stacked diff dialog.
 const modeEnv = (mode, extra = {}) => ({ shared: (key) => (key === "herdr.responsive" ? { mode, short: false, region: "terminal" } : undefined), ...extra });
 const graphUi = { div: element, h_flex: element, v_flex: element, image: element, svg: element, available: () => false, icon: (name) => name };
 
@@ -1165,17 +1065,14 @@ test("a narrow diff dialog stacks the file list under a Files bar; a pick folds 
   d.split.total = 1000;
   let ids = nodeIds(d);
   assert.ok(ids.includes("git-diff-resize") && !ids.includes("git-diff-files-bar"), "the side split stays when wide");
-  const wideNodes = descendants(d.render()), wideRaw = wideNodes.find((n) => n.key === "git-diff-raw");
-  const wideFooter = wideNodes.find((n) => n.items.includes(wideRaw));
-  assert.ok(wideFooter.style.h[0] === 48 && !wideFooter.style.flex_wrap);
+  const wraps = () => find(d.render(), "footer").style.flex_wrap[0];
+  assert.equal(wraps(), false);
   d.split.total = 500;
   let nodes = descendants(d.render());
   ids = nodes.map((n) => n.key);
   assert.ok(ids.includes("git-diff-files-bar") && !ids.includes("git-diff-resize"));
   assert.ok(nodes.some((n) => n.items.includes("Files ▾")) && nodes.some((n) => n.items.includes("Loading diff…")));
-  const raw = nodes.find((n) => n.key === "git-diff-raw");
-  const footer = nodes.find((n) => n.items.includes(raw));
-  assert.ok(footer.style.flex_wrap && !footer.style.h, "the footer buttons wrap");
+  assert.equal(wraps(), true, "the footer buttons wrap");
   nodes.find((n) => n.key === "git-diff-files-bar").handlers.on_click({}, cx);
   nodes = descendants(d.render());
   assert.ok(nodes.some((n) => n.items.includes("Files ▴")) && !nodes.some((n) => n.items.includes("Loading diff…")));
@@ -1189,14 +1086,14 @@ test("a narrow diff dialog stacks the file list under a Files bar; a pick folds 
 // REVIEW DIALOG (references/panels.md): the space row's Review lists each project's uncommitted files (against HEAD).
 test("REVIEW DIALOG: a review base replaces HEAD in the diff, search and raw reads; a bad base is refused", () => {
   const g = load("git.js", "diffArgs, diffAllArgs, rawArgs, reviewFilesArgs, joinFilesZ", { exports: {} });
-  const base = "c".repeat(40), commit = { hash: "*", parents: [], uncommitted: true, base };
-  assert.deepEqual([...g.diffArgs(commit, "a")], ["diff", "--no-color", "--no-ext-diff", "--no-textconv", base, "--", "a"]);
-  assert.equal(g.diffAllArgs(commit, ["a"]).includes(base), true);
-  assert.equal(g.diffAllArgs(commit, ["a"]).includes("HEAD"), false);
-  assert.deepEqual([...g.rawArgs(commit, { path: "a", status: "D" })], ["show", `${base}:a`]);
-  assert.equal(g.rawArgs(commit, { path: "a", status: "M" }), null);
-  assert.deepEqual([...g.diffArgs({ uncommitted: true }, "a")].at(-3), "HEAD");
-  assert.throws(() => g.diffArgs({ uncommitted: true, base: "--output=x" }, "a"), /Invalid commit identity/);
+  const base = "c".repeat(40);
+  assert.deepEqual([...g.diffArgs(base, "a")], ["diff", "--no-color", "--no-ext-diff", "--no-textconv", base, "--", "a"]);
+  assert.equal(g.diffAllArgs(base, ["a"]).includes(base), true);
+  assert.equal(g.diffAllArgs(base, ["a"]).includes("HEAD"), false);
+  assert.deepEqual([...g.rawArgs(base, { path: "a", status: "D" })], ["show", `${base}:a`]);
+  assert.equal(g.rawArgs(base, { path: "a", status: "M" }), null);
+  assert.deepEqual([...g.diffArgs(null, "a")].at(-3), "HEAD");
+  assert.throws(() => g.diffArgs("--output=x", "a"), /Invalid commit identity/);
   assert.throws(() => g.reviewFilesArgs("HEAD"), /Invalid commit identity/);
   assert.deepEqual([...g.reviewFilesArgs(base).status], ["-c", "diff.autoRefreshIndex=true", "diff", "-z", "--no-renames", "--no-ext-diff", base, "--name-status"]);
   const z = g.joinFilesZ("M\0a b\0A\0say \"hi\".txt\0D\0tab\tx\0", "1\t2\ta b\0-\t-\tsay \"hi\".txt\0");
@@ -1208,8 +1105,8 @@ test("REVIEW DIALOG: a review base replaces HEAD in the diff, search and raw rea
 const urlUser = () => load("../git-operation.js", "GH_URL_USER", { shared: () => null, setShared() {} }).GH_URL_USER;
 
 function reviewModule(env = {}) {
-  const g = load("git.js", "READ, STATUS, parseStatus, joinFilesZ, reviewFilesArgs", { exports: {} });
-  const push = load("push.js", "pendingOrigin, LONG", { ...integration("/w/herdr", {}, "/w/orchestrator"), READ: g.READ, shared: () => null, acquireOperation() {} });
+  const g = load("git.js", "READ, STATUS, parseStatus, joinFilesZ, reviewFilesArgs, objectId", { exports: {} });
+  const push = load("push.js", "pendingOrigin, LONG", { ...integration("/w/herdr", {}, "/w/orchestrator"), READ: g.READ, acquireOperation() {} });
   return load("review.js", "reviewFolders, loadProject, pushSpec, reviewProjects, ReviewDialog, reviewMain, reviewOpen, REVIEW, REVIEW_STEP, REVIEW_PUSH, REVIEW_BEAT_MS, REVIEW_FRESH_MS, FETCH", { ...g, ...push, ...integration("/w/herdr", {}, "/w/orchestrator"),
     acquireOperation: () => ({ release() {} }), operationBusy: () => false, GH_URL_USER: urlUser(), image: element,
     div: element, svg: element, v_flex: element, h_flex: element, theme: () => ({}), closeOverlay() {}, props: () => ({}), spaces: () => [], panes: () => [],
@@ -1347,7 +1244,7 @@ test("REVIEW DIALOG: a project carries its Push: on with origin and changes, off
   const { loadProject } = reviewModule();
   const p = await loadProject(root, "release", git);
   assert.equal(p.source, "release");
-  assert.deepEqual(JSON.parse(JSON.stringify(p.push.ctx)), { root, on: null, current: "feature/x", head: p.head, branches: [], remotes: ["origin"] });
+  assert.deepEqual(JSON.parse(JSON.stringify(p.push.ctx)), { root, on: null, current: "feature/x", head: p.head });
   assert.equal(p.push.enabled, true);
   sh(root, "switch", "-q", "--detach");
   const detached = await loadProject(root, null, git);
@@ -1357,6 +1254,115 @@ test("REVIEW DIALOG: a project carries its Push: on with origin and changes, off
   sh(root, "remote", "remove", "origin");
   const local = await loadProject(root, null, git);
   assert.equal(local.push.enabled, false, "no origin: Push off, still shown");
+});
+
+const plain = (value) => JSON.parse(JSON.stringify(value));
+// The real git, but the commands holding one of the given words (their arguments joined) answer after their own number of
+// turns, with the given answer when there is one (an Error rejects).
+const turns = async (n) => { for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve)); };
+const lateGit = (git, rules) => async (args, cwd) => {
+  const rule = rules.find((x) => `${args.join(" ")} @${cwd}`.includes(x.words));
+  if (!rule) return git(args, cwd);
+  await turns(rule.after ?? 0);
+  if (rule.answer instanceof Error) throw rule.answer;
+  return rule.answer ? { code: 0, stdout: "", stderr: "", ...rule.answer } : git(args, cwd);
+};
+
+test("REVIEW DIALOG: a read that fails keeps its message while others still run or fail later", async (t) => {
+  const { root, git, sh } = reviewRepo(t);
+  const { loadProject, reviewProjects } = reviewModule();
+  const lost = [], onLost = (e) => lost.push(String(e));
+  process.on("unhandledRejection", onLost);
+  t.after(() => process.off("unhandledRejection", onLost));
+  const later = [{ words: "remote @", after: 6, answer: new Error("remote timed out") }, { words: "rev-list", after: 7, answer: new Error("count timed out") }];
+  const failed = await loadProject(root, "release", lateGit(git, [{ words: "--numstat", answer: { code: 128, stderr: "fatal: bad index\n" } }, ...later]));
+  assert.deepEqual(plain(failed), { root, label: "repo-1", branch: "feature/x", head: sh(root, "rev-parse", "HEAD"), base: sh(root, "rev-parse", "HEAD"),
+    files: [], more: 0, error: "fatal: bad index", source: "release" });
+  const quiet = await loadProject(root, null, lateGit(git, [{ words: "--name-status", after: 2, answer: { code: 1 } }, ...later]));
+  assert.equal(quiet.error, "git diff failed");
+  const tab = async (rules) => plain(await reviewProjects({ tabs: [] }, [], { folders: [{ path: root }] }, lateGit(git, rules), [], []));
+  for (const words of ["--numstat", "--name-status", "status --porcelain", "HEAD^{commit}"])
+    assert.deepEqual(await tab([{ words, after: 1, answer: new Error("git timed out") }, ...later]),
+      [{ root, label: "repo-1", branch: "", files: [], more: 0, error: "git timed out" }], words);
+  const unread = await loadProject(root, null, lateGit(git, [{ words: "status --porcelain", after: 2, answer: { code: 128, stdout: "?? half.txt\0", stderr: "fatal: locked" } }]));
+  assert.deepEqual(plain(unread.files.map((f) => f.path)), ["gone.txt", "kept.txt", 'say "hi".txt'], "a status that fails lists no untracked file");
+  assert.equal(unread.push.dirty, 0);
+  sh(root, "add", "-A");
+  sh(root, "commit", "-qm", "all");
+  const base = sh(root, "merge-base", "HEAD", "origin/release");
+  const branch = await loadProject(root, null, lateGit(git, [{ words: `${base} --numstat`, answer: { code: 128, stderr: "fatal: no base" } }, ...later]));
+  assert.equal(branch.error, "fatal: no base");
+  assert.equal(branch.target, "release");
+  assert.equal(branch.base, sh(root, "rev-parse", "HEAD"));
+  await turns(12);
+  assert.deepEqual(lost, []);
+});
+
+test("REVIEW DIALOG: the reads of a project that need nothing of each other run side by side, each once", async (t) => {
+  const { root, git, sh } = reviewRepo(t);
+  const { loadProject } = reviewModule();
+  const counted = async () => {
+    const calls = [];
+    let now = 0, most = 0;
+    await loadProject(root, "release", async (args, cwd) => {
+      calls.push(args.join(" "));
+      most = Math.max(most, ++now);
+      await turns(1);
+      now--;
+      return git(args, cwd);
+    });
+    assert.equal(new Set(calls).size, calls.length);
+    return [calls.length, most];
+  };
+  assert.deepEqual(await counted(), [7, 5]);
+  sh(root, "add", "-A");
+  sh(root, "commit", "-qm", "all");
+  assert.deepEqual(await counted(), [10, 5]);
+});
+
+test("REVIEW DIALOG: the files show with Push off when its reads fail; a repo with no commits and no status keeps its message", async (t) => {
+  const { root, temp, git, sh } = reviewRepo(t);
+  const { loadProject } = reviewModule();
+  for (const answer of [new Error("remote timed out"), { code: 128 }]) {
+    const p = await loadProject(root, null, lateGit(git, [{ words: "remote @", after: 3, answer }]));
+    assert.equal(p.files.length, 4);
+    assert.equal(p.push.enabled, false);
+    assert.deepEqual([p.push.ctx.root, p.push.ctx.on, p.push.ctx.current, p.push.ctx.head], [root, null, "feature/x", p.head]);
+  }
+  assert.equal((await loadProject(root, null, lateGit(git, [{ words: "rev-list", answer: new Error("count timed out") }]))).push.enabled, true, "changed files are enough");
+  const unborn = path.join(temp, "unborn");
+  fs.mkdirSync(unborn);
+  sh(unborn, "init", "-q", "-b", "master");
+  fs.writeFileSync(path.join(unborn, "a.txt"), "a\n");
+  const none = await loadProject(unborn, null, lateGit(git, [{ words: "status --porcelain", after: 2, answer: { code: 128, stderr: "fatal: locked" } }]));
+  assert.deepEqual(plain(none), { root: unborn, label: "unborn", branch: "master", head: null, files: [], more: 0, error: "No commits yet", source: null });
+  const off = await loadProject(unborn, null, lateGit(git, [{ words: "remote @", after: 3, answer: new Error("remote timed out") }]));
+  assert.deepEqual(plain(off.files.map((f) => f.path)), ["a.txt"]);
+  assert.deepEqual([off.push.enabled, off.push.ctx.current, off.push.ctx.head], [false, "master", null]);
+});
+
+test("REVIEW DIALOG: a clean branch compares with the first of its targets origin has; one with no common commit lists nothing", async (t) => {
+  const { root, temp, git, sh } = reviewRepo(t);
+  const { loadProject } = reviewModule();
+  const origin = path.join(temp, "origin");
+  sh(root, "add", "-A");
+  sh(root, "commit", "-qm", "all");
+  sh(origin, "branch", "topic", "release~1");
+  sh(origin, "branch", "main", "release");
+  sh(origin, "switch", "-q", "--orphan", "other");
+  sh(origin, "commit", "-q", "--allow-empty", "-m", "own history");
+  sh(root, "fetch", "-q");
+  const read = async (source) => { const p = await loadProject(root, source, git); return [p.mode, p.target, p.heading, p.files.length, p.error, p.base === p.head]; };
+  const base = "Diff from feature/x to origin/";
+  assert.deepEqual(await read("topic"), ["branch", "topic", `${base}topic`, 5, undefined, false]);
+  for (const source of [null, "gone", "-x", "a..b", "a b"]) assert.deepEqual(await read(source), ["branch", "release", `${base}release`, 5, undefined, false], String(source));
+  assert.deepEqual(await read("other"), ["uncommitted", "other", "Uncommitted changes", 0, undefined, true], "no common commit: nothing listed, no other target tried");
+  sh(root, "switch", "-q", "--detach");
+  assert.deepEqual((await read(null))[2], `Diff from ${sh(root, "rev-parse", "HEAD").slice(0, 8)} to origin/release`);
+  sh(root, "update-ref", "-d", "refs/remotes/origin/release");
+  assert.deepEqual((await read(null))[1], "main");
+  sh(root, "update-ref", "-d", "refs/remotes/origin/main");
+  assert.deepEqual(await read(null), ["uncommitted", null, "Uncommitted changes", 0, undefined, true]);
 });
 
 test("REVIEW DIALOG: a space's projects come from its space-info folders and its terminals, once per repo, no Orchestrator folder outside an Orchestrator space", async (t) => {
@@ -1381,11 +1387,95 @@ test("REVIEW DIALOG: a space's projects come from its space-info folders and its
   assert.deepEqual(JSON.parse(JSON.stringify(none.map((p) => p.label).sort())), ["orchestrator", "repo-1"]);
 });
 
-test("REVIEW DIALOG: one embedded diff dialog per project tab, Ctrl+] / [ switch, other keys and the outside press go to the shown tab", async () => {
+test("REVIEW DIALOG: the tabs keep the order of the folders, whichever answers first; a folder git cannot read is left out", async (t) => {
+  const { root, temp, git, sh } = reviewRepo(t);
+  const { reviewProjects } = reviewModule();
+  const second = path.join(temp, "repo-2"), space = { id: "s1", name: "work", tabs: [{ id: "t1" }] };
+  sh(temp, "clone", "-q", path.join(temp, "origin"), second);
+  for (const dir of ["a", "b"]) fs.mkdirSync(path.join(root, dir));
+  const tabs = async (folders, rules, homes = []) => {
+    const at = (x) => path.join(temp, x);
+    const info = { folders: folders.map(([x, target]) => ({ path: at(x), ...(target ? { target } : {}) })) };
+    const found = await reviewProjects(space, [{ tab: "t1", cwd: at("repo-2") }], info, lateGit(git, rules.map((r) => ({ ...r, words: `--show-toplevel @${at(r.at)}` }))), homes.map(at), []);
+    return plain(found.map((p) => [p.label, p.source]));
+  };
+  assert.deepEqual(await tabs([["repo-1/a", "release"], ["repo-1/b", "main"]], [{ at: "repo-1/a", after: 5 }, { at: "repo-1/b", after: 2 }]), [["repo-1", "release"], ["repo-2", null]]);
+  assert.deepEqual(await tabs([["repo-1/a", "release"], ["repo-2", "main"], ["repo-1", "other"]], [{ at: "repo-2", after: 4 }]), [["repo-1", "other"], ["repo-2", "main"]]);
+  assert.deepEqual(await tabs([["repo-1/b", "release"], ["repo-1/a", "main"]], [{ at: "repo-1/b", after: 1, answer: new Error("cannot start git") }]), [["repo-1", "main"], ["repo-2", null]]);
+  assert.deepEqual(await tabs([["origin/none"], ["repo-1/a", "x"]], [{ at: "repo-1/a", after: 3 }], ["repo-1"]), [["repo-2", null]], "the Orchestrator folder has no tab here");
+});
+
+// The real diff views in the real Review, driven through the handlers it draws: a tab with three files, one with one file and
+// one with none. press: the key goes to the shown view first (from "strip": not), then to the Review, until one stops it.
+function drawnReview(env = {}, { panel = false } = {}) {
+  const store = {}, closed = [], id = "a".repeat(40), jobs = [];
+  const ui = { ...dialogUi, Editor: { new: element }, shared: (key) => store[key] ?? null, setShared: (key, value) => { store[key] = value; },
+    props: () => (panel ? { view: "panel" } : { space: "s1", overlay: "ov" }), spaces: () => [{ id: "s1", name: "work", tabs: [], active: true }],
+    layout: () => ({ id: "root", children: [{ id: "panel", hidden: false, children: [{ id: "panel-body", active: "review" }] }] }),
+    ...env, closeOverlay: (overlay) => closed.push(overlay) };
+  const { DiffDialog, runner } = dialogModule(ui), { ReviewDialog } = reviewModule({ ...ui, DiffDialog, runner });
+  const d = new ReviewDialog();
+  const cx = { notify() {}, focus_handle: () => ({ focus() {}, is_focused: () => false }), write_to_clipboard() {},
+    timer: { every: () => ({ cancel() {} }), after: () => ({ cancel() {} }) } };
+  cx.spawn = (fn) => jobs.push(fn({ ...cx, sleep: async () => {} }));
+  d.init(cx);
+  d.gen++;
+  d.projects = [["one", ["a", "b", "c"]], ["two", ["z"]], ["three", []]].map(([label, files]) => ({ root: `/${label}`, label, head: id, base: id, branch: "feature/x",
+    mode: "uncommitted", target: null, heading: "Uncommitted changes", more: 0, files: files.map((file) => ({ path: file, status: "M", add: 1, del: 0 })),
+    push: { ctx: { root: `/${label}`, on: null, current: "feature/x", head: id }, dirty: files.length, enabled: true } }));
+  d.state = "ready";
+  d.show(0, cx);
+  const press = (key, from = "view", modifiers = {}) => {
+    let stopped = false;
+    const tree = d.render(cx), kx = { ...cx, stop_propagation: () => { stopped = true; } };
+    for (const at of from === "strip" ? ["git-graph-review"] : ["git-graph-diff", "git-graph-review"]) if (!stopped) find(tree, at).handlers.on_key_down({ key, modifiers }, kx);
+    return stopped;
+  };
+  return { d, cx, jobs, closed, store, press, view: () => d.views.get(d.at),
+    beside: () => find(d.render(cx), "git-graph-review").handlers.on_mouse_down_out({}, cx), click: (at) => find(d.render(cx), at).handlers.on_click({}, cx) };
+}
+
+test("REVIEW DIALOG: Esc clears the file filter, then closes the dialog once; a press beside closes it; the other keys act once", () => {
+  for (const from of ["view", "strip"]) {
+    const r = drawnReview();
+    r.view().search.type("b", r.cx);
+    assert.deepEqual([r.press("escape", from), r.view().query, r.closed.length], [true, "", 0], "the filter first");
+    assert.deepEqual([r.press("down", from), r.view().index], [true, 2]);
+    assert.deepEqual([r.press("up", from), r.view().index], [true, 1]);
+    assert.deepEqual([r.press("x", from), r.press("c", from, { platform: true })], [false, false], "not its keys, nothing selected");
+    r.view().raw = { path: "b", file: r.view().files[1], code: fakeCode("b"), focused: true };
+    r.view().mode = "raw";
+    assert.deepEqual([r.press("down", from), r.view().index], [false, 1], "the editor keeps its keys");
+    assert.deepEqual([r.press("escape", from), r.closed], [true, ["ov"]], "Esc closes, also from the editor");
+    assert.deepEqual([r.press("]", from, { control: true }), r.d.at], [true, 1]);
+    r.beside();
+    assert.deepEqual(r.closed, ["ov", "ov"]);
+  }
+  const r = drawnReview();
+  r.d.show(2, r.cx);
+  assert.deepEqual([r.press("escape", "strip"), r.press("down", "strip"), r.closed], [true, false, ["ov"]], "a tab with no files");
+  r.beside();
+  assert.equal(r.closed.length, 2);
+  r.d.close();
+  r.beside();
+  assert.equal(r.closed.length, 2, "closed already");
+});
+
+test("PANEL VIEWS: Esc in the contained Review clears the filter, closes nothing and goes no further", () => {
+  for (const from of ["view", "strip"]) {
+    const r = drawnReview({}, { panel: true });
+    r.view().search.type("b", r.cx);
+    assert.deepEqual([r.press("escape", from), r.view().query], [true, ""]);
+    assert.equal(r.press("escape", from), true);
+    assert.deepEqual(r.closed, []);
+    assert.equal(find(r.d.render(r.cx), "git-graph-review").handlers.on_mouse_down_out, undefined);
+  }
+});
+
+test("REVIEW DIALOG: one diff dialog per project tab, Ctrl+] / [ switch, other keys go to the shown tab, the outside press closes", async () => {
   const made = [], closed = [];
   class DiffDialog {
     init(_cx, spec) { this.spec = spec; this.handle = { focus() {} }; made.push(this); }
-    outside() { this.outsides = (this.outsides ?? 0) + 1; }
     keyDown(e) { (this.keys ??= []).push(e.key); }
     close() { closed.push(this.spec.root); }
     render() { return element(); }
@@ -1403,9 +1493,7 @@ test("REVIEW DIALOG: one embedded diff dialog per project tab, Ctrl+] / [ switch
   d.state = "ready";
   d.show(1, cx);
   assert.equal(made.length, 1);
-  assert.equal(made[0].spec.embedded, true);
-  assert.equal(made[0].spec.commit.base, "c".repeat(40));
-  assert.equal(made[0].spec.overlay, "ov");
+  assert.equal(made[0].spec.base, "c".repeat(40));
   d.keyDown({ key: "]", modifiers: { platform: true, shift: true } }, cx); // Herdr's global tab.next: not the dialog's
   assert.equal(d.at, 1);
   assert.equal(made[0].spec.key, "p1-");
@@ -1415,170 +1503,565 @@ test("REVIEW DIALOG: one embedded diff dialog per project tab, Ctrl+] / [ switch
   assert.equal(d.at, 0); // wraps; the empty project makes no dialog
   assert.equal(made.length, 1);
   d.outside();
-  assert.deepEqual(closed, ["overlay:ov"]); // no dialog in the tab: the review closes itself
+  assert.deepEqual(closed, ["overlay:ov"]);
   d.keyDown({ key: "[", modifiers: { control: true } }, cx);
   assert.equal(d.at, 1);
   d.outside();
-  assert.equal(made[0].outsides, 1);
   d.close();
-  assert.deepEqual(closed, ["overlay:ov", "/b"]);
+  assert.deepEqual(closed, ["overlay:ov", "overlay:ov", "/b"]);
 });
 
-// PUSH / FETCH (Review): each tab's diff dialog gets Push, the Fetch hook and a reload after a
-// push; Cmd+Shift+P (herdr-tabs "palette") presses the shown tab's Push; Fetch runs git fetch in the shown project only.
-test("REVIEW DIALOG: Cmd+Shift+P pushes the shown tab; Fetch fetches the shown project, then its tab reads again", async () => {
-  const made = [], execs = [], store = {}, polls = [];
-  let busy = false;
+// The footer of both kinds of tab in the real Review: "files" (uncommitted files, so a diff view) and "empty" (none), each with a
+// commit to push. The clock moves by pass(ms); a fetch (net) and a Push (pushes) run until the test ends them. foot(): the shown
+// tab's footer as text: "! error", then its buttons, "(…)" one that is off, "*" one with a spinner.
+const KINDS = ["files", "empty"];
+const flush = () => turns(12);
+function footerBench({ runner: running = true } = {}) {
+  const b = { store: {}, clock: { now: 1_000_000_000 }, net: [], pushes: [], told: [], runs: [], reads: [], closed: [], hidden: false, space: "s1",
+    repos: Object.fromEntries(KINDS.map((kind) => [`/${kind}`, { head: "a".repeat(40), files: kind === "files" ? ["a", "b"] : [], ahead: 1 }])) };
+  const beats = [], ok = (stdout) => ({ code: 0, stdout, stderr: "" });
+  const time = { Date: { now: () => b.clock.now }, shared: (key) => b.store[key] ?? null, setShared: (key, value) => { b.store[key] = value; } };
+  const git = (args, root) => {
+    const repo = b.repos[root], has = (word) => args.includes(word), each = (line) => ok(repo.files.map(line).join(""));
+    if (has("--show-toplevel")) return ok(`${root}\n`);
+    if (has("--abbrev-ref")) { b.reads.push(root); return repo.broken ? { code: 128, stdout: "", stderr: "" } : ok(`${repo.head}\nfeature/x\n`); }
+    if (has("symbolic-ref")) return ok(`${repo.branch ?? "feature/x"}\n`);
+    if (has("status")) return repo.broken ? { code: 128, stdout: "", stderr: "" } : each((f) => ` M ${f}\0`);
+    if (has("--name-status")) return each((f) => `M\0${f}\0`);
+    if (has("--numstat")) return each((f) => `1\t0\t${f}\0`);
+    if (has("remote")) return ok("origin\n");
+    if (has("rev-list")) return ok(`${repo.ahead}\n`);
+    if (has("merge-base")) return { code: 128, stdout: "", stderr: "" };
+    return ok(has("HEAD") ? `${repo.head}\n` : "@@ -1 +1 @@\n");
+  };
+  const lock = load("../git-operation.js", "operationId, operationBusy, acquireOperation", time);
+  const env = { ...dialogUi, ...load("agent-button.js", "agentButton", { h_flex: element }), theme: () => ({ solid: "solid" }), ...time, ...lock, Editor: { new: element }, props: () => b.props,
+    spaces: () => ["s1", "s2"].map((id) => ({ id, name: id, tabs: id === "s1" ? [{ id: "t1" }] : [], active: id === b.space })), panes: () => KINDS.map((kind) => ({ tab: "t1", cwd: `/${kind}` })),
+    layout: () => ({ id: "root", children: [{ id: "panel", hidden: b.hidden, children: [{ id: "panel-body", active: "review" }] }] }),
+    closeOverlay: (id) => b.closed.push(id), run: (name) => b.runs.push(name),
+    exec: async (program, args, { cwd } = {}) => {
+      if (program === "git") { await b.repos[cwd].gate; return git(args, cwd); }
+      if (program === "env") return new Promise((resolve) => b.net.push({ root: cwd, end: (error = "") => { resolve({ code: error ? 128 : 0, stdout: "", stderr: error }); return flush(); } }));
+      b.told.push(args.slice(-2));
+      return ok("");
+    },
+    runPush: (ctx, { timer, reconcile, progress, made }) => new Promise((resolve, reject) => {
+      const held = lock.acquireOperation(ctx, timer), end = (fn, value) => { held.release(); fn(value); return b.pass(120); };
+      b.pushes.push({ ctx: plain(ctx), reconcile, made, step: progress, done: () => end(resolve, { root: ctx.root, on: null, branch: "feature/x" }),
+        fail: (message, more) => end(reject, Object.assign(new Error(message), more)) });
+    }) };
+  const { DiffDialog, runner } = dialogModule(env), { ReviewDialog } = reviewModule({ ...env, DiffDialog, runner });
+  const context = (copy) => {
+    const at = (ms, fn, every) => { const beat = { ms, fn, every, copy, at: b.clock.now + ms, cancel() { beats.splice(beats.indexOf(beat), 1); } }; beats.push(beat); return beat; };
+    const cx = { notify() { copy.redraws++; }, stop_propagation() {}, focus_handle: () => ({ focus() {}, is_focused: () => false }),
+      timer: { every: (ms, fn) => at(ms, () => fn(cx), true), after: (ms, fn) => at(ms, () => fn(cx)) }, spawn: (fn) => { fn({ ...cx, sleep: async () => {} }); } };
+    return cx;
+  };
+  b.pass = async (ms) => {
+    for (const until = b.clock.now + ms;;) {
+      const beat = beats.filter((x) => !x.copy.gone && x.at <= until).sort((x, y) => x.at - y.at)[0];
+      b.clock.now = beat ? beat.at : until;
+      if (!beat) return flush();
+      if (beat.every) beat.at += beat.ms; else beat.cancel();
+      beat.fn();
+      await turns(1);
+    }
+  };
+  b.lock = (kind, ms) => { b.store["herdr-git.busy"] = { ...b.store["herdr-git.busy"], [lock.operationId({ root: `/${kind}` })]: { token: "other", expiresAt: b.clock.now + ms } }; };
+  b.watchers = (kind) => runner.pushJob({ root: `/${kind}`, on: null }).watchers.size;
+  b.press = () => { b.store["git-graph.review-push"] = { at: b.clock.now }; return b.pass(120); };
+  b.hold = (kind) => { let free; b.repos[`/${kind}`].gate = new Promise((resolve) => { free = resolve; }); return () => { free(); return flush(); }; };
+  b.open = async (kind, { panel = false, parts = false, settled = true } = {}) => {
+    b.props = { ...(panel ? { view: "panel" } : { space: "s1", overlay: "ov", parts }), carry: { root: `/${kind}` } };
+    const d = new ReviewDialog(), r = { d, at: KINDS.indexOf(kind), redraws: 0, edit: kind === "files" ? "Edit | " : "" }, cx = context(r);
+    d.init(cx);
+    await flush();
+    if (settled) for (const fetch of b.net.splice(0)) await fetch.end();
+    const row = () => find(parts ? d.footPart({}) : d.render(cx), "review-footer");
+    const label = (n) => (typeof n.items[0] === "string" ? n.items[0] : `*${n.items[0].items.find((x) => typeof x === "string")}`);
+    const part = (name) => row().items.find((n) => n.key === (name === "raw" ? "git-diff-raw" : `review-${name}`));
+    return Object.assign(r, { row, cx, part, tip: (name) => part(name).style.tooltip[0], show: (to) => d.show(KINDS.indexOf(to), cx),
+      foot: () => row().items.map((n) => (n.key === "review-error" ? `! ${label(n)}` : n.handlers.on_click ? label(n) : `(${label(n)})`)).join(" | "),
+      click: (name) => part(name).handlers.on_click({}, parts ? {} : cx), close: () => { d.close(); r.gone = true; },
+      leave: () => { const { on_key_down: key, on_mouse_down_out: beside } = find(d.render(cx), "git-graph-review").handlers; key({ key: "escape", modifiers: {} }, cx); beside?.({}, cx); } });
+  };
+  if (running) new runner.PushRunner().init(context({}));
+  return b;
+}
+
+test("REVIEW FOOTER: Fetch shows its run; a failure stays at the left and in its tooltip until the next Fetch", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench(), r = await b.open(kind, { settled: false }), busy = `${r.edit}(*Fetching) | (*Working)`, free = `${r.edit}Fetch | Push`;
+    assert.equal(r.foot(), busy, "the fetch on open");
+    for (const fetch of b.net.splice(0)) await fetch.end();
+    assert.equal(r.foot(), free);
+    assert.deepEqual([r.tip("fetch"), r.tip("push")], ["Fetch origin for this project", "Stage all changes, generate a message, commit, and push to origin"]);
+    r.click("fetch");
+    assert.equal(r.foot(), busy);
+    const read = b.hold(kind);
+    await b.net.shift().end();
+    assert.equal(r.foot(), busy, "the project is read again");
+    await read();
+    assert.equal(r.foot(), free);
+    r.click("fetch");
+    await b.net.shift().end("warning: x\nfatal: no network\n");
+    assert.deepEqual([r.foot(), r.tip("error"), r.tip("fetch")], [`! fatal: no network | ${free}`, "fatal: no network", "Fetch failed: fatal: no network"]);
+    r.click("fetch");
+    assert.equal(r.foot(), busy, "the next Fetch takes the failure away");
+  }
+});
+
+test("REVIEW FOOTER: another Git action's lock shows Working and refuses a Fetch; a lease that ran out redraws the footer", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench(), r = await b.open(kind), refused = "! A Git action is already running for this repository";
+    b.lock(kind, 12000);
+    assert.equal(r.foot(), `${r.edit}Fetch | (*Working)`);
+    r.click("fetch");
+    assert.deepEqual([b.net.length, r.foot()], [0, `${refused} | ${r.edit}Fetch | (*Working)`]);
+    const drawn = r.redraws;
+    await b.pass(11000);
+    assert.equal(r.redraws, drawn, "still locked");
+    await b.pass(6000);
+    assert.equal(r.redraws - drawn, 1);
+    assert.equal(r.foot(), `${refused} | ${r.edit}Fetch | Push`);
+    await b.pass(20000);
+    assert.equal(r.redraws - drawn, 1, "once");
+  }
+});
+
+test("REVIEW FOOTER: with both errors a tab with files shows the Push's, one without the Fetch's", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench(), r = await b.open(kind);
+    r.click("push");
+    await b.pass(120);
+    await b.pushes.shift().fail("offline");
+    r.click("fetch");
+    assert.equal(r.foot(), `! offline | ${r.edit}(*Fetching) | (*Working)`);
+    await b.net.shift().end("no network");
+    assert.equal(r.foot(), `! ${kind === "files" ? "offline" : "no network"} | ${r.edit}Fetch | Push`);
+    assert.equal(r.tip("error"), kind === "files" ? "offline" : "no network");
+  }
+});
+
+test("REVIEW FOOTER: a refused Push offers Merge origin and push from its own context; the next Push starts from the new commit", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench(), r = await b.open(kind), head = "c".repeat(40);
+    const first = { root: `/${kind}`, on: null, current: "feature/x", head: "a".repeat(40), space: "s1" }, refused = { ...first, branch: "feature/x", origin: "o1", space: "s2" };
+    r.click("push");
+    await b.pass(120);
+    assert.deepEqual([b.pushes[0].ctx, b.pushes[0].reconcile], [first, false]);
+    await b.pushes.shift().fail("rejected: fetch first", { reconcile: true, context: refused });
+    assert.equal(r.foot(), `! rejected: fetch first | ${r.edit}Fetch | Merge origin and push`);
+    assert.equal(r.tip("push"), "origin moved: merge origin into this branch, then push");
+    b.lock(kind, 1000);
+    assert.deepEqual([r.foot(), r.tip("push")], [`! rejected: fetch first | ${r.edit}Fetch | (*Working)`, "Stage all changes, generate a message, commit, and push to origin"]);
+    await b.pass(1000);
+    r.click("push");
+    await b.pass(120);
+    assert.deepEqual([b.pushes[0].ctx, b.pushes[0].reconcile, r.foot()], [refused, true, `${r.edit}(Fetch) | (*Checking)`]);
+    b.repos[`/${kind}`].head = head;
+    await b.pushes.shift().fail("offline");
+    assert.equal(r.foot(), `! offline | ${r.edit}Fetch | Push`);
+    r.click("push");
+    await b.pass(120);
+    assert.deepEqual([b.pushes[0].ctx, b.pushes[0].reconcile], [{ ...refused, head, space: "s1" }, false]);
+  }
+});
+
+test("REVIEW FOOTER: the next Push starts from what the failed one left: its commit, or the branch of a recut", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench(), r = await b.open(kind), ctx = { root: `/${kind}`, on: null, current: "feature/x", head: "a".repeat(40), space: "s1" };
+    const push = async () => { r.click("push"); await b.pass(120); return b.pushes.at(-1); };
+    const left = (job, head, branch) => { job.made.push({ sha: head, branch, subject: "s" }); Object.assign(b.repos[`/${kind}`], { head, branch }); };
+    const plainPush = await push();
+    left(plainPush, "b".repeat(40), "feature/x");
+    b.repos[`/${kind}`].branch = "feature/y";
+    await plainPush.fail("offline");
+    const refused = await push();
+    assert.deepEqual([refused.ctx, refused.reconcile], [{ ...ctx, head: "b".repeat(40), current: "feature/y" }, false], `${kind}: the commit`);
+    await refused.fail("rejected: fetch first", { reconcile: true, context: { ...refused.ctx, branch: "feature/y", origin: "o1" } });
+    const merge = await push();
+    left(merge, "c".repeat(40), "feature/y");
+    left(merge, "d".repeat(40), "feature/y-v2");
+    await merge.fail("Recut to feature/y-v2 (GH013), but its push failed: offline");
+    assert.equal(r.foot(), `! Recut to feature/y-v2 (GH013), but its push failed: offline | ${r.edit}Fetch | Push`);
+    const next = await push();
+    assert.deepEqual([next.ctx.branch ?? next.ctx.current, next.ctx.current, next.ctx.head, next.reconcile], ["feature/y-v2", "feature/y-v2", "d".repeat(40), false], `${kind}: the recut`);
+  }
+});
+
+test("REVIEW FOOTER: Cmd+Shift+P pushes the shown tab once; it waits for a Fetch, a re-read and a lock; a tab change, 65 s or a running Push drops it", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench(), other = KINDS.find((x) => x !== kind);
+    await b.press();
+    const r = await b.open(kind);
+    const pushed = (why, roots = []) => assert.deepEqual(b.pushes.map((push) => push.ctx.root), roots, `${kind}: ${why}`);
+    await b.pass(120);
+    pushed("a press before the open");
+    await b.press();
+    pushed("one press", [`/${kind}`]);
+    await b.press();
+    await b.pushes.shift().fail("offline");
+    pushed("pressed during the Push");
+    const read = b.hold(kind);
+    r.click("fetch");
+    await b.press();
+    pushed("the Fetch runs");
+    await b.net.shift().end();
+    await b.pass(120);
+    pushed("the project is read");
+    await read();
+    await b.pass(120);
+    pushed("read", [`/${kind}`]);
+    await b.pushes.shift().fail("offline");
+    b.lock(kind, 3000);
+    await b.press();
+    pushed("locked");
+    await b.pass(3000);
+    pushed("the lock ended", [`/${kind}`]);
+    await b.pushes.shift().fail("offline");
+    for (const drop of [async () => { r.show(other); await b.pass(120); r.show(kind); }, () => b.pass(66000)]) {
+      r.click("fetch");
+      await b.press();
+      await drop();
+      await b.net.shift().end();
+      await b.pass(120);
+      pushed("dropped");
+    }
+  }
+});
+
+test("REVIEW FOOTER: the buttons wrap in a narrow view with files; the dialog's foot part and a tab without files keep one row", async () => {
+  for (const [spec, width, shape] of [[{}, 1000, 48], [{}, 500, "wraps"], [{ panel: true }, 1000, 48], [{ panel: true }, 500, "wraps"], [{ parts: true }, 500, 48]]) {
+    const r = await footerBench().open("files", spec), drawn = () => { const { h, flex_wrap: wraps } = r.row().style; return wraps ? "wraps" : h[0]; };
+    r.d.views.get(0).split.total = width;
+    assert.equal(drawn(), shape);
+    r.show("empty");
+    assert.equal(drawn(), 48);
+  }
+});
+
+test("REVIEW FOOTER: a Push another copy started shows its steps in a tab with files and locks one without; the first is read again at its end", async () => {
+  for (const kind of KINDS) for (const runner of [true, false]) {
+    const b = footerBench({ runner }), files = kind === "files", contained = await b.open(kind, { panel: true }), late = await b.open("empty"), r = await b.open(kind);
+    assert.equal(contained.foot(), `${r.edit}Chat | Fetch | Push`);
+    const drawn = contained.redraws;
+    r.click("push");
+    await b.pass(120);
+    assert.equal(contained.redraws - drawn, files ? 1 : 0);
+    b.pushes[0].step("Committing");
+    await b.pass(120);
+    assert.equal(r.foot(), `${r.edit}(Fetch) | (*Committing)`);
+    assert.equal(contained.foot(), files ? "Edit | Chat | (Fetch) | (*Committing)" : "Chat | Fetch | (*Working)");
+    late.show(kind);
+    assert.equal(late.foot(), files ? "Edit | (Fetch) | (*Committing)" : "Fetch | (*Working)", "a tab first shown during the Push");
+    Object.assign(b.repos[`/${kind}`], { head: "b".repeat(40), files: [], ahead: 0 });
+    await b.pushes.shift().done();
+    assert.deepEqual([r, contained, late].map((x) => x.foot()), ["Fetch | (Push)", `Chat | Fetch | ${files ? "(Push)" : "Push"}`, `Fetch | ${files ? "(Push)" : "Push"}`]);
+  }
+});
+
+test("REVIEW FOOTER: a re-read waits for the running Push; a failed Push drops it and keeps the error, a pushed project is read again once", async () => {
+  for (const kind of KINDS) for (const runner of [true, false]) {
+    const b = footerBench({ runner }), r = await b.open(kind), root = `/${kind}`, project = r.d.projects[r.at];
+    const start = async () => {
+      r.click("push");
+      await b.pass(120);
+      b.reads.length = 0;
+      r.d.reload(r.at, r.cx);
+      await b.pass(120);
+      assert.deepEqual(b.reads, [], "held");
+    };
+    await start();
+    await b.pushes.shift().fail("offline");
+    assert.deepEqual([b.reads, r.d.projects[r.at] === project, r.foot()], [[], true, `! offline | ${r.edit}Fetch | Push`]);
+    await start();
+    Object.assign(b.repos[root], { head: "b".repeat(40), files: [], ahead: 0 });
+    const read = b.hold(kind);
+    await b.pushes.shift().done();
+    assert.equal(r.foot(), `${r.edit}(*Fetching) | (*Working)`);
+    await read();
+    await b.pass(120);
+    assert.deepEqual([b.reads, r.foot(), r.tip("push")], [[root], "Fetch | (Push)", "Stage all changes, generate a message, commit, and push to origin"]);
+  }
+});
+
+test("REVIEW FOOTER: each tab's footer shows and starts its own project's Push and Fetch", async () => {
+  const b = footerBench();
+  b.repos["/empty"].files = ["z"];
+  const r = await b.open("empty");
+  r.click("push");
+  await b.pass(120);
+  assert.deepEqual([b.pushes[0].ctx.root, r.foot()], ["/empty", "Edit | (Fetch) | (*Checking)"]);
+  r.show("files");
+  assert.equal(r.foot(), "Edit | Fetch | Push");
+  r.click("fetch");
+  assert.deepEqual([b.net[0].root, r.foot()], ["/files", "Edit | (*Fetching) | (*Working)"]);
+  r.show("empty");
+  assert.equal(r.foot(), "Edit | (Fetch) | (*Checking)");
+});
+
+test("REVIEW FOOTER: a re-read runs once at a time; a Push another copy starts meanwhile keeps its project and its error", async () => {
+  const b = footerBench(), r = await b.open("files", { panel: true }), other = await b.open("files"), project = r.d.projects[0];
+  const again = async (end) => {
+    b.reads.length = 0;
+    const read = b.hold("files");
+    r.d.reload(0, r.cx);
+    r.d.reload(0, r.cx);
+    other.click("push");
+    await b.pass(120);
+    await end(read);
+    assert.deepEqual([b.reads, r.d.projects[0] === project, r.foot()], [["/files"], true, "! offline | Edit | Chat | Fetch | Push"]);
+  };
+  await again(async (read) => {
+    const drawn = r.redraws;
+    await read();
+    assert.deepEqual([r.redraws - drawn, r.foot()], [1, "Edit | Chat | (Fetch) | (*Checking)"]);
+    await b.pushes.shift().fail("offline");
+  });
+  await again(async (read) => {
+    Object.assign(project.job.state, { busy: false, error: "offline" });
+    await read();
+    await b.pushes.shift().fail("offline");
+  });
+});
+
+test("REVIEW FOOTER: the look at origin after the opening fetch changes nothing when it fails or a Push runs", async () => {
+  for (const fails of [true, false]) {
+    const b = footerBench(), r = await b.open("files", { settled: false }), project = r.d.projects[0], { push } = project, look = b.hold("files");
+    if (fails) b.repos["/files"].gate = { then: (_ok, fail) => fail(new Error("timed out")) };
+    for (const fetch of b.net.splice(0)) await fetch.end();
+    if (!fails) r.click("push");
+    await look();
+    assert.deepEqual([r.d.projects[0] === project, project.push === push, r.foot()], [true, true, fails ? "Edit | Fetch | Push" : "Edit | (Fetch) | (*Checking)"]);
+  }
+});
+
+test("REVIEW FOOTER: a Push ends in one notification when no shown tab follows it, in none when one does", async () => {
+  for (const kind of KINDS) for (const [where, told] of [["shown", 0], ["another tab", 1], ["closed", 1], ["opened again", 0]]) {
+    const b = footerBench(), r = await b.open(kind);
+    r.click("push");
+    await b.pass(120);
+    if (where === "another tab") r.show(KINDS.find((x) => x !== kind));
+    else if (where !== "shown") r.close();
+    if (where === "opened again") await b.open(kind);
+    assert.equal(b.watchers(kind), where === "closed" ? 0 : 1, `${kind}, ${where}: a closed Review is let go`);
+    await b.pushes.shift().fail("offline\nmore");
+    if (where === "another tab") r.show(kind);
+    await b.pass(2000);
+    assert.deepEqual(plain(b.told), told ? [["Push failed", "feature/x: offline"]] : [], `${kind}, ${where}`);
+  }
+});
+
+test("REVIEW FOOTER: a Push that ends while the contained Review is hidden: a notification, then the projects read anew", async () => {
+  for (const kind of KINDS) for (const failed of [true, false]) for (const shownAfter of [500, 2000]) {
+    const b = footerBench(), r = await b.open(kind, { panel: true });
+    r.click("push");
+    await b.pass(120);
+    b.hidden = true;
+    await b.pass(600);
+    if (!failed) Object.assign(b.repos[`/${kind}`], { head: "b".repeat(40), files: [], ahead: 0 });
+    await (failed ? b.pushes.shift().fail("offline") : b.pushes.shift().done());
+    await b.pass(shownAfter);
+    b.hidden = false;
+    await b.pass(2000);
+    assert.deepEqual(plain(b.told), [failed ? ["Push failed", "feature/x: offline"] : ["Pushed", "feature/x · pushed to origin"]]);
+    r.show(kind);
+    assert.equal(r.foot(), failed ? `${r.edit}Chat | Fetch | Push` : "Chat | Fetch | (Push)");
+  }
+});
+
+test("REVIEW FOOTER: the contained Review stays at its space while a Push runs, then reads the one shown meanwhile", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench(), r = await b.open(kind, { panel: true });
+    r.click("push");
+    await b.pass(120);
+    b.space = "s2";
+    await b.pass(3000);
+    assert.deepEqual([r.d.space, r.foot()], ["s1", `${r.edit}Chat | (Fetch) | (*Checking)`]);
+    await b.pushes.shift().fail("offline");
+    await b.pass(1200);
+    assert.deepEqual([r.d.space, r.d.projects.length], ["s2", 0]);
+  }
+});
+
+test("REVIEW FOOTER: with no runner a Push holds the dialog and its open flag, whatever tab shows, until it ends", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench({ runner: false }), r = await b.open(kind), busy = () => b.store["git-graph.review"].busy;
+    assert.equal(busy(), false);
+    r.click("push");
+    assert.deepEqual([busy(), r.foot()], [true, `${r.edit}(Fetch) | (*Checking)`]);
+    for (const tab of [...KINDS, kind]) { r.show(tab); r.leave(); }
+    assert.deepEqual(b.closed, []);
+    await b.pushes.shift().fail("offline");
+    assert.deepEqual([busy(), r.foot(), b.told], [false, `! offline | ${r.edit}Fetch | Push`, []]);
+    assert.deepEqual(Object.keys(b.store).sort(), ["git-graph.review", "herdr-git.busy"], "nothing else is written");
+    r.leave();
+    assert.deepEqual(b.closed, ["ov", "ov"]);
+    const c = footerBench(), s = await c.open(kind);
+    s.click("push");
+    await c.pass(120);
+    s.leave();
+    assert.deepEqual([c.store["git-graph.review"].busy, c.closed], [false, ["ov", "ov"]], "the runner's Push holds nothing");
+    const cut = footerBench({ runner: false }), gone = await cut.open(kind), project = gone.d.projects[gone.at];
+    gone.click("push");
+    gone.close();
+    const flag = plain(cut.store["git-graph.review"] ?? null);
+    await cut.pushes.shift().done();
+    assert.deepEqual([plain(cut.store["git-graph.review"] ?? null), gone.d.projects[gone.at] === project, project.pushState.error],
+      [flag, true, "The Review closed during the Push; check the branch, then push again"], "closed by force");
+  }
+});
+
+test("REVIEW FOOTER: in the dialog in parts a click in the foot runs in the main copy's next tick", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench(), r = await b.open(kind, { parts: true }), free = `${r.edit}Fetch | Push`;
+    if (kind === "files") for (const [now, next] of [["Edit", "Diff"], ["Diff", "Edit"]]) {
+      r.click("raw");
+      assert.equal(r.foot(), `${now} | Fetch | Push`);
+      await b.pass(40);
+      assert.equal(r.foot(), `${next} | Fetch | Push`);
+    }
+    r.click("fetch");
+    assert.equal(r.foot(), free);
+    await b.pass(40);
+    assert.equal(r.foot(), `${r.edit}(*Fetching) | (*Working)`);
+    await b.net.shift().end();
+    r.click("push");
+    assert.equal(r.foot(), free);
+    await b.pass(40);
+    assert.equal(r.foot(), `${r.edit}(Fetch) | (*Checking)`);
+  }
+});
+
+test("REVIEW FOOTER: a second click before the redraw, a click during a Fetch or a lock and a press with nothing to push start no Push", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench(), r = await b.open(kind), [fetch, push] = ["fetch", "push"].map((name) => () => r.part(name).handlers.on_click);
+    const started = async (...clicks) => { for (const click of clicks) click({}, r.cx); await b.pass(120); return [b.net.length, b.pushes.length]; };
+    assert.deepEqual([await started(push(), push()), r.foot()], [[0, 1], `${r.edit}(Fetch) | (*Checking)`]);
+    await b.pushes.shift().fail("offline");
+    const click = push();
+    assert.deepEqual(await started(fetch(), fetch(), click), [1, 0]);
+    const read = b.hold(kind);
+    await b.net.shift().end();
+    assert.deepEqual(await started(click), [0, 0], "read again");
+    await read();
+    b.lock(kind, 1000);
+    assert.deepEqual([await started(click), r.foot()], [[0, 0], `${r.edit}Fetch | (*Working)`]);
+    Object.assign(b.repos[`/${kind}`], { head: "b".repeat(40), files: [], ahead: 0 });
+    await b.pass(1000);
+    r.click("fetch");
+    await b.net.shift().end();
+    assert.equal(r.foot(), "Fetch | (Push)");
+    await b.press();
+    assert.equal(b.pushes.length, 0);
+  }
+});
+
+test("REVIEW FOOTER: a new step of the Push redraws the footer once; nothing redraws after its end", async () => {
+  for (const kind of KINDS) for (const runner of [true, false]) {
+    const b = footerBench({ runner }), r = await b.open(kind), still = r.redraws;
+    r.click("push");
+    assert.ok(r.redraws > still, "the start");
+    await b.pass(200);
+    for (const label of ["Generating", "Committing"]) {
+      const drawn = r.redraws;
+      b.pushes[0].step(label);
+      await b.pass(4000);
+      assert.deepEqual([r.redraws - drawn, r.foot()], [1, `${r.edit}(Fetch) | (*${label})`]);
+    }
+    const running = r.redraws;
+    await b.pushes.shift().fail("offline");
+    const drawn = r.redraws;
+    assert.ok(drawn > running, "the end");
+    await b.pass(4000);
+    assert.equal(r.redraws, drawn);
+  }
+});
+
+test("REVIEW FOOTER: a project Git cannot read keeps Fetch and an off Push with nothing to push; read again it has both", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench(), again = async (broken) => { b.repos[`/${kind}`].broken = broken; r.click("fetch"); await b.net.shift().end(); };
+    b.repos[`/${kind}`].broken = true;
+    const r = await b.open(kind);
+    assert.equal(r.foot(), "Fetch | (Push)");
+    await again(false);
+    assert.equal(r.foot(), `${r.edit}Fetch | Push`);
+    await again(true);
+    assert.deepEqual([r.foot(), r.tip("push")], ["Fetch | (Push)", "Nothing to push"]);
+    await b.press();
+    assert.equal(b.pushes.length, 0);
+    await again(false);
+    assert.equal(r.foot(), `${r.edit}Fetch | Push`);
+  }
+});
+
+test("REVIEW FOOTER: a Review opened during a Push follows it, its tab shown or not, and handles its end once", async () => {
+  for (const kind of KINDS) for (const shown of KINDS) for (const failed of [true, false]) {
+    const b = footerBench(), first = await b.open(kind);
+    first.click("push");
+    await b.pass(120);
+    first.close();
+    const r = await b.open(shown);
+    if (shown === kind) assert.equal(r.foot(), `${r.edit}(Fetch) | (*Checking)`);
+    b.reads.length = 0;
+    if (!failed) Object.assign(b.repos[`/${kind}`], { head: "b".repeat(40), files: [], ahead: 0 });
+    await (failed ? b.pushes.shift().fail("offline") : b.pushes.shift().done());
+    await b.pass(400);
+    assert.deepEqual(b.reads, failed ? [] : [`/${kind}`]);
+    r.show(kind);
+    assert.equal(r.foot(), failed ? `! offline | ${first.edit}Fetch | Push` : "Fetch | (Push)", `${kind}, ${shown} shown`);
+  }
+});
+
+test("REVIEW FOOTER: the contained Review's Chat opens the dialog at the shown project", async () => {
+  for (const kind of KINDS) {
+    const b = footerBench(), r = await b.open(kind, { panel: true });
+    assert.deepEqual([r.foot(), r.tip("chat")], [`${r.edit}Chat | Fetch | Push`, "Ask about the code or send instructions to the Orchestrator: the Review dialog with its chat"]);
+    assert.deepEqual(r.row().items.filter((n) => n.style.bg[0] === "solid").map((n) => n.key), ["review-push"], "the primary button");
+    r.click("chat");
+    assert.deepEqual([b.runs, b.store["herdr-tabs.view-carry"].state.root], [["herdr-tabs.expand-review"], `/${kind}`]);
+  }
+});
+
+// FETCH (Review): git fetch in the shown project only, then its tab is made again from a fresh read.
+test("REVIEW DIALOG: Fetch fetches the shown project, then its tab reads again; a tab with no diff names its target", async () => {
+  const made = [], execs = [];
   class DiffDialog {
-    init(_cx, spec) { this.spec = spec; this.handle = { focus() {} }; this.pushes = 0; made.push(this); }
-    push() { this.pushes++; }
-    pushing() { return Boolean(this.busy); }
+    init(_cx, spec) { this.spec = spec; this.handle = { focus() {} }; made.push(this); }
     close() { this.closed = true; }
     render() { return element(); }
   }
-  const files = [{ path: "a", status: "M", add: 1, del: 0 }];
-  const push = { ctx: { root: "/b" }, enabled: true };
-  const { ReviewDialog, REVIEW_PUSH, FETCH } = reviewModule({ DiffDialog, props: () => ({ space: "s1", overlay: "ov" }),
-    spaces: () => [{ id: "s1", name: "work", tabs: [] }], operationBusy: () => busy,
-    shared: (k) => store[k] ?? null, setShared: (k, v) => { store[k] = v; },
+  const files = [{ path: "a", status: "M", add: 1, del: 0 }], push = { ctx: { root: "/b" }, enabled: true };
+  const { ReviewDialog, FETCH } = reviewModule({ DiffDialog, props: () => ({ space: "s1", overlay: "ov" }), spaces: () => [{ id: "s1", name: "work", tabs: [] }],
+    shared: () => null, setShared() {},
     exec: async (program, args, opts) => { execs.push([program, args, opts]); return program === "env" ? { code: 0, stdout: "", stderr: "" } : { code: 1, stdout: "", stderr: "" }; } });
   const d = new ReviewDialog(), jobs = [];
-  const cx = { notify() {}, focus_handle: () => ({ focus() {} }), spawn: (fn) => jobs.push(fn(cx)), timer: { every: (ms, fn) => { if (ms === 40) polls.push(fn); } } };
-  store[REVIEW_PUSH] = { at: 5 }; // a press before the open is not for this dialog
+  const cx = { notify() {}, focus_handle: () => ({ focus() {} }), spawn: (fn) => jobs.push(fn(cx)), timer: { every() {} } };
   d.init(cx);
   await Promise.all(jobs.splice(0));
   d.projects = [{ root: "/a", label: "a", files: [], more: 0, target: "release" }, { root: "/b", label: "b", head: "h", base: "c".repeat(40), files, more: 0, push, source: "release" }];
   d.state = "ready";
   d.show(1, cx);
-  assert.equal(made[0].spec.push, push);
-  assert.equal(typeof made[0].spec.onPush, "function");
-  assert.equal(made[0].spec.fetch.busy(), false);
-  polls[0](cx);
-  assert.equal(made[0].pushes, 0);
-  store[REVIEW_PUSH] = { at: 6 };
-  polls[0](cx);
-  polls[0](cx);
-  assert.equal(made[0].pushes, 1, "one press, one push");
-  store[REVIEW_PUSH] = { at: 7.5 };
-  polls[0](cx);
-  assert.equal(made[0].pushes, 2);
-  // A press while the project is fetched (the fetch on open) waits for the fetch, then pushes once; a tab change drops it.
-  d.projects[1].fetching = true;
-  store[REVIEW_PUSH] = { at: 7.6 };
-  polls[0](cx);
-  polls[0](cx);
-  assert.equal(made[0].pushes, 2, "no push while the fetch runs");
-  d.projects[1].fetching = false;
-  polls[0](cx);
-  polls[0](cx);
-  assert.equal(made[0].pushes, 3, "the held press pushes once the fetch ends");
-  d.projects[1].fetching = true;
-  store[REVIEW_PUSH] = { at: 7.7 };
-  polls[0](cx);
-  d.at = 0;
-  polls[0](cx);
-  d.at = 1;
-  d.projects[1].fetching = false;
-  polls[0](cx);
-  assert.equal(made[0].pushes, 3, "a tab change drops the held press");
-
-  // A re-read while the tab's Push runs waits for it, then runs (a pushed tab is read again).
-  made[0].busy = true;
-  await d.reload(1, cx);
-  assert.equal(made[0].closed, undefined, "a pushing view is not replaced");
-  assert.equal(d.projects[1].reloadPending, true);
-  assert.equal(made[0].spec.blocked(), false);
-  made[0].busy = false;
-  made[0].spec.onPush(cx, "end", false); // a failed push keeps its view and error: the held re-read is dropped
-  assert.equal(d.projects[1].reloadPending, false);
-
-  // Fetch: the shown project only, the long timeout, then the tab is made again from a fresh read.
-  made[0].spec.fetch.run(cx);
-  assert.equal(made[0].spec.fetch.busy(), true);
+  d.fetch(1, cx);
+  assert.equal(d.blocked(1), true);
   await Promise.all(jobs.splice(0));
   const fetches = execs.filter(([program]) => program === "env");
-  assert.deepEqual(JSON.parse(JSON.stringify(fetches.map(([, args, opts]) => [args, opts.cwd, opts.timeout]))), [[JSON.parse(JSON.stringify(FETCH)), "/b", 600000]]);
+  assert.deepEqual(plain(fetches.map(([, args, opts]) => [args, opts.cwd, opts.timeout])), [[plain(FETCH), "/b", 600000]]);
   assert.equal(made[0].closed, true, "the old tab view goes");
   const fresh = d.projects[1];
-  assert.ok(fresh !== undefined && fresh.root === "/b" && fresh.fetching === undefined, "the project was read again");
+  assert.ok(fresh.root === "/b" && fresh.fetching === undefined, "the project was read again");
   assert.equal(fresh.error, "No commits yet"); // this stub's git answers nothing: the tab shows its message with Fetch
-  const node = (id) => find(d.render(cx), id);
-  assert.ok(node("review-fetch")?.handlers.on_click, "Fetch is on");
-  assert.ok(node("review-push") && !node("review-push").handlers.on_click, "Push shows, off: nothing to push");
+  const node = (id) => find(d.render(cx), id), texts = () => descendants(node("review-empty")).flatMap((n) => n.items.filter((c) => typeof c === "string"));
+  assert.deepEqual(texts(), ["b: No commits yet"]);
+  assert.ok(node("review-footer") && node("review-fetch").handlers.on_click, "Fetch is on");
+  assert.ok(!node("review-push").handlers.on_click, "Push shows, off: nothing to push");
 
   // A tab with nothing to list: the centered label, the target as its detail, Fetch on and Push off.
   d.projects[1] = { root: "/b", label: "b", head: "h", base: "h", files: [], more: 0, target: "release", push: { ctx: { root: "/b", on: null, current: "feature/x", head: "h" }, enabled: false } };
-  const texts = node("review-empty").items.flatMap(descendants).flatMap((n) => n.items.filter((c) => typeof c === "string"));
-  assert.deepEqual(texts, ["No diff to display here", "vs origin/release"]);
-  assert.ok(node("review-footer") && node("review-fetch")?.handlers.on_click);
-  assert.ok(node("review-push") && !node("review-push").handlers.on_click, "Push off with no commits to push");
-
-  // A tab with no changes but commits to push: Push beside Fetch, and Cmd+Shift+P presses it.
-  d.projects[1] = { root: "/b", label: "b", head: "h", base: "h", files: [], more: 0, target: "release", push: { ctx: { root: "/b", on: null, current: "feature/x", head: "h" }, enabled: true } };
-  assert.ok(node("review-push")?.handlers.on_click, "Push on: commits to push");
-  store[REVIEW_PUSH] = { at: 8 };
-  polls[0](cx);
-  assert.equal(d.projects[1].pushState.busy, true);
-  assert.equal(store["git-graph.review"].busy, true, "Cmd+Shift+R leaves a pushing dialog open");
-  await Promise.all(jobs.splice(0));
-  assert.equal(d.projects[1].pushState?.busy ?? false, false);
-  for (let i = 0; i < 50 && d.projects[1].reloading; i++) await new Promise((r) => setImmediate(r)); // the pushed tab's re-read
-  assert.equal(d.projects[1].reloading, undefined);
-  // A Git action already running in the repo: no fetch, its reason shown.
-  busy = true;
-  d.fetch(1, cx);
-  assert.equal(execs.filter(([program]) => program === "env").length, 1);
-  assert.match(d.projects[1].fetchError, /already running/);
-});
-
-// PUSH RUNNER: a bare tab's Push (no diff, commits to push) runs in the runner too: the open flag stays not busy, Esc
-// closes, and a dialog opened again during it follows it to its end.
-test("PUSH RUNNER: a Review tab with no diff pushes through the runner and the dialog closes meanwhile", async () => {
-  const store = {}, closed = [], execs = [];
-  let release;
-  const gate = new Promise((r) => { release = r; });
-  const runner = runnerModule({ exec: async (program, args) => { execs.push([program, ...args]); return { code: 0, stdout: "", stderr: "" }; },
-    runPush: async (ctx) => { await gate; return { root: ctx.root, branch: "feature/x" }; } });
-  const { ReviewDialog } = reviewModule({ runner, props: () => ({ space: "s1", overlay: "ov" }), spaces: () => [{ id: "s1", name: "work", tabs: [] }],
-    shared: (k) => store[k] ?? null, setShared: (k, v) => { store[k] = v; }, closeOverlay: (id) => closed.push(id) });
-  const spawned = [], beats = [];
-  const cx = { notify() {}, focus_handle: () => ({ focus() {} }), spawn: (fn) => spawned.push(fn(cx)), stop_propagation() {},
-    timer: { every: (ms, fn) => { beats.push(fn); return { cancel() {} }; } } };
-  const pr = new runner.PushRunner();
-  pr.init(cx);
-  const bare = () => ({ root: "/b", label: "b", head: "h", files: [], more: 0, target: "release", push: { ctx: { root: "/b", on: null, current: "feature/x", head: "h" }, enabled: true } });
-  const d = new ReviewDialog();
-  d.init(cx);
-  await Promise.all(spawned.splice(0));
-  d.projects = [bare()];
-  d.state = "ready";
-  d.at = 0;
-  d.pushBare(0, cx);
-  assert.equal(d.projects[0].pushState.busy, true);
-  assert.equal(store["git-graph.review"].busy, false, "the runner runs it: Cmd+Shift+R may close the dialog");
-  assert.equal(d.anyPinned(), false);
-  beats.forEach((fn) => fn(cx)); // the runner starts it
-  const running = spawned.splice(0);
-  d.keyDown({ key: "escape", modifiers: {} }, cx);
-  assert.deepEqual(closed, ["ov"], "Esc closes during the push");
-  d.close();
-  // Opened again during the push: the tab follows the running job.
-  const again = new ReviewDialog();
-  again.init(cx);
-  await Promise.all(spawned.splice(0));
-  again.projects = [bare()];
-  again.state = "ready";
-  again.projects.forEach((p, i) => { const live = runner.pushJob(p.push.ctx); if (live) again.attachBare(i, p, live); });
-  assert.equal(again.projects[0].pushState?.busy, true, "it shows the running push");
-  release();
-  await Promise.all(running);
-  assert.ok(!execs.some(([, , script]) => /terminal-notifier/.test(script ?? "")), "a dialog follows it: no notification");
-  const reloads = [];
-  again.reload = async (at) => { reloads.push(at); };
-  beats.forEach((fn) => fn(cx));
-  await Promise.all(spawned.splice(0));
-  assert.equal(again.projects[0].job, null, "its end was handled");
-  assert.deepEqual(reloads, [0], "the pushed tab is read again");
+  assert.deepEqual(texts(), ["No diff to display here", "vs origin/release"]);
+  assert.ok(node("review-footer") && node("review-fetch").handlers.on_click);
+  assert.ok(!node("review-push").handlers.on_click, "Push off with no commits to push");
 });
 
 // FETCH ON OPEN (Review): each project is fetched once as the dialog opens (the short timeout);
@@ -1587,9 +2070,7 @@ test("REVIEW DIALOG: opening fetches every project once, then refreshes its Push
   const { root, git, sh } = reviewRepo(t);
   const made = [], fetches = [], store = {}, polls = [];
   class DiffDialog {
-    init(_cx, spec) { this.spec = spec; this.handle = { focus() {} }; this.pushes = 0; made.push(this); }
-    push() { this.pushes++; }
-    pushing() { return false; }
+    init(_cx, spec) { this.spec = spec; this.handle = { focus() {} }; made.push(this); }
     close() { this.closed = true; }
     render() { return element(); }
   }
@@ -1601,10 +2082,11 @@ test("REVIEW DIALOG: opening fetches every project once, then refreshes its Push
       return git(args.slice(args.indexOf("--no-optional-locks") + 1 || 0), opts.cwd);
     } });
   const open = async () => {
-    const d = new ReviewDialog(), jobs = [];
+    const d = new ReviewDialog(), jobs = [], pushes = [];
     const cx = { notify() {}, focus_handle: () => ({ focus() {} }), spawn: (fn) => jobs.push(fn(cx)), timer: { every: (ms, fn) => { if (ms === 40) polls.push(fn); } } };
     d.init(cx);
-    return { d, cx, drain: async () => { while (jobs.length) await Promise.all(jobs.splice(0)); } };
+    d.push = (at) => pushes.push(at);
+    return { d, cx, pushes, drain: async () => { while (jobs.length) await Promise.all(jobs.splice(0)); } };
   };
   const a = await open();
   // Cmd+Shift+P while the projects are still read: bound to the tab shown once they are, pushed once its fetch ends.
@@ -1616,17 +2098,18 @@ test("REVIEW DIALOG: opening fetches every project once, then refreshes its Push
   assert.equal(made[0].closed, undefined);
   assert.equal(a.d.projects[0].fetching, false);
   assert.equal(made[0].spec.heading, "Uncommitted changes");
-  assert.equal(made[0].spec.push, a.d.projects[0].push, "the view takes the fresh Push state");
   assert.equal(a.d.projects[0].push.dirty, 4);
   polls.at(-1)(a.cx);
-  assert.equal(made[0].pushes, 1, "the press made while reading pushes once the fetch ends");
+  assert.deepEqual(a.pushes, [0], "the press made while reading pushes once the fetch ends");
   a.d.close();
 
   // A clean clone: its branch diff. A fetch that moves nothing keeps the view (selection, scroll, search stay).
   sh(root, "add", "-A");
   sh(root, "commit", "-qm", "all");
+  sh(path.join(path.dirname(root), "origin"), "fetch", "-q", root, "feature/x:feature/x");
   const b = await open();
   await b.drain();
+  assert.equal(b.d.projects[0].push.enabled, false, "the fetch found the commits on origin: nothing to push");
   assert.equal(fetches.length, 2);
   assert.equal(made.length, 2, "the branch tab stays when its merge base did not move");
   assert.equal(made[1].closed, undefined);
@@ -1707,16 +2190,12 @@ test("REVIEW DIALOG: herdr-tabs reads the open flag and the contained Review's s
   assert.match(tabs, /if \(this\.reviewKeys\(\)\) setShared\(REVIEW_STEP, \{ dir: command === "next" \? 1 : -1, at: Date\.now\(\) \}\);\n\s*else this\.step\(/);
 });
 
-test("REVIEW DIALOG: an embedded diff dialog leaves the outside press to its parent", () => {
+test("REVIEW DIALOG: the diff dialog leaves the outside press to the Review", () => {
   const presses = [];
   const el = () => { const e = new Proxy({}, { get: (_o, k) => (k === "when" ? (c, f) => (c ? f(e) : e) : k === "on_mouse_down_out" ? (fn) => { presses.push(fn); return e; } : () => e) }); return e; };
   const ui = { div: el, v_flex: el, h_flex: el, svg: el, image: el, Input: { new: el }, v_virtual_list: el, Scrollbar: { vertical: el }, agentButton: el, theme: () => ({}) };
-  const { d } = diffDialog(ui, { embedded: true });
-  d.render();
+  diffDialog(ui).d.render();
   assert.equal(presses.length, 0);
-  const plain = diffDialog(ui);
-  plain.d.render();
-  assert.equal(presses.length, 1);
 });
 
 // PANEL VIEWS: the contained Review (props.view "panel") reads the shown local space each
@@ -1751,7 +2230,7 @@ test("PANEL VIEWS: the contained Review loads on show and on a space change, wri
   watch(cx);
   await Promise.all(jobs.splice(0));
   assert.equal(d.space, "s2");
-  active = "pr"; // hidden: nothing read
+  active = "notes"; // hidden: nothing read
   watch(cx);
   assert.equal(jobs.length, 0);
   active = "review"; // shown again: read again
@@ -1761,7 +2240,7 @@ test("PANEL VIEWS: the contained Review loads on show and on a space change, wri
   d.keyDown({ key: "escape", modifiers: {} }, cx);
   d.outside();
   assert.deepEqual(closed, [], "Esc and an outside press leave it");
-  active = "pr";
+  active = "notes";
   assert.ok(d.render(cx), "hidden: drawn empty, no strip built");
   d.close();
   assert.equal(store[REVIEW], undefined);
@@ -2201,8 +2680,6 @@ test("DIFF TEXT SELECTION: tabs copy as tabs; the window listeners are drawn onl
   const { handlers } = pane();
   assert.ok(handlers(false).on_mouse_down && !handlers(false).on_window_mouse_move, "idle: no window-wide listener");
   assert.ok(handlers(true).on_window_mouse_move && handlers(true).on_window_mouse_up);
-  const plain = pane().view.diffPane("d", { rows: [] }, {}, "mono", {}).handlers;
-  assert.ok(!plain.on_mouse_down, "the PR viewer (no selection) draws no selection handlers");
 });
 
 test("DIFF TEXT SELECTION: Cmd+A selects the diff, Cmd+C copies it; a step or Edit clears it", async () => {
@@ -2247,7 +2724,6 @@ test("COPY FILE: the copy icon copies the whole shown file, as Edit shows it", a
   // The harness's spawn hands its own cx on (an AsyncContext, which also writes the clipboard and has a timer).
   const tools = { write_to_clipboard: (text) => copied.push(text), timer: { after: (ms, fn) => timers.push([ms, fn]) }, stop_propagation() {} };
   Object.assign(cx, tools);
-  assert.ok(icon(d), "a local dialog has the copy icon");
   icon(d).handlers.on_click({}, cx);
   await Promise.all(jobs);
   assert.deepEqual(copied, ["line 1\nline 2\n"]);
@@ -2291,24 +2767,17 @@ test("COPY FILE: the copy icon copies the whole shown file, as Edit shows it", a
   assert.deepEqual({ ...d.copied }, { path: "c", error: "Binary file" });
   assert.equal(icon(d).style.tooltip?.[0], "Can't copy: Binary file");
   assert.equal(timers.at(-1)[0], 3000);
-  // A commit's file comes from `git show`; a deleted one from its parent.
-  const parent = "1".repeat(40), hash = "2".repeat(40);
-  const commit = { hash, parents: [parent] };
-  const shown = diffDialog(env, { commit, files: [{ path: "a" }, { path: "gone", status: "D" }], index: 0 });
+  // A deleted file comes from `git show`.
+  const shown = diffDialog(env, { files: [{ path: "a" }, { path: "gone", status: "D" }] });
   Object.assign(shown.cx, tools);
   await Promise.all(shown.jobs);
   icon(shown.d).handlers.on_click({}, shown.cx);
   await Promise.all(shown.jobs);
-  shown.d.select(1, shown.cx);
-  await Promise.all(shown.jobs);
-  icon(shown.d).handlers.on_click({}, shown.cx);
-  await Promise.all(shown.jobs);
-  assert.deepEqual(copied.slice(-2), [`shown ${hash}:a`, `shown ${parent}:gone`]);
-  assert.deepEqual(shows, [`${hash}:a`, `${parent}:gone`], "one `git show` per copy, none for the working tree");
+  assert.equal(copied.at(-1), "shown HEAD:gone");
+  assert.deepEqual(shows, ["HEAD:gone"], "one `git show` per copy, none for the working tree");
   const narrow = diffDialog(env).d;
   narrow.split.total = 400;
   assert.ok(narrow.split.stacked() && icon(narrow), "a stacked dialog has it over its diff");
-  assert.ok(!icon(diffDialog(env, { on: "m1" }).d), "no copy icon in a remote dialog");
 });
 
 // GIT ACCOUNT OF THE URL: the helper answers `get` with the token of the gh account the remote URL names, through gh on

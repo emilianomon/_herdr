@@ -11,17 +11,17 @@ import { h_flex, v_flex } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
 import { spaces, run, exec, openOverlay, closeOverlay, props, keys, theme, window, shared, setShared, layout, settings, focused, nextCommand } from "herdr";
 import { isPinned, setPin, closeTab, clampIndex, isShownTab } from "./tab-pins.js";
-import { HoverSummaries, AGENT_INFO, sidebarSnapshot, orchestratorsOf, openOrchestratorShortcut, loadRowActions } from "./hover-summary.js";
+import { HoverSummaries, AGENT_INFO, sidebarSnapshot, orchestratorsOf, openOrchestratorShortcut, loadRowActions, refreshAgentPrsFor } from "./hover-summary.js";
 import { inGitRepo } from "./git-head.js";
 import { FollowScroll } from "./follow-scroll.js";
 import { agentNameBadge, cardBadges } from "./agent-rows.js"; // _herdr: AGENT NAME BADGE, CARD AGENT BADGES
-import { find, panelOnDemand, isCompact, isPhone, region, setRegion, openPanel, selectPanel, closePanel, fit, fitDialog, responsiveCommand, toggleSidebar, panelShows, viewOf, setView, askFocus } from "./responsive.js"; // _herdr: RESPONSIVE MODES, PANEL VIEWS
+import { find, isCompact, isPhone, region, setRegion, openPanel, selectPanel, closePanel, fit, fitDialog, responsiveCommand, toggleSidebar, panelShows, viewOf, setView, askFocus } from "./responsive.js"; // _herdr: RESPONSIVE MODES, PANEL VIEWS
 import { toggleQuestions, questionsOpen } from "./questions.js"; // _herdr: QUESTIONS FEED (the Questions button)
 import { FeedbackReader, toggleFeedbacks, feedbackItems, FEEDBACKS_OPEN, FEEDBACK_CARDS, FEEDBACK_DRAFTS } from "./feedbacks.js"; // _herdr: ORCHESTRATOR FEEDBACKS
 import { hasOrchestrator, refreshSettings } from "./settings.js"; // _herdr: ORCHESTRATOR FEEDBACKS show only with an Orchestrator folder
 import { openReviewWithChat, orphanChats, pruneChats } from "./review-chat.js"; // _herdr: REVIEW CHAT
 import { spaceIcon, spaceColor, spaceAvatar } from "./space-icon.js"; // _herdr: SPACE LOGO
-import { NOTES_DIALOG, TERMINAL_KEYS, openNotesDialog, closeNotesDialog, syncNotesPanel } from "./notes-view.js"; // _herdr: NOTES VIEW
+import { NOTES_DIALOG, TERMINAL_KEYS, openNotesDialog, closeNotesDialog, closeWithKeys, syncNotesPanel } from "./notes-view.js"; // _herdr: NOTES VIEW
 const APP = "herdr-tabs.app";
 const QUESTIONS = "herdr-questions.open"; // questions.js OPEN (no `as` alias: check-tabs.cjs concatenates the sources): { overlay, seen }
 
@@ -57,13 +57,7 @@ export default class Tabs extends View {
     this.aliasHover = null;
     this.summaries = new HoverSummaries({ badges: cardBadges }); // _herdr: the terminal hover card, on each tab
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
-    this.panelPrev = {}; // _herdr: PANEL VIEWS: space id -> the panel shown before its current one (leaving an item goes back there)
     this.gitCwd = new Map(); // _herdr: REVIEW BUTTON: cwd -> { git, at } (pending: git null)
-    // _herdr: removed panels (Diff "changes", Git "graph") are remembered as PR.
-    if (Object.values(this.panels).some((p) => p === "changes" || p === "graph")) {
-      this.panels = Object.fromEntries(Object.entries(this.panels).map(([space, panel]) => [space, panel === "changes" || panel === "graph" ? "pr" : panel]));
-      localStorage.setItem("panels", JSON.stringify(this.panels));
-    }
     if (props()?.tabMenu) {
       // _herdr: RIGHT-CLICK ACTIONS: the hover card's actions of the tab's (or Spaces terminal
       // row's) terminal, read once when the menu opens (hover-summary.js loadRowActions).
@@ -158,6 +152,7 @@ export default class Tabs extends View {
       if (app) setShared(APP, app);
       if (alias && this.alias === alias) this.dismissAlias();
       if (dialog && shared(NOTES_DIALOG)?.overlay === dialog.overlay) setShared(NOTES_DIALOG, null); // PANEL VIEWS: a Notes dialog of an earlier run is gone
+      if (app && (!isPhone() || region() === "panel")) closePanel(); // PANEL ON CLICK: Herdr keeps a shown panel across restarts
     });
   }
 
@@ -240,22 +235,18 @@ export default class Tabs extends View {
     }
   }
 
-  // A button or its key (Cmd+Shift+R / E / F): an open dialog closes, a shown panel item gives the panel back, else the item opens
+  // A button or its key (Cmd+Shift+R / E / F): an open dialog closes, a shown panel item closes the panel, else the item opens
   // in its view. The Review opens only for a local space whose shown terminal is in a git repo (GIT TERMINAL ONLY).
   // `git` false: the Review opens without the check (an action that names it).
   toggleItem(item, git = true) {
-    if (this.itemOpen(item)) { this.closeDialog(item); return; }
-    if (panelShows(item)) { this.leavePanel(item); return; }
+    if (this.itemOpen(item) || panelShows(item)) {
+      const close = () => (this.itemOpen(item) ? this.closeDialog(item) : this.leavePanel(item));
+      closeWithKeys(close);
+      return;
+    }
     const open = () => (viewOf(item) === "dialog" || !this.canPanel(item) ? this.openDialog(item) : this.showInPanel(item));
     if (item === "review" && git) this.withGit(open);
     else open();
-  }
-
-  // A button: as toggleItem, except that an item shown in the wide panel stays (PANEL ALWAYS OPEN); outside wide its
-  // button hides the panel again.
-  pressItem(item) {
-    if (!this.itemOpen(item) && panelShows(item)) { if (panelOnDemand()) this.leavePanel(item); return; }
-    this.toggleItem(item);
   }
 
   // GIT TERMINAL ONLY: `then` runs once the focused terminal of the shown local space is known to sit in a git repo.
@@ -306,24 +297,14 @@ export default class Tabs extends View {
   toggleOverseer() {
     const terminal = overseerTerminal();
     if (terminal && !this.itemOpen("notes") && !panelShows("notes")) { this.showOverseer(); return; }
-    const had = terminal && focused()?.terminal === terminal, alias = this.alias?.terminal, pane = workFocus()?.pane;
     this.toggleItem("notes");
-    if (had && (alias || pane)) run("pane.focus", alias ? { terminal: alias } : { pane });
   }
 
-  // Leave a contained item: in wide mode the space's panel shown before it comes back (PANEL ALWAYS OPEN), else the panel
-  // hides. A contained Review whose Push runs stays in the panel overlay (closing it would stop the push).
+  // Leave a contained item: the panel hides (PANEL ON CLICK). A contained Review whose Push runs stays (closing the panel
+  // overlay would stop the push).
   leavePanel(item) {
-    if (panelOnDemand()) {
-      if (item === "review" && shared(REVIEW_PANEL)?.busy) return;
-      closePanel();
-      return;
-    }
-    const space = spaces().find((s) => s.active), body = find(layout(), "panel-body");
-    const has = (id) => (body?.children ?? []).some((c) => c.id === id);
-    const prev = space ? this.panelPrev[space.id] : null;
-    const back = prev && prev !== item && has(prev) ? prev : item !== "pr" && has("pr") ? "pr" : null;
-    if (back) selectPanel(back);
+    if (item === "review" && shared(REVIEW_PANEL)?.busy) return;
+    closePanel();
   }
 
   openDialog(item) {
@@ -447,8 +428,7 @@ export default class Tabs extends View {
       .on_hover((on, cx) => { if (on) this.aliasHover = candidate.id; else if (this.aliasHover === candidate.id) this.aliasHover = null; cx.notify(); })
       .on_mouse_down("left", (_e, cx) => { stop(_e, cx); this.pressed = null; })
       // RIGHT-CLICK ACTIONS: the alias's actions only (its card's provider links and PR).
-      .on_mouse_down("right", (_e, cx) => { stop(_e, cx); openOverlay({ mod: "herdr-tabs", kind: "popup", width: fit(260).width,
-        props: { tabMenu: { id: null, space: space.id, term: candidate.terminal, actionsOnly: true } } }); })
+      .on_mouse_down("right", (_e, cx) => { stop(_e, cx); this.openTabMenu({ id: null, space: space.id, term: candidate.terminal, actionsOnly: true }); })
       .on_click((_e, cx) => { stop(_e, cx); this.selectAlias(candidate); cx.notify(); })
       .child(terminalIcon(program, 14, t.muted, true))
       .child(div().max_w(170).truncate().child(candidate.name))
@@ -469,13 +449,13 @@ export default class Tabs extends View {
       .child(spaceAvatar(spaceIcon(space, ps), space.name, () => spaceColor(t, space)));
   }
 
-  // _herdr: PANEL ALWAYS OPEN: the side panel never hides; each space remembers its panel (spec: herdr-dev panels.md).
-  // Outside wide mode (RESPONSIVE MODES: the terminal first) the panel opens on demand: it is not shown again here.
+  // _herdr: PANEL ON CLICK: only the user opens the side panel, never this; each space remembers the panel it showed last,
+  // which an open panel shows in that space (spec: herdr-dev panels.md).
   syncPanel(space, panel, body, enabled) {
     if (!space || !panel) return;
-    if (panel.hidden && !panelOnDemand()) run("layout.show", { id: "panel" });
-    if (body?.active && !enabled.includes(body.active)) { // a removed panel (Diff "changes", Files "files", Git "graph"): show PR
-      selectPanel("pr");
+    if (body?.active && !enabled.includes(body.active)) { // a removed panel, or Feedbacks with no Orchestrator folder: closed
+      selectPanel("notes");
+      if (!panel.hidden || panelShows(body.active)) closePanel();
       return;
     }
     const now = body?.active ?? null;
@@ -493,8 +473,7 @@ export default class Tabs extends View {
       if (this.pending.want !== now && Date.now() < this.pending.until) return;
       this.pending = null;
     }
-    if (!now || this.panels[space.id] === now) return;
-    if (this.panels[space.id]) this.panelPrev[space.id] = this.panels[space.id]; // PANEL VIEWS: where leaving an item goes back
+    if (!now || !panelShows(now, panel) || this.panels[space.id] === now) return;
     this.panels[space.id] = now;
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
@@ -504,6 +483,12 @@ export default class Tabs extends View {
   closeTab(id) {
     if (isShownTab(id)) run("tab-namer.close-shown");
     else closeTab(id);
+  }
+
+  // Right-click on a tab or an alias. SPACE PRS: the PR read runs in this copy (the popup's calls end with it).
+  openTabMenu(tabMenu) {
+    if (tabMenu.term) refreshAgentPrsFor(tabMenu.term).catch((e) => console.log(`herdr-tabs: PRs read failed: ${e}`));
+    openOverlay({ mod: "herdr-tabs", kind: "popup", width: fit(260).width, props: { tabMenu } });
   }
 
   // RIGHT-CLICK ACTIONS: the row's actions first; `actionsOnly` (an alias row or a row with no tab, herdr-spaces) shows
@@ -532,11 +517,10 @@ export default class Tabs extends View {
           .child(div().text_size(11).text_color(t.dim).child(hint)))));
   }
 
-  // _herdr: RESPONSIVE MODES: the phone "Panels" menu (Notes, Questions, Feedbacks, Review, PR, Jobs with their badges), a
+  // _herdr: RESPONSIVE MODES: the phone "Panels" menu (Notes, Questions, Feedbacks, Review, Jobs with their badges), a
   // popup copy of this mod. Review, Questions and Feedbacks open their dialog (PANEL VIEWS: one view on a phone).
   panelMenu(t) {
     const root = layout();
-    const openPrs = Number(shared("pr-flow.open") ?? 0);
     const badge = (n) => (n ? (n > 9 ? "9+" : String(n)) : null);
     const active = spaces().find((s) => s.active), local = Boolean(active && !active.machine);
     const off = (id) => id === "review" && !this.reviewReady() && !reviewOpen(shared(REVIEW));
@@ -545,7 +529,6 @@ export default class Tabs extends View {
       ["questions", "Questions", "mods/herdr-questions/message-circle-question.svg", badge(this.blockedQuestions(sidebarSnapshot()))],
       ["feedbacks", "Feedbacks", "mods/herdr-feedbacks/message-circle-warning.svg", badge(this.openFeedbacks())], // ORCHESTRATOR FEEDBACKS
       ["review", "Review", "mods/workspace-chrome/git-compare.svg", null], // REVIEW BUTTON: local space; off outside git
-      ["pr", "PR", "mods/herdr-tabs/rocket.svg", badge(openPrs)],
       ["jobs", "Jobs", "mods/herdr-jobs/clock.svg", null],
     ].filter(([id]) => id === "questions" || (id === "feedbacks" ? hasOrchestrator() : id === "review" ? local : Boolean(find(root, id))));
     return v_flex().w_full().p(5).bg(t.popover).text_size(12.8)
@@ -605,7 +588,7 @@ export default class Tabs extends View {
           if (from !== null && from !== i) run("tab.move", { id: shown[from].id, index: clampIndex(space, shown[from].id, space.tabs.findIndex(x => x.id === c.id) + 1) });
           else this.openItem(c);
         })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "herdr-tabs", kind: "popup", width: fit(260).width, props: { tabMenu: { id: c.id, space: space.id, term } } }); })
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openTabMenu({ id: c.id, space: space.id, term }); })
         .when(Boolean(program?.icon) || orc, el => el.child(terminalIcon(program, 14, t.muted, orc)))
         .child(div().max_w(nameMax).truncate().child(c.zoomed ? `${name} Z` : name))
         .children([agentNameBadge(t, c.id, agentName)].filter(Boolean))
@@ -630,8 +613,8 @@ export default class Tabs extends View {
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
     // _herdr: only our panels: "notes" (space-notes), the contained "review", "questions" and "feedbacks" (PANEL VIEWS),
-    // "pr" (pr-flow) and "jobs"; the shipped Files and Diff panels and the Git panel are removed.
-    const enabled = ["notes", "review", "questions", ...(hasOrchestrator() ? ["feedbacks"] : []), "pr", "jobs"];
+    // and "jobs"; the shipped Files and Diff panels, the Git panel and the PR panel are removed.
+    const enabled = ["notes", "review", "questions", ...(hasOrchestrator() ? ["feedbacks"] : []), "jobs"];
     this.syncPanel(space, panel, body, enabled);
     // Phone: the bar shows no tab strip (the tabs live in the sidebar region), so its items are not built.
     if (phone) {
@@ -640,7 +623,7 @@ export default class Tabs extends View {
     }
     const synced = layout();
     const shows = (id) => panelShows(id, synced); // PANEL OVERLAY: the layout panel or the overlay over the terminals
-    // _herdr: a count badge on the bottom right (PR: open PRs from pr-flow, shared "pr-flow.open"; Questions: blocked agents)
+    // _herdr: a count badge on the bottom right (Questions: blocked agents; Feedbacks: open warnings)
     function badgeEl(badge) {
       return badge != null ? [h_flex().absolute().right(-3).bottom(-3).h(13).min_w(13).px(3).rounded(99)
         .items_center().justify_center().bg(t.working).text_color(t.background).text_size(9).font_semibold().child(badge)] : [];
@@ -650,20 +633,16 @@ export default class Tabs extends View {
     const itemButton = (id, label, icon, { on, off = false, tip = label, badge = null, works = false, press }) => h_flex().id(id).relative().h(26).px(6)
       .flex_none().items_center().rounded(6).text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
       .tooltip(tip).on_mouse_down("left", stop)
-      .when(!off, el => el.hover(s => s.bg(t.hover)).on_click(press ?? ((_e, cx) => { stop(_e, cx); this.pressItem(id.replace(/^(tab|panel)-/, "")); cx.notify(); })))
+      .when(!off, el => el.hover(s => s.bg(t.hover)).on_click(press ?? ((_e, cx) => { stop(_e, cx); this.toggleItem(id.replace(/^(tab|panel)-/, "")); cx.notify(); })))
       .when(off, el => el.opacity(0.5))
       .child(works ? spinner("herdr-tabs", 14, t.working) : svg(icon).size(14))
       .children(badgeEl(badge));
-    // _herdr: ICONS ONLY: every width shows the icon alone, the label as tooltip. Outside wide the shown panel's button
-    // hides it again (on demand there; medium and tablet: the panel overlay, PANEL OVERLAY).
-    const panelButton = (id, label, icon, badge) => {
+    // _herdr: ICONS ONLY: every width shows the icon alone, the label as tooltip. PANEL ON CLICK: the shown panel's button
+    // hides it again (medium and tablet: the panel overlay, PANEL OVERLAY).
+    const panelButton = (id, label, icon) => {
       const on = shows(id);
-      return itemButton(`panel-${id}`, label, icon, { on, badge, press: () => {
-        if (!on) openPanel(id);
-        else if (panelOnDemand()) closePanel();
-      } });
+      return itemButton(`panel-${id}`, label, icon, { on, press: () => (on ? closeWithKeys(closePanel) : openPanel(id)) });
     };
-    const openPrs = Number(shared("pr-flow.open") ?? 0);
     const scrollItems = [
       ...aliases.map((c) => ({ key: `alias-${c.id}`, element: this.aliasItem(c, space, t) })),
       ...shown.map((c, i) => ({ key: `tab-${c.id}`, element: item(c, i) })),
@@ -709,7 +688,6 @@ export default class Tabs extends View {
       .child(questionsButton)
       .when(Boolean(feedbacksButton), el => el.child(feedbacksButton))
       .when(Boolean(reviewButton), el => el.child(reviewButton))
-      .when(Boolean(find(root, "pr")), el => el.child(panelButton("pr", "PR", "mods/herdr-tabs/rocket.svg", openPrs > 9 ? "9+" : String(openPrs))))
       .when(Boolean(find(root, "jobs")), el => el.child(panelButton("jobs", "Jobs", "mods/herdr-jobs/clock.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/herdr-tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/herdr-tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
@@ -720,14 +698,14 @@ export default class Tabs extends View {
   // tabs show only in the Spaces sidebar. Panel region: ← (back to the terminal) and the
   // panel's name.
   phoneBar(t, { lightsPadding, button, body, w, stop }) {
-    const names = { notes: notesName(), review: "Review", questions: "Questions", feedbacks: "Feedbacks", pr: "Pull requests", jobs: "Jobs" };
+    const names = { notes: notesName(), review: "Review", questions: "Questions", feedbacks: "Feedbacks", jobs: "Jobs" };
     const inPanel = region() === "panel";
     const bar = h_flex().size_full().min_w(0).px(8).pl(lightsPadding).gap(3).items_center().bg(t.chrome)
       .on_mouse_up("left", () => { this.pressed = null; });
     const windowButtons = (el) => el.when(w?.buttons, el => el.child(button("close-window", svg("mods/pane/close.svg").size(13), () => run("window.close"))));
     if (inPanel) {
       return windowButtons(bar
-        .child(button("phone-back", svg("mods/workspace-chrome/chevron-left.svg").size(15), () => setRegion("terminal")).tooltip("Back to the terminal"))
+        .child(button("phone-back", svg("mods/workspace-chrome/chevron-left.svg").size(15), () => closeWithKeys(() => setRegion("terminal"))).tooltip("Back to the terminal"))
         .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(names[body?.active] ?? "Panel"))
         .child(button("phone-panels", svg("mods/herdr-tabs/more.svg").size(15), (_e, cx) => { stop(_e, cx); this.openPanelMenu(cx); }).tooltip("Panels")));
     }

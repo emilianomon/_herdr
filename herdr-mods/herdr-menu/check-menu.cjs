@@ -134,7 +134,7 @@ const roles = (o) => blocks(o.layout).map((c) => c.terminal ? `terminal:${c.term
 const chatRow = (o) => ({ terminal: "tC", state: "live", labels: { "review.chat": "s1" }, address: "tC" });
 test("a local space's menu opens the review dialog; a remote space has no Review", async () => {
   m.terminals = [chatRow()];
-  m.exec = async (cmd, args) => (cmd === "python3" && args[1] === "ensure" ? { code: 0, stdout: '{"terminal":"tC","started":false}' } : { code: 1 });
+  m.exec = async (cmd, args) => (cmd === "hc" && args[0] === "get" ? { code: 0, stdout: '{"address":"tC","state":"live"}' } : { code: 1 });
   ctx.spaces = () => [{ id: "s1", name: "[acme1] x" }, { id: "r1", name: "remote", machine: "box" }];
   ctx.props = () => ({ tab: "space", target: { id: "s1" }, overlay: "ov1" });
   const list = ctx.items({ tab: "space", target: { id: "s1" } });
@@ -173,7 +173,7 @@ test("a local space's menu opens the review dialog; a remote space has no Review
 });
 
 // REVIEW CHAT: a space with no chat opens at once with the chat card (nothing started, no exec); a listed chat is
-// confirmed by ensure --no-start first (the open flag at once), and a chat that ended meanwhile gives the card; a close
+// confirmed by hc get first (the open flag at once), and a chat that ended meanwhile gives the card; a close
 // meanwhile (flag gone) opens nothing.
 test("the Review opens at once with the card; a listed chat is confirmed first", async () => {
   ctx.spaces = () => [{ id: "s1", name: "[acme1] x", active: true }];
@@ -188,10 +188,12 @@ test("the Review opens at once with the card; a listed chat is confirmed first",
   assert.deepEqual(plain(roles(m.overlays[0])), ["review-head", "review", "review-divider", "review-chat-card", "review-foot"]);
   assert.equal(calls.length, 0, "no chat started on open");
   m.terminals = [chatRow()];
-  for (const [reply, want] of [[{ code: 0, stdout: '{"terminal":"tC","started":false}' }, "terminal:tC"], [{ code: 4, stderr: "no chat" }, "review-chat-card"]]) {
+  for (const [reply, want] of [[{ code: 0, stdout: '{"address":"tC","state":"live"}' }, "terminal:tC"], [{ code: 0, stdout: '{"terminal":{"address":"tC","state":"live"}}' }, "terminal:tC"],
+    [{ code: 0, stdout: '{"address":"tC","state":"finished"}' }, "review-chat-card"], [{ code: 3, stdout: '{"error":{"kind":"not_found"}}' }, "review-chat-card"],
+    [{ code: 0, stdout: "no json" }, "review-chat-card"], [new Error("timed out"), "review-chat-card"]]) {
     m.overlays = [];
     m.shared = {};
-    m.exec = async (cmd, args) => { calls.push([cmd, ...args]); return reply; };
+    m.exec = async (cmd, args) => { calls.push([cmd, ...args]); if (reply instanceof Error) throw reply; return reply; };
     ctx.openReviewWithChat("s1");
     assert.equal(m.shared["git-graph.review"].overlay, null);
     assert.equal(m.overlays.length, 0);
@@ -199,14 +201,14 @@ test("the Review opens at once with the card; a listed chat is confirmed first",
     assert.equal(plain(roles(m.overlays[0]))[3], want);
     assert.ok(m.shared["git-graph.review"].overlay);
   }
-  assert.deepEqual(calls[0], ["python3", "/w/_herdr/bin/review-chat.py", "ensure", "--space", "s1", "--no-start"]);
+  assert.deepEqual(plain(calls), Array(6).fill(["hc", "get", "tC", "--json"]));
   m.overlays = [];
   m.shared = {};
   let finish;
   m.exec = () => new Promise((r) => { finish = r; });
   ctx.openReviewWithChat("s1");
   m.shared["git-graph.review"] = null; // closed meanwhile
-  finish({ code: 0, stdout: '{"terminal":"tC"}' });
+  finish({ code: 0, stdout: '{"address":"tC","state":"live"}' });
   await new Promise((r) => setImmediate(r));
   assert.equal(m.overlays.length, 0);
   m.exec = null;

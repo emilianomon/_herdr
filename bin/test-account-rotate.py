@@ -927,11 +927,28 @@ class Tick(unittest.TestCase):
         self.assertEqual(res["providers"][0]["decision"]["action"], "wait")
         self.assertEqual(json.loads(R.STATE.read_text())["providers"]["claude"]["lastSwitch"]["to"], "b")
 
-    def test_read_keeps_only_readings_and_sends_nothing_later_suppressed(self):
+    def run_main(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            return R.main(["account-rotate.py", *args]), out.getvalue()
+
+    def test_the_feature_command_writes_one_switch(self):
+        code, out = self.run_main("feature", "codex", "resume", "on")
+        self.assertEqual((code, json.loads(out)), (0, {"ok": True, "provider": "codex", "feature": "resume", "on": True}))
+        self.assertEqual(json.loads(R.CONFIG.read_text())["codex"], {"resume": True})
+        self.assertEqual(self.run_main("feature", "codex", "resume", "maybe"), (2, R.__doc__ + "\n"))
+
+    def test_a_round_prints_lines_and_with_json_its_data(self):
+        code, out = self.run_main("tick", "--dry-run")
+        self.assertEqual((code, out.split(" · ")[0]), (0, "🔁 claude: switch → b"))
+        code, out = self.run_main("tick", "--dry-run", "--json")
+        self.assertEqual((code, json.loads(out)["providers"][0]["decision"]["action"]), (0, "switch"))
+        self.assertEqual(self.switched, [])
+
+    def test_a_dry_round_sends_nothing_and_keeps_no_later_note_back(self):
         self.reads = {"a": windows(100, 20), "b": windows(100, 20)}
-        R.tick(dry=True, force_read=True, save=True)
-        ps = json.loads(R.STATE.read_text())["providers"]["claude"]
-        self.assertEqual(sorted(ps), ["readings"])
+        R.tick(dry=True)
+        self.assertEqual((R.STATE.exists(), self.notes), (False, []))
         R.tick()
         self.assertEqual(self.notes, ["Claude: no account to rotate to"])
 

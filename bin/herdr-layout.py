@@ -93,7 +93,7 @@ def drop_dangling_patches(tree):
                     del patches[value]  # no entry = the layout as written
 
 
-def build(source, workspace=None, previous=None):
+def build(source, previous=None):
     tree = copy.deepcopy(source)
     # quiet-toast: Herdr's own toasts and every notify() close at once (agent events go to macOS and the Notifications list).
     tree["toast"] = "quiet-toast"
@@ -117,21 +117,20 @@ def build(source, workspace=None, previous=None):
         for key, readers in SHEET_OPTIONS.items():
             if all(placed[r] for r in readers):
                 options.pop(key, None)
-    # The side panel stack (the buttons of herdr-tabs). pr-flow lists every open PR of the workspace repos (props.workspace
-    # when given, else the Settings workspace) and of each logged-in gh account (props.mine), grouped by owner. PANEL VIEWS:
-    # the contained views of the Review (also a dialog) and the Questions, beside Notes and the Orchestrators' warnings
-    # (ORCHESTRATOR FEEDBACKS; the tab bar offers them only with an Orchestrator folder).
-    # The panels of drop are removed (Diff, Files, Git, Board, Browser, Schedules): a stack left on one shows PR or Jobs.
+    # The side panel stack (the buttons of herdr-tabs). PANEL VIEWS: the contained views of the Review (also a dialog)
+    # and the Questions, beside Notes and the Orchestrators' warnings (ORCHESTRATOR FEEDBACKS; the tab bar offers them
+    # only with an Orchestrator folder).
+    # The panels of drop are removed (PR, Diff, Files, Git, Board, Browser, Schedules): a stack left on one holds Notes
+    # or Jobs.
     body = find(tree, "panel-body")
     if body is not None:
-        put(body, block("pr", "pr-flow", mine=True, **({"workspace": workspace} if workspace else {})), block("notes", "space-notes"),
-            block("review", "git-graph", role="review", view="panel"), block("questions", "herdr-questions", view="panel"),
-            block("feedbacks", "herdr-feedbacks", view="panel"), block("jobs", "herdr-jobs"),
-            drop=("changes", "files", "graph", "board", "browser", "schedules"))
-        if body.get("active") in ("changes", "files", "graph", "board", "browser"): body["active"] = "pr"
+        put(body, block("notes", "space-notes"), block("review", "git-graph", role="review", view="panel"),
+            block("questions", "herdr-questions", view="panel"), block("feedbacks", "herdr-feedbacks", view="panel"), block("jobs", "herdr-jobs"),
+            drop=("pr", "changes", "files", "graph", "board", "browser", "schedules"))
+        if body.get("active") in ("pr", "changes", "files", "graph", "board", "browser"): body["active"] = "notes"
         if body.get("active") == "schedules": body["active"] = "jobs"
     else:
-        print("warning: no panel-body stack in layout main; pr-flow not set")
+        print("warning: no panel-body stack in layout main; side panels not set")
     # The mods that run without a view, 1 px each. A copy starts only when its block first shows, so what must run while the
     # sidebar is hidden (a restart in the phone terminal or panel region too) sits in `work`: mem-guard, the space-notes
     # controller (keeps the permanent Orchestrator running and in the Notes view, herdr-mods/notes-view.js), the git-graph
@@ -152,7 +151,7 @@ def build(source, workspace=None, previous=None):
         side["min"] = SIDEBAR_MIN
     panel = find(tree, "panel")
     if panel is not None:
-        panel["hidden"] = False
+        panel["hidden"] = True  # PANEL ON CLICK: only the user opens it
     main = find(tree, "main")
     pane = (main or {}).get("content", {}).get("pane")
     if pane is not None:
@@ -226,7 +225,7 @@ def containers(tree):
                 pane_patch.pop("border", None)
 
 
-def install(source, destination, workspace=None):
+def install(source, destination):
     source, destination = Path(source), Path(destination)
     previous = None
     try:
@@ -235,7 +234,7 @@ def install(source, destination, workspace=None):
         pass
     except (ValueError, UnicodeError):
         print(f"warning: invalid layout {destination}; using default sizes")
-    tree = build(json.loads(source.read_text()), workspace, previous)
+    tree = build(json.loads(source.read_text()), previous)
     text = json.dumps(tree, indent=2) + "\n"
     if destination.exists() and destination.read_bytes() == text.encode():
         print(f"layout unchanged: {destination}")
@@ -256,9 +255,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("source")
     parser.add_argument("destination")
-    parser.add_argument("workspace", nargs="?", default=None, help="fixed workspace folder of the PR panel (default: the Settings one)")
     args = parser.parse_args()
-    install(args.source, args.destination, args.workspace)
+    install(args.source, args.destination)
 
 
 if __name__ == "__main__":
