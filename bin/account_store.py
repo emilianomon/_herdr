@@ -67,6 +67,39 @@ class Store:
     def dir(self, a):
         return self.p.account_dir(a["id"])
 
+    def check(self):
+        pass
+
+    def successor(self, accounts, a, live_key):
+        start = accounts.index(a) + 1 if a else 0
+        return next((c for c in accounts[start:] + accounts[:start]
+                     if c is not a and c.get("key") and c["key"] != live_key and not c.get("deactivated")
+                     and self.holds_login(c)), None)
+
+    def deactivate(self, account_id):
+        with self.edit():
+            accounts, live = self.load(), self.live()
+            a, out = self.find(accounts, account_id), {}
+            if not a.get("key"):
+                raise Fail("this account is not signed in yet")
+            if live and live[0] == a["key"]:
+                self.check()
+                target = self.successor(accounts, a, live[0])
+                if not target:
+                    raise Fail(f"No other account can take over: {a['label']} stays active")
+                out = self.switch_locked(accounts, target)
+            a["deactivated"] = True
+            self.save(accounts)
+        return {"id": account_id, "switchedTo": out["id"] if out.get("switched") else None,
+                **({"warning": out["warning"]} if out.get("warning") else {})}
+
+    def activate(self, account_id):
+        with self.edit():
+            accounts = self.load()
+            self.find(accounts, account_id).pop("deactivated", None)
+            self.save(accounts)
+        return {"id": account_id}
+
     def rename(self, account_id, label):
         label = (label or "").strip()
         if not label:

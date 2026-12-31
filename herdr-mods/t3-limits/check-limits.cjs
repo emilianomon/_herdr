@@ -914,7 +914,7 @@ test("accounts: a row's ⋯ opens its menu over the tab; its choices rename, reo
   assert.equal(m.menuItems(), null, "closed");
   const opened = m.overlays.length;
   m.click("limits-acct-menu-aaaaaaaaaaaa");
-  assert.deepEqual(m.menuItems(), [["rename", true], ["login", true], ["up", false], ["down", true], ["remove", true]],
+  assert.deepEqual(m.menuItems(), [["rename", true], ["login", true], ["up", false], ["down", true], ["deactivate", true], ["remove", true]],
     "drawn in the tab; live: Remove enabled; first: no Up");
   assert.equal(m.overlays.length, opened, "no Herdr overlay for the menu");
   // Remove… opens the confirm dialog over the tab.
@@ -924,7 +924,7 @@ test("accounts: a row's ⋯ opens its menu over the tab; its choices rename, reo
   assert.equal(confirm.props.detail, "Side becomes the active Claude Code account first, then this login is deleted on this machine. Nothing is revoked.");
   assert.equal(m.menuItems(), null);
   m.click("limits-acct-menu-bbbbbbbbbbbb");
-  assert.deepEqual(m.menuItems(), [["rename", true], ["login", true], ["up", true], ["down", false], ["remove", true]],
+  assert.deepEqual(m.menuItems(), [["rename", true], ["login", true], ["up", true], ["down", false], ["deactivate", true], ["remove", true]],
     "parked: no Use a reset… while Reset credits is off");
   m.click("limits-acct-menu-remove");
   assert.ok(m.lastOverlay().props.detail.startsWith("Deletes its saved login on this machine"));
@@ -1169,6 +1169,78 @@ test("account rows: the card shows the signed-in accounts with Active or Use, an
   assert.deepEqual(linesBelow(card, "limits-quick-bbbbbbbbbbbb"), [["locked"]]);
   const error = rowBox(card, "limits-quick-bbbbbbbbbbbb").items.at(-1);
   assert.deepEqual([error.style.text_color[0], error.style.pl[0]], ["#f0a33a", 12]);
+});
+
+const [WORK, SIDE] = ACCOUNTS.accounts, off = (a) => ({ ...a, deactivated: true });
+const listOf = (...accounts) => ({ ...ACCOUNTS, liveKey: accounts.find((a) => a.live)?.key ?? null, accounts });
+
+test("deactivated accounts: a dimmed row with Activate in the tab, nothing on the card", async () => {
+  const m = await rowMachine(listOf(WORK, off(SIDE), STATES.accounts[2]));
+  const tab = m.section("claude");
+  assert.deepEqual(drawnRow(tab, "limits-acct-bbbbbbbbbbbb"),
+    ["#333", "#888", "Side", "limits-acct-usage-claude@bbbbbbbbbbbb", ["Deactivated", null, "#888", false], "limits-acct-menu-pop-bbbbbbbbbbbb"]);
+  assert.deepEqual(plain(find(tab, "limits-acct-aaaaaaaaaaaa").items[3].style.w), plain(find(tab, "limits-acct-bbbbbbbbbbbb").items[3].style.w));
+  m.click("limits-acct-menu-aaaaaaaaaaaa");
+  m.click("limits-acct-menu-remove");
+  assert.match(m.lastOverlay().props.detail, /^No other account can take over/);
+  m.click("limits-acct-menu-cccccccccccc");
+  assert.deepEqual(m.menuItems().map(([cmd]) => cmd), ["rename", "login", "remove"], "not before its sign-in");
+  m.click("limits-acct-menu-bbbbbbbbbbbb");
+  assert.deepEqual(m.menuItems().map(([cmd]) => cmd), ["rename", "login", "up", "down", "activate", "remove"]);
+  m.click("limits-acct-menu-activate");
+  await m.settle();
+  assert.ok(accountCalls(m).includes("activate bbbbbbbbbbbb"));
+  m.mod = m.block;
+  const card = m.card("claude");
+  assert.ok(find(card, "limits-quick-aaaaaaaaaaaa") && !find(card, "limits-quick-bbbbbbbbbbbb"));
+});
+
+test("deactivated accounts: they are still read, and alone they keep no chip", async () => {
+  const m = accountMachine(listOf(off(SIDE)), { liveProbe: () => ({ stdout: claudeStdout({ rate_limits_available: false }) }) });
+  await m.start();
+  assert.equal(m.mod.state["claude@bbbbbbbbbbbb"].windows[0].used, 2);
+  assert.equal(find(m.render(), "limits-claude"), null);
+});
+
+test("deactivated accounts: one signed in outside Herdr is Active and can be activated", async () => {
+  const m = await rowMachine(listOf(off(WORK), SIDE));
+  assert.deepEqual(drawnRow(m.section("claude"), "limits-acct-aaaaaaaaaaaa")[4], ["Active", null, "#aaa", false]);
+  m.click("limits-acct-menu-aaaaaaaaaaaa");
+  assert.ok(m.menuItems().some(([cmd]) => cmd === "activate"));
+  m.mod = m.block;
+  assert.ok(find(m.card("claude"), "limits-quick-aaaaaaaaaaaa"));
+});
+
+test("deactivating the active account shows the next one at once; a refusal and a warning show on its row", async () => {
+  const m = await rowMachine(ACCOUNTS);
+  const deactivate = async (answer) => {
+    m.answers.deactivate = () => answer;
+    m.click("limits-acct-menu-aaaaaaaaaaaa");
+    m.click("limits-acct-menu-deactivate");
+    await m.settle();
+  };
+  await deactivate({ code: 1, stdout: JSON.stringify({ ok: false, error: "No other account can take over: Work stays active" }) });
+  assert.deepEqual(linesBelow(m.section("claude"), "limits-acct-aaaaaaaaaaaa"), [["No other account can take over: Work stays active"]]);
+  assert.equal(m.mod.state.claude.windows[0].used, 8);
+  m.answers.list = () => ({ stdout: JSON.stringify(listOf(off({ ...WORK, live: false, readDir: WORK.dir }), { ...SIDE, live: true, readDir: null })) });
+  await deactivate({ stdout: JSON.stringify({ ok: true, switchedTo: SIDE.id, warning: "sessions keep it" }) });
+  assert.deepEqual([m.mod.state.claude.windows[0].used, m.mod.state["claude@aaaaaaaaaaaa"].windows[0].used], [2, 8]);
+  assert.deepEqual(linesBelow(m.section("claude"), "limits-acct-aaaaaaaaaaaa"), [["Deactivated; sessions keep it"]]);
+  assert.equal(drawnRow(m.section("claude"), "limits-acct-bbbbbbbbbbbb")[4][0], "Active");
+  await m.advance(2000);
+  assert.ok(!find(m.block.render(m.cx), "limits-quick-aaaaaaaaaaaa"));
+});
+
+test("deactivating an account that rotation just made live keeps every reading on its own row", async () => {
+  const third = { ...SIDE, id: "dddddddddddd", key: "ud:o", label: "Third" };
+  const m = await rowMachine(listOf(WORK, SIDE, third));
+  const parked = { ...WORK, live: false, readDir: WORK.dir };
+  m.answers.list = () => ({ stdout: JSON.stringify(listOf(parked, off(SIDE), { ...third, live: true, readDir: null })) });
+  m.answers.deactivate = () => ({ stdout: JSON.stringify({ ok: true, switchedTo: third.id }) });
+  m.click("limits-acct-menu-bbbbbbbbbbbb");
+  m.click("limits-acct-menu-deactivate");
+  await m.settle();
+  assert.deepEqual(["claude@aaaaaaaaaaaa", "claude@bbbbbbbbbbbb"].map((k) => m.mod.state[k]?.windows[0].used), [8, 2]);
 });
 
 test("account rows: a live login that is not stored is Active in the tab and on the card", async () => {

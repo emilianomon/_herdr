@@ -23,6 +23,8 @@ Rules: AGENTS.md, SUBSCRIPTION ROTATION. Spec: herdr-dev skill, references/syste
   moves to the next soonest, and once the earlier one's window clears it is live again. Resets within SAME_RESET
   count as equal: the live account stays, else the lowest weekly use. An account with no weekly reset time
   (no weekly window, or one that has not started) comes last.
+  A deactivated account (Settings > Subscriptions) is never picked and not counted; Codex agents still on it are moved
+  once.
   A manual switch (the card's Use) lasts until the next round. An unread live account is left only when its last
   reading's weekly reset is still ahead and a free account's comes sooner.
 - After a switch the agents of that harness that ran before it move. Claude agents follow the live login by
@@ -446,7 +448,8 @@ def view(provider, a, ps, now, fams):
     """One account as decide() sees it. state: free, limit (a gating window at LIMIT or more) or None (unread: why; a
     reading too old still gives longReset)."""
     r = (ps.get("readings") or {}).get(a["id"]) or {}
-    v = {"id": a["id"], "label": a.get("label") or a["id"], "live": bool(a.get("live")), "state": None,
+    v = {"id": a["id"], "label": a.get("label") or a["id"], "live": bool(a.get("live")),
+         "deactivated": bool(a.get("deactivated")), "state": None,
          "short": 0.0, "long": 0.0, "raw": 0.0, "shortReset": None, "longReset": None, "hard": False, "extra": False,
          "spend": 0.0,
          "checkedAt": r.get("checkedAt"), "why": None}
@@ -487,9 +490,9 @@ def pct(x):
 
 
 def soonest(views):
-    """The free account whose weekly window ends first, or None. Resets within SAME_RESET count as equal: the live
-    account stays, else the lowest weekly use."""
-    free = [v for v in views if v["state"] == "free"]
+    """The free account whose weekly window ends first, or None; never a deactivated one. Resets within SAME_RESET
+    count as equal: the live account stays, else the lowest weekly use."""
+    free = [v for v in views if v["state"] == "free" and not v["deactivated"]]
     if not free:
         return None
     first = min(v["longReset"] or INF for v in free)
@@ -505,6 +508,10 @@ def decide(views):
     best = soonest(views)
     if best is live:
         return {"action": "stay", "reason": "no free account's weekly window ends sooner"}
+    if live["deactivated"] and best:
+        return {"action": "switch", "to": best["id"], "kind": "deactivated", "reason": f"{live['label']} is deactivated"}
+    if live["deactivated"] and live["state"] != "limit":
+        return {"action": "wait", "reason": f"{live['label']} is deactivated, no free account"}
     if live["state"] is None and not (best and live["longReset"]
                                       and (best["longReset"] or INF) + SAME_RESET < live["longReset"]):
         return {"action": "wait", "reason": f"{live['label']}: {live['why']}"}
@@ -585,16 +592,35 @@ def origins(provider, known, frm, urgent, terms):
     return out
 
 
-def record_use(provider, ps, was, live, limits, terms):
+def record_use(provider, ps, was, live, limits, terms, off):
     """origins after a switch made outside this script (the card's Use) from was to live. The agents stay on was; one
     started since was last seen live (or at an unknown time) can be on either, so it counts as on live: at worst one
-    relaunch, never left behind."""
+    relaunch, never left behind. When was is deactivated (off) it counts as on was, for the same reason."""
     seen, known = ps.get("lastLiveAt") or 0, dict(ps.get("origins") or {})
     for addr, g in terms:
         pid = (g.get("foreground") or {}).get("pid")
-        if pid and (known.get(addr) or {}).get("pid") != pid and 0 < S.proc_info(pid)[0] * 1000 < seen:
+        if pid and (known.get(addr) or {}).get("pid") != pid and (off or 0 < S.proc_info(pid)[0] * 1000 < seen):
             known[addr] = {"on": was, "pid": pid, "urgent": was in limits}
     ps["origins"] = origins(provider, known, live, live in limits, terms)
+
+
+def leave_deactivated(provider, ps, accounts, live, now):
+    off = {a["id"] for a in accounts if a.get("deactivated") and not a.get("live")}
+    on = {t: o for t, o in (ps.get("origins") or {}).items() if o.get("on") in off - set(ps.get("left") or [])}
+    if on:
+        terms = agents_now(provider)
+        if terms is None:
+            return
+        pids = {t: (g.get("foreground") or {}).get("pid") for t, g in terms}
+        stay = [t for t, o in on.items() if o.get("pid") and pids.get(t) == o["pid"]]
+        if stay:
+            pend = ps.get("pending")
+            if not pend or now - pend.get("at", 0) > PENDING_MAX:
+                pend = {"from": on[stay[0]]["on"], "terminals": [], "done": {}}
+            ps["pending"] = {**pend, "to": live["id"], "at": now,
+                             "terminals": [*pend["terminals"], *(t for t in stay if t not in pend["terminals"])],
+                             "done": {t: how for t, how in pend["done"].items() if t not in stay}}
+    ps["left"] = sorted(off)
 
 
 def still_used(pend, old, now):
@@ -821,15 +847,22 @@ def tick_provider(provider, state, snap, dry, force_read=False, persist=None):
     now, fams, was = now_ms(), families(), ps.get("lastLive")
     used = bool(live and was and was != live["id"] and moves(provider) == "relaunch")  # by hand: the card's Use
     limits = {a["id"] for a in accounts if view(provider, a, ps, now, fams)["state"] == "limit"} if used else set()
+    was_off = any(a["id"] == was and a.get("deactivated") for a in accounts)
     if used and (terms := agents_now(provider)) is not None:
-        record_use(provider, ps, was, live["id"], limits, terms)
+        record_use(provider, ps, was, live["id"], limits, terms, was_off)
         used = False
     if accounts and not used:  # else the next round sees the change again
         ps.update(lastLive=live["id"] if live else None, lastLiveAt=seen)
-    if blocked or not report["enabled"] or len(stored) < 2 or live is None:
-        report["decision"] = {"action": "idle", "reason": blocked or ("off" if not report["enabled"] else
-                              "fewer than 2 accounts" if len(stored) < 2 else "no stored account is live")}
-        ps["decision"] = {**report["decision"], "at": now_ms()}
+    few = len([a for a in stored if a.get("live") or not a.get("deactivated")]) < 2
+    if accounts and ps.get("left"):
+        ps["left"] = [a["id"] for a in accounts if a["id"] in ps["left"] and a.get("deactivated") and not a.get("live")]
+    if not blocked and report["enabled"] and live and not used and moves(provider) == "relaunch":
+        leave_deactivated(provider, ps, accounts, live, now)
+    idle = {"action": "idle", "reason": blocked or ("off" if not report["enabled"] else
+            "fewer than 2 accounts" if few else "no stored account is live")}
+    if blocked or not report["enabled"] or live is None or few and not (len(stored) > 1 and ps.get("pending")):
+        report["decision"] = idle
+        ps["decision"] = {**idle, "at": now_ms()}
         return report
     # Hot: the live account near its limits (a 5h window every round, a weekly one every 4 min) and the accounts a move
     # is pending from (every 2 min; in Claude's refresh mode only once its reading counts, after FOLLOW_SETTLE).
@@ -861,7 +894,7 @@ def tick_provider(provider, state, snap, dry, force_read=False, persist=None):
     now = now_ms()
     views = [view(provider, a, ps, now, fams) for a in accounts]
     report["accounts"] = views
-    d = decide(views)
+    d = idle if few else decide(views)
     report["decision"] = d
     if d["action"] == "switch":
         target = next(v for v in views if v["id"] == d["to"])
@@ -881,11 +914,12 @@ def tick_provider(provider, state, snap, dry, force_read=False, persist=None):
                                     "reason": d["reason"]}
                 terms = agents_now(provider) or []
                 if used:  # hc did not answer above
-                    record_use(provider, ps, was, frm["id"], limits, terms)
+                    record_use(provider, ps, was, frm["id"], limits, terms, was_off)
                 ps.update(lastLive=target["id"], lastLiveAt=now_ms())
                 ps["origins"] = origins(provider, ps.get("origins"), frm["id"], frm["state"] == "limit", terms)
                 ps["pending"] = {"from": frm["id"], "to": target["id"], "at": now_ms(), "done": {},
                                  "terminals": list(ps["origins"])}
+                ps["left"] = sorted(v["id"] for v in views if v["deactivated"])
                 for v in views:
                     v["live"] = v["id"] == target["id"]
                 label = PROVIDERS[provider]["label"]
@@ -1249,7 +1283,8 @@ def text(res):
         for v in r.get("accounts") or []:
             lines.append(f"   {'●' if v['live'] else '○'} {v['label']:<12} {v['state'] or '-':<5}  5h {pct(v['short'])}"
                          f" ({when(v['shortReset'])})  weekly {pct(v['long'])} ({when(v['longReset'])})"
-                         + (f"  {v['why']}" if v["why"] else "") + ("  extra" if v["extra"] else ""))
+                         + (f"  {v['why']}" if v["why"] else "") + ("  extra" if v["extra"] else "")
+                         + ("  deactivated" if v["deactivated"] else ""))
         for row in r.get("rows") or []:
             lines.append(f"   ↳ {row['terminal']}: {row['action']}" + (f" ({row['why']})" if row.get("why") else ""))
     return "\n".join(lines) or "no provider with stored accounts"

@@ -132,7 +132,7 @@ const TERMS_NOTE = "Several subscriptions of one provider, and switching between
 const REQUEST_TTL = 30000, MENU_ROW = 30, MENU_GAP = 400;
 // Local change: account rows give their usage parts and their Use / Active a fixed width each; a By harness cell of
 // the cost card is COST_CELL wide.
-const ACCT_USAGE = 56, ACCT_STATUS = 52, COST_CELL = 56;
+const ACCT_USAGE = 56, ACCT_STATUS = 52, ACCT_STATUS_TAB = 64, COST_CELL = 56;
 // Local change: the heading badge gives up its width to the chips first: flex shrinks in proportion to factor x width.
 const BADGE_SHRINK = 1000;
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -655,6 +655,10 @@ export default class Limits extends View {
     return (this.accounts[p]?.accounts ?? []).filter((a) => !a.live && !a.pending && accountDir(p, a.readDir));
   }
 
+  inUse(p) {
+    return this.accounts[p].accounts.filter((a) => a.live || !a.deactivated);
+  }
+
   // Local change: runs the provider's account script; resolves to its JSON answer, { ok: false, error } when it fails.
   async script(p, args) {
     try {
@@ -947,9 +951,9 @@ export default class Limits extends View {
         this.present = await detect().catch(() => this.present);
         // Local change: a round lists every provider's accounts; a read asked for one provider lists only its own.
         const owned = PROVIDERS.map((p) => p.key).filter((p) => this.present.has(p) && (!only || p === only));
-        const hadClaudeAccounts = this.accounts.claude.accounts.length > 0;
+        const hadClaudeAccounts = this.inUse("claude").length > 0;
         await Promise.all(owned.map((p) => this.loadAccounts(p)));
-        if (hadClaudeAccounts !== (this.accounts.claude.accounts.length > 0)) {
+        if (hadClaudeAccounts !== (this.inUse("claude").length > 0)) {
           this.fit();
           cx.notify();
         }
@@ -1053,6 +1057,14 @@ export default class Limits extends View {
       if (r.warning) this.acct[p].errors[a.id] = `Switched; ${r.warning}`;
       if (!r.switched) return;
       this.swapReadings(p, { from: old?.id ?? null, to: a.id });
+    });
+  }
+
+  deactivate(p, a, cx) {
+    const old = this.accounts[p].accounts.find((x) => x.live);
+    this.act(cx, p, ["deactivate", a.id], a.id, (r) => {
+      if (r.warning) this.acct[p].errors[a.id] = `Deactivated; ${r.warning}`;
+      if (r.switchedTo) this.swapReadings(p, { from: old?.id ?? null, to: r.switchedTo });
     });
   }
 
@@ -1175,6 +1187,8 @@ export default class Limits extends View {
     else if (cmd === "rename" && a && name) this.act(cx, p, ["rename", a.id, name], a.id, null, false);
     else if (cmd === "login" && a) this.login(p, a, cx);
     else if ((cmd === "up" || cmd === "down") && a) this.act(cx, p, ["move", a.id, cmd], a.id, null, false);
+    else if (cmd === "deactivate" && a) this.deactivate(p, a, cx);
+    else if (cmd === "activate" && a) this.act(cx, p, ["activate", a.id], a.id);
     else if (cmd === "capture") this.act(cx, p, ["capture"], "");
     else if (cmd === "remove" && (a || id === "live")) this.remove(p, id, cx, id === "live" ? key : null);
     else if (cmd === "reset" && (a || id === "live" || id.startsWith("live:"))) this.useReset(p, id, cx);
@@ -1266,7 +1280,7 @@ export default class Limits extends View {
   // The sidebar also gives access to saved Claude accounts when its live usage is unavailable.
   rows(sidebar = false) {
     return PROVIDERS.filter((p) => this.present.has(p.key) && (this.state[p.key]?.windows?.length
-      || (sidebar && p.key === "claude" && this.accounts.claude.accounts.length)));
+      || (sidebar && p.key === "claude" && this.inUse("claude").length)));
   }
 
   // The rows drawn: one per provider, its tightest window. Local change (not upstream): Claude gets its 5h window as
@@ -1354,26 +1368,28 @@ export default class Limits extends View {
       return el.hover((st) => st.bg(t.hover).text_color(t.foreground)).cursor_pointer().role("button").accessibility_label(text)
         .on_click((_e, cx) => { cx.stop_propagation(); act(cx); cx.notify(); });
     };
-    const usage = (key) => h_flex().id(`limits-acct-usage-${key}`).w(ACCT_USAGE * 2 + 4).flex_none().gap(4).text_size(11)
+    const usage = (key, off) => h_flex().id(`limits-acct-usage-${key}`).w(ACCT_USAGE * 2 + 4).flex_none().gap(4).text_size(11)
       .children(accountParts(this.state[key]?.windows, now).map((part) => h_flex().w(ACCT_USAGE).flex_none().gap(3)
         .when(Boolean(part), (el) => el
           .child(div().w(22).flex_none().whitespace_nowrap().text_color(t.dim).child(part.tag))
-          .child(div().text_color(tone(part.used) ?? t.muted).child(`${Math.round(part.used)}%`)))));
-    const accountHead = (p, id, label, key, live, status) => h_flex().id(id).h(22).gap(6).items_center()
+          .child(div().text_color(off ? t.dim : tone(part.used) ?? t.muted).child(`${Math.round(part.used)}%`)))));
+    const statusWidth = this.subs ? ACCT_STATUS_TAB : ACCT_STATUS;
+    const accountHead = (p, id, label, key, live, status, off = false) => h_flex().id(id).h(22).gap(6).items_center()
       .child(div().w(6).h(6).flex_none().rounded(3).bg(live ? colorOf(p) : t.border))
-      .child(div().flex_1().min_w(0).truncate().text_color(live ? t.foreground : t.muted).child(label))
-      .when(Boolean(status), (el) => el.child(usage(key)).child(h_flex().w(ACCT_STATUS).flex_none().justify_end().child(status)));
+      .child(div().flex_1().min_w(0).truncate().text_color(live ? t.foreground : off ? t.dim : t.muted).child(label))
+      .when(Boolean(status), (el) => el.child(usage(key, off)).child(h_flex().w(statusWidth).flex_none().justify_end().child(status)));
     const active = () => div().text_size(11).text_color(t.muted).child("Active");
     const useStatus = (p, a, id, busy) => (a.live ? active()
       : busy === `switch:${a.id}` ? div().text_size(11).text_color(t.dim).child("Switching…")
-        : link(id, "Use", (cx) => this.use(p.key, a, cx), !busy));
+        : a.deactivated ? div().text_size(11).text_color(t.dim).child("Deactivated")
+          : link(id, "Use", (cx) => this.use(p.key, a, cx), !busy));
     const errorLine = (error) => div().pl(12).text_size(11).text_color(t.blocked).child(error);
     // What removing an account does, for its confirmation. The live login: the next stored account that can take
     // over (after index `from`) becomes live first, else the CLI signs out. A guess: the card skips an account whose
     // last read failed (likely signed out); the script checks that the account's own slot holds its login.
     const canTakeOver = (p, x) => {
       const s = this.state[`${p.key}@${x.id}`];
-      return !x.live && !x.pending && !(s?.error && !s?.windows?.length);
+      return !x.live && !x.pending && !x.deactivated && !(s?.error && !s?.windows?.length);
     };
     const removeDetail = (p, a, rest, from) => {
       if (a && !a.live) {
@@ -1439,9 +1455,10 @@ export default class Limits extends View {
         // Local change: RESET CREDITS: a parked account's resets (the live one's are under the section), while on.
         ...(!a.live && !a.pending && feature(p.key, "resetCredits") ? [{ label: `Use a reset (${this.resetsOf(p.key, key, a.id)?.available ?? 0})…`, cmd: "reset",
           enabled: (this.resetsOf(p.key, key, a.id)?.available ?? 0) > 0 }] : []),
+        ...(a.pending ? [] : [a.deactivated ? { label: "Activate", cmd: "activate" } : { label: "Deactivate", cmd: "deactivate" }]),
         { label: "Remove…", cmd: "remove" },
       ];
-      const head = accountHead(p, `limits-acct-${a.id}`, a.label, key, a.live, a.pending ? null : useStatus(p, a, `limits-acct-use-${a.id}`, busy))
+      const head = accountHead(p, `limits-acct-${a.id}`, a.label, key, a.live, a.pending ? null : useStatus(p, a, `limits-acct-use-${a.id}`, busy), a.deactivated && !a.live)
         .child(menuLink(p, a.id, a.label, items, () => removeDetail(p, a, list.filter((x) => x !== a), i)));
       return v_flex().gap(2).child(head)
         .when(Boolean(status), (el) => el.child(h_flex().pl(12).gap(4).items_center()
@@ -1463,7 +1480,7 @@ export default class Limits extends View {
       if (!tick && now - this.startedAt > ROTATE_STALE) return "Auto rotate has not run yet (rotation/runner.err)";
       return null;
     };
-    // Local change: the rotation switch (2+ stored accounts) and its last decision.
+    // Local change: the rotation switch (2+ accounts in use) and its last decision.
     const rotationLine = (p, list) => {
       const r = this.rotation.providers[p.key];
       const label = (id) => list.find((a) => a.id === id)?.label ?? id;
@@ -1484,7 +1501,7 @@ export default class Limits extends View {
     };
     const accountsSection = (p) => {
       const { accounts: list, unknownLive, ccSwitch, blocked } = this.accounts[p.key], acct = this.acct[p.key], busy = this.busyOf(p.key);
-      const auto = list.filter((a) => !a.pending).length >= 2 && Boolean(this.rotation?.providers?.[p.key]?.enabled);
+      const auto = this.inUse(p.key).filter((a) => !a.pending).length >= 2 && Boolean(this.rotation?.providers?.[p.key]?.enabled);
       const resume = Boolean(this.rotation?.providers?.[p.key]?.resume?.enabled);
       const rot = [auto || resume ? staleLine() : null, auto ? rotationLine(p, list) : null, resumeLine(p)]
         .filter(Boolean).join(" · ") || null;
@@ -1548,11 +1565,11 @@ export default class Limits extends View {
       return settingsFrame({ t, tab: "subscriptions", body, id: "limits-subscriptions", handle: this.handle });
     }
 
-    // ACCOUNTS IN SYNC: the card's quick switch, with 1+ stored accounts: each one's name, its 5h and weekly use, and
-    // Active or Use (the same switch as the Subscriptions tab's row). Everything else is in that tab.
+    // ACCOUNTS IN SYNC: the card's quick switch, with 1+ stored accounts in use: each one's name, its 5h and weekly
+    // use, and Active or Use (the same switch as the Subscriptions tab's row). Everything else is in that tab.
     const quickAccounts = (p) => {
-      const { accounts: list, unknownLive } = this.accounts[p.key], acct = this.acct[p.key], busy = this.busyOf(p.key);
-      const stored = list.filter((a) => !a.pending);
+      const { unknownLive } = this.accounts[p.key], acct = this.acct[p.key], busy = this.busyOf(p.key);
+      const stored = this.inUse(p.key).filter((a) => !a.pending);
       if (!stored.length) return null;
       return v_flex().id(`limits-quick-${p.key}`).gap(2)
         .child(div().font_medium().text_color(t.foreground).child("Accounts"))

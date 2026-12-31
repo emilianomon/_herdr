@@ -31,8 +31,12 @@ Every command prints one JSON object ({"ok": true, ...} or {"ok": false, "error"
                              --raw: the server's `cedar_ember` part as sent (no secrets in it)
   rename <id> <label>        changes the label
   move <id> up|down          changes the order
+  deactivate <id>            keeps the account signed in but out of use (never switched to); the live one: the next
+                             stored account becomes live first, refused when none can
+  activate <id>              the account can be used again (no switch)
   remove <id>                deletes an account's folder and keychain item (never revokes the login); the live one:
-                             the next stored account becomes live first, or Claude Code is signed out when none can
+                             the next stored account becomes live first (never a deactivated one), or Claude Code is
+                             signed out when none can
   remove-live [<key>]        the same for the live login, stored or not (with <key>: only while it is live)
   import-cc-switch           copies CC Switch's Claude accounts (read-only on CC Switch's side; only while its switch
                              is on)
@@ -615,6 +619,8 @@ class Accounts(Store):
         account_id = a["id"]
         if not a.get("key"):
             raise Fail("this account is not signed in yet")
+        if a.get("deactivated"):
+            raise Fail(f"{a['label']} is deactivated: activate it first")
         d, svc = self.dir(a), service_of(self.dir(a))
         with Locks(*refresh_locks(self.p.claude_dir), *refresh_locks(d)):
             live = self.kc.read(DEFAULT_SERVICE)
@@ -714,14 +720,11 @@ class Accounts(Store):
 
     def retire_live(self, accounts, a):
         """Removes the live login (`a`, or None when it is not stored); the caller holds the store lock. Another
-        stored account that holds its login becomes live first (the next one after `a` in the list); with none,
+        stored account that holds its login becomes live first (`successor`); with none,
         Claude Code is signed out on this machine (the default slot's account keys and oauthAccount go, the login
         stays in the backup item, nothing is revoked)."""
         live = self.live()
-        start = accounts.index(a) + 1 if a else 0
-        target = next((c for c in accounts[start:] + accounts[:start]
-                       if c is not a and c.get("key") and c["key"] != (live[0] if live else None)
-                       and self.holds_login(c)), None)
+        target = self.successor(accounts, a, live[0] if live else None)
         if target:
             out = self.switch_locked(accounts, target)
             gone = a or next((x for x in accounts if x.get("key") == out.get("from")), None)
@@ -1183,6 +1186,10 @@ def main(argv):
             out = acc.rename(rest[0], " ".join(rest[1:]))
         elif cmd == "move" and len(rest) == 2 and rest[1] in ("up", "down"):
             out = acc.move(rest[0], rest[1])
+        elif cmd == "deactivate" and rest:
+            out = acc.deactivate(rest[0])
+        elif cmd == "activate" and rest:
+            out = acc.activate(rest[0])
         elif cmd == "remove" and rest:
             out = acc.remove(rest[0])
         elif cmd == "remove-live":

@@ -20,8 +20,12 @@ Secrets never leave the files: not printed, not logged. Every command prints one
   codex switch <id>                makes the account live
   codex rename <id> <label>        changes the label
   codex move <id> up|down          changes the order
+  codex deactivate <id>            keeps the account signed in but out of use (never switched to); the live one: the next
+                                   stored account becomes live first, refused when none can
+  codex activate <id>              the account can be used again (no switch)
   codex remove <id>                deletes an account's folder (never revokes the login); the live one: the next stored
-                                   account becomes live first, or the CLI is signed out when none can
+                                   account becomes live first (never a deactivated one), or the CLI is signed out when
+                                   none can
   codex remove-live [<key>]        the same for the live login, stored or not (with <key>: only while it is live)
   codex reset <id|live>            uses one of the account's free rate limit reset credits (the one that expires first;
                                    only while the Reset credits switch is on):
@@ -317,6 +321,8 @@ class Accounts(Store):
         account_id = a["id"]
         if not a.get("key"):
             raise Fail("this account is not signed in yet")
+        if a.get("deactivated"):
+            raise Fail(f"{a['label']} is deactivated: activate it first")
         d = self.dir(a)
         with FileLock(self.p.auth_lock):
             live = self.live_doc()
@@ -358,6 +364,10 @@ class Accounts(Store):
             return
         write_json_atomic(d / "auth.json", self.pv.login_part(live))
 
+    def deactivate(self, account_id):
+        out = super().deactivate(account_id)
+        return self.warn(out) if out["switchedTo"] else out
+
     def remove(self, account_id):
         """A parked account: its folder goes. The live one: retire_live."""
         with self.edit():
@@ -388,14 +398,11 @@ class Accounts(Store):
 
     def retire_live(self, accounts, a):
         """Removes the live login (`a`, or None when it is not stored); the caller holds the store lock. Another
-        stored account that holds its login becomes live first (the next one after `a` in the list); with none, the
+        stored account that holds its login becomes live first (`successor`); with none, the
         CLI is signed out on this machine (its home loses the login, kept in the store's backup, never revoked)."""
         self.check()
         live = self.live()
-        start = accounts.index(a) + 1 if a else 0
-        target = next((c for c in accounts[start:] + accounts[:start]
-                       if c is not a and c.get("key") and c["key"] != (live[0] if live else None)
-                       and self.holds_login(c)), None)
+        target = self.successor(accounts, a, live[0] if live else None)
         if target:
             out = self.switch_locked(accounts, target)
             gone = a or next((x for x in accounts if x.get("key") == out.get("from")), None)
@@ -797,6 +804,10 @@ def main(argv):
             out = acc.rename(rest[0], " ".join(rest[1:]))
         elif cmd == "move" and len(rest) == 2 and rest[1] in ("up", "down"):
             out = acc.move(rest[0], rest[1])
+        elif cmd == "deactivate" and rest:
+            out = acc.deactivate(rest[0])
+        elif cmd == "activate" and rest:
+            out = acc.activate(rest[0])
         elif cmd == "remove" and rest:
             out = acc.remove(rest[0])
         elif cmd == "reset" and rest:

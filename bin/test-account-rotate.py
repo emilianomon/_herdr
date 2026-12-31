@@ -30,18 +30,19 @@ def windows(five=10, week=10, five_reset=3 * H, week_reset=3 * D, extra=None, mo
     return out
 
 
-def acct(aid, live=False, pending=False):
-    return {"id": aid, "label": aid.upper(), "live": live, "pending": pending, "readDir": None if live else f"/x/{aid}"}
+def acct(aid, live=False, pending=False, off=False):
+    return {"id": aid, "label": aid.upper(), "live": live, "pending": pending, "readDir": None if live else f"/x/{aid}",
+            **({"deactivated": True} if off else {})}
 
 
-def views(spec, ps=None, now=NOW):
-    """spec: {id: (live, windows or None)}."""
+def views(spec, ps=None, now=NOW, off=()):
+    """spec: {id: (live, windows or None)}; off: the deactivated ones."""
     ps = ps if ps is not None else {}
     ps.setdefault("readings", {})
     for aid, (live, ws) in spec.items():
         if ws is not None:
             ps["readings"][aid] = {"windows": ws, "checkedAt": now - M}
-    return [R.view("claude", acct(aid, live), ps, now, FAMS) for aid, (live, _) in spec.items()]
+    return [R.view("claude", acct(aid, live, off=aid in off), ps, now, FAMS) for aid, (live, _) in spec.items()]
 
 
 class States(unittest.TestCase):
@@ -95,8 +96,27 @@ class States(unittest.TestCase):
 
 
 class Decide(unittest.TestCase):
-    def decide(self, spec, ps=None):
-        return R.decide(views(spec, ps))
+    def decide(self, spec, ps=None, off=()):
+        return R.decide(views(spec, ps, off=off))
+
+    def test_a_deactivated_account_is_never_picked(self):
+        spec = {"a": (True, windows(week_reset=5 * D)), "b": (False, windows(week_reset=D)),
+                "c": (False, windows(week_reset=2 * D))}
+        self.assertEqual(self.decide(spec)["to"], "b")
+        self.assertEqual(self.decide(spec, off="b")["to"], "c")
+        self.assertEqual(self.decide(spec, off="bc")["action"], "stay")
+        self.assertEqual(self.decide({**spec, "a": (True, windows(99, 5))}, off="bc")["action"], "alert")
+
+    def test_a_live_deactivated_account_is_left_for_any_free_one(self):
+        for ws in (windows(week_reset=D), windows(99, 5), None):
+            d = self.decide({"a": (True, ws), "b": (False, windows(week_reset=5 * D))}, off="a")
+            self.assertEqual((d["action"], d["to"], d["kind"], d["reason"]), ("switch", "b", "deactivated", "A is deactivated"))
+        full = (False, windows(100, 5))
+        for ws in (windows(), None):
+            d = self.decide({"a": (True, ws), "b": full}, off="a")
+            self.assertEqual((d["action"], d["reason"]), ("wait", "A is deactivated, no free account"))
+        d = self.decide({"a": (True, windows(100, 5, extra=0)), "b": full}, off="a")
+        self.assertEqual((d["action"], d["stop"]), ("alert", True))
 
     def test_soonest_weekly_reset_wins_whatever_the_use(self):
         d = self.decide({"a": (True, windows(90, 98, week_reset=D)), "b": (False, windows(0, 0, week_reset=5 * D))})
@@ -743,6 +763,108 @@ class Tick(unittest.TestCase):
             origins = json.loads(R.STATE.read_text())["providers"]["claude"]["origins"]
             self.assertEqual({a: o["on"] for a, o in origins.items()}, {"t1": "b", "t9": "a", "t0": "a"})
             self.assertEqual((self.switched, relaunched), (["b"], ["t9", "t0"]))
+
+    def deactivated(self, others=(), start=1, status="idle", ps=None, relaunch=None):
+        """One round after the user deactivated a (live until then) and b took over. -> (report, state, relaunched)"""
+        self.soon(2, 2)
+        self.accounts = [acct("a", off=True), acct("b", live=True), *others]
+        R.STATE.write_text(json.dumps({"providers": {"claude": ps or {"lastLive": "a", "lastLiveAt": 2000}}}))
+        relaunched, agent = [], {**term("t1", status), "foreground": {"argv": ["codex"], "pid": 4}}
+        with patch.object(R, "CLAUDE_MOVES", "relaunch"), patch.object(R, "in_transfer", lambda a: False), \
+                patch.object(R, "refused", lambda a: False), patch.object(R.S, "proc_info", lambda pid: (start, {})), \
+                patch.object(R, "harness_terminals", lambda p: [("t1", agent)]), \
+                patch.dict(R.PROBES, {"claude": lambda folder=None: self.reads["b" if folder is None else folder[-1]]}), \
+                patch.object(R.S, "relaunch", relaunch or (lambda a, **kw: relaunched.append(a) or (True, "ok", True))):
+            report = R.tick()["providers"][0]
+        return report, json.loads(R.STATE.read_text())["providers"]["claude"], relaunched
+
+    def test_agents_on_a_deactivated_account_are_moved_once(self):
+        for start in (1, 3):  # started before or after the round that last saw a live
+            report, ps, relaunched = self.deactivated(start=start)
+            self.assertEqual((report["decision"]["reason"], relaunched, self.switched), ("fewer than 2 accounts", ["t1"], []))
+            self.assertEqual((ps["left"], "pending" in ps), (["a"], False))
+            _, ps, relaunched = self.deactivated(ps=ps)
+            self.assertEqual((relaunched, "pending" in ps), ([], False))
+
+    def test_a_working_agent_on_a_deactivated_account_is_waited_for(self):
+        report, ps, relaunched = self.deactivated(status="working")
+        self.assertEqual((relaunched, ps["pending"]["terminals"], report["rows"][0]["why"]), ([], ["t1"], "turn running"))
+        report, ps, relaunched = self.deactivated(ps=ps)
+        self.assertEqual((relaunched, "pending" in ps, report["decision"]["action"]), (["t1"], False, "idle"))
+        stops, ahead = [], R.now_ms() - NOW
+        self.deactivated(status="working", relaunch=lambda a, **kw: stops.append(kw["interrupt"]) or (True, "ok", True), ps={
+                             "lastLive": "a", "lastLiveAt": 2000,
+                             "readings": {"a": {"windows": windows(100, 5, ahead + H, ahead + D), "checkedAt": R.now_ms()}}})
+        self.assertEqual(stops, [True])
+
+    def test_agents_on_a_deactivated_account_stay_while_auto_rotate_is_off(self):
+        R.CONFIG.write_text("{}")
+        _, ps, relaunched = self.deactivated()
+        self.assertEqual((relaunched, "pending" in ps, ps["origins"]["t1"]["on"]), ([], False, "a"))
+        R.CONFIG.write_text(json.dumps({"claude": {"enabled": True}}))
+        self.assertEqual(self.deactivated(ps=ps)[2], ["t1"])
+
+    def test_a_deactivated_account_joins_an_open_move(self):
+        origins = {"t1": {"on": "a", "pid": 4, "urgent": False}}
+        ps = {"lastLive": "b", "origins": origins, "pending": {
+            "from": "c", "to": "a", "at": R.now_ms() - H, "terminals": ["t0", "t1"], "done": {"t0": "gone", "t1": "there"}}}
+        _, ps, relaunched = self.deactivated(others=[acct("c")], ps=ps, status="working")
+        self.assertEqual((ps["pending"]["terminals"], ps["pending"]["done"], relaunched), (["t0", "t1"], {"t0": "gone"}, []))
+        other = {"lastLive": "b", "origins": {"t1": {"on": "a", "pid": 5, "urgent": False}}}
+        _, ps, relaunched = self.deactivated(ps=other)  # t1 was started again since
+        self.assertEqual((relaunched, "pending" in ps), ([], False))
+
+    def test_deactivated_again_moves_again(self):
+        ps = {"lastLive": "b", "left": ["a"], "origins": {"t1": {"on": "a", "pid": 4, "urgent": False}}}
+        self.assertEqual(self.deactivated(ps=dict(ps))[2], [])
+        self.accounts = [acct("a"), acct("b", live=True)]
+        R.STATE.write_text(json.dumps({"providers": {"claude": ps}}))
+        R.CONFIG.write_text("{}")
+        R.tick()
+        self.assertEqual(json.loads(R.STATE.read_text())["providers"]["claude"]["left"], [])
+        R.CONFIG.write_text(json.dumps({"claude": {"enabled": True}}))
+        self.assertEqual(self.deactivated(ps={**ps, "left": []})[2], ["t1"])
+
+    def test_a_failed_account_list_does_not_move_the_agents_again(self):
+        ps = {"lastLive": "b", "left": ["a"], "origins": {"t1": {"on": "a", "pid": 4, "urgent": False}}}
+        R.STATE.write_text(json.dumps({"providers": {"claude": ps}}))
+        with patch.object(R, "accounts_of", lambda p: ([], "no answer")):
+            R.tick()
+        ps = json.loads(R.STATE.read_text())["providers"]["claude"]
+        self.assertEqual((ps["left"], self.deactivated(ps=ps)[2]), (["a"], []))
+
+    def test_a_deactivated_account_live_again_is_left_again(self):
+        ps = {"lastLive": "a", "left": ["a"], "origins": {}}
+        self.accounts = [acct("a", live=True, off=True), acct("b")]
+        R.STATE.write_text(json.dumps({"providers": {"claude": ps}}))
+        R.CONFIG.write_text("{}")
+        R.tick()
+        ps = json.loads(R.STATE.read_text())["providers"]["claude"]
+        self.assertEqual(ps["left"], [])
+        R.CONFIG.write_text(json.dumps({"claude": {"enabled": True}}))
+        self.assertEqual(self.deactivated(ps=ps)[2], ["t1"])
+
+    def test_a_deactivated_account_does_not_revive_an_expired_move(self):
+        ps = {"lastLive": "b", "origins": {"t1": {"on": "a", "pid": 4, "urgent": False}}, "pending": {
+            "from": "c", "to": "b", "at": R.now_ms() - R.PENDING_MAX - H, "terminals": ["t9"], "done": {}}}
+        _, ps, _ = self.deactivated(others=[acct("c")], ps=ps, status="working")
+        self.assertEqual((ps["pending"]["from"], ps["pending"]["terminals"]), ("a", ["t1"]))
+
+    def test_a_deactivated_account_does_not_count(self):
+        for accounts, reason in (([acct("a", live=True), acct("b", off=True)], "fewer than 2 accounts"),
+                                 ([acct("a", live=True, off=True), acct("b")], "A is deactivated")):
+            self.accounts = accounts
+            R.STATE.write_text("{}")
+            self.assertEqual(R.tick()["providers"][0]["decision"]["reason"], reason)
+        self.assertEqual(self.switched, ["b"])
+        self.assertEqual(json.loads(R.STATE.read_text())["providers"]["claude"]["left"], ["a"])
+
+    def test_the_only_stored_account_stays_idle_with_a_move_open(self):
+        self.accounts = [acct("a", live=True)]
+        pending = {"from": "b", "to": "a", "at": R.now_ms(), "terminals": ["t1"], "done": {}}
+        R.STATE.write_text(json.dumps({"providers": {"claude": {"lastLive": "a", "pending": pending}}}))
+        with patch.object(R, "migrate", lambda *a: self.fail("moved")):
+            self.assertEqual(R.tick()["providers"][0]["decision"], {"action": "idle", "reason": "fewer than 2 accounts"})
 
     def test_a_limited_agent_continues_when_the_switch_back_frees_its_account(self):
         self.soon(6, 2)  # t1 stopped on b's limit, the user moved to a, b is free again

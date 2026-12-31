@@ -92,7 +92,9 @@ class AccountList(unittest.TestCase):
             for args, error in ((["rename", one, " "], "empty label"), (["rename", "x", "y"], "no account x"),
                                 (["move", "x", "up"], "no account x"), (["switch", "x"], "no account x"),
                                 (["remove", "x"], "no account x"), (["register", "x"], "no account x"),
+                                (["deactivate", "x"], "no account x"), (["activate", "x"], "no account x"),
                                 (["switch", one], "this account is not signed in yet"),
+                                (["deactivate", one], "this account is not signed in yet"),
                                 (["move", one, "left"], f"{unknown}move {one} left"),
                                 (["rename", one], f"{unknown}rename {one}"), (["nothing"], f"{unknown}nothing")):
                 self.assertEqual(ask(*args), (1, {"ok": False, "error": error}))
@@ -110,9 +112,9 @@ class AccountList(unittest.TestCase):
         for module, ask, _ in self.each_script():
             one, edit, held = ask("add")[1]["id"], module.Accounts.edit, []
             with patch.object(module.Accounts, "edit", lambda accounts: held.append(1) or edit(accounts)):
-                for args in (["rename", one, "x"], ["move", one, "up"]):
+                for args in (["rename", one, "x"], ["move", one, "up"], ["deactivate", one], ["activate", one]):
                     ask(*args)
-            self.assertEqual(held, [1, 1])
+            self.assertEqual(held, [1, 1, 1, 1])
 
     def test_the_folder_of_an_account(self):
         for module, paths in ((C, C.Paths(self.home)), (A, A.Paths(A.Codex, self.home))):
@@ -138,6 +140,123 @@ class AccountList(unittest.TestCase):
                 file.write_text(text)
                 self.assertIsNone(module.read_json(file))
             self.assertIsNone(module.read_json(root / "none"))
+
+
+class Deactivate(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.base = Path(folder.name)
+
+    def claude(self):
+        home, store = self.base / "claude", C.MemoryStore()
+        acc = C.Accounts(C.Paths(home=home, root=home / "store"), store)
+
+        def sign_in(service, profile, name):
+            store.write(service, {"claudeAiOauth": {"accessToken": f"at-{name}", "refreshToken": name},
+                                  "organizationUuid": "org"})
+            C.write_json_atomic(profile, {"oauthAccount": {
+                "accountUuid": name, "organizationUuid": "org", "emailAddress": f"{name}@example.com"}})
+
+        def held(folder=None):
+            slot = store.read(C.service_of(folder) if folder else C.DEFAULT_SERVICE) or {}
+            return (slot.get("claudeAiOauth") or {}).get("refreshToken")
+        return acc, held, lambda name: sign_in(C.DEFAULT_SERVICE, home / ".claude.json", name), \
+            lambda folder, name: sign_in(C.service_of(folder), Path(folder) / ".claude.json", name)
+
+    def codex(self):
+        home = self.base / "codex"
+        acc = A.Accounts(A.Codex, A.Paths(A.Codex, home=home, cli_home=home / "cli", root=home / "store"),
+                         running=lambda: True)
+
+        def sign_in(file, name):
+            doc = A.codex_login(name)
+            doc["tokens"]["refresh_token"] = name
+            A.write_json_atomic(file, doc)
+
+        def held(folder=None):
+            doc = A.read_json(Path(folder) / "auth.json" if folder else acc.p.auth) or {}
+            return (doc.get("tokens") or {}).get("refresh_token")
+        return acc, held, lambda name: sign_in(acc.p.auth, name), \
+            lambda folder, name: sign_in(Path(folder) / "auth.json", name)
+
+    def each(self, names="abc"):
+        for name in ("claude", "codex"):
+            acc, held, sign_in_live, sign_in = getattr(self, name)()
+            sign_in_live(names[0])
+            ids = [acc.capture(names[0])["id"]]
+            for n in names[1:]:
+                new = acc.add(n)
+                sign_in(new["dir"], n)
+                acc.register(new["id"])
+                ids.append(new["id"])
+            with self.subTest(name):
+                yield name, acc, held, sign_in_live, ids
+
+    def off(self, acc):
+        return [a["label"] for a in acc.list()["accounts"] if a.get("deactivated")]
+
+    def live(self, acc):
+        return next((a["label"] for a in acc.list()["accounts"] if a["live"]), None)
+
+    def test_a_parked_account_keeps_its_login_and_place(self):
+        for _, acc, held, _, (_, b, _) in self.each():
+            self.assertEqual(acc.deactivate(b), {"id": b, "switchedTo": None})
+            self.assertEqual((self.off(acc), self.live(acc), held(acc.p.account_dir(b))), (["b"], "a", "b"))
+            self.assertEqual([a["label"] for a in acc.list()["accounts"]], ["a", "b", "c"])
+            acc.rename(b, "B")
+            acc.move(b, "up")
+            self.assertEqual(self.off(acc), ["B"])
+            with self.assertRaisesRegex((C.Fail, A.Fail), "B is deactivated: activate it first"):
+                acc.switch(b)
+            self.assertEqual((self.live(acc), held()), ("a", "a"))
+            self.assertEqual(acc.activate(b), {"id": b})
+            self.assertEqual((self.off(acc), self.live(acc)), ([], "a"))
+            self.assertTrue(acc.switch(b)["switched"])
+
+    def test_the_live_account_hands_over_to_the_next_one_in_use(self):
+        for name, acc, held, _, (a, b, c) in self.each():
+            acc.deactivate(b)
+            out = acc.deactivate(a)
+            self.assertEqual((out["switchedTo"], "warning" in out), (c, name == "codex"))
+            self.assertEqual((self.off(acc), self.live(acc)), (["a", "b"], "c"))
+            self.assertEqual((held(), held(acc.p.account_dir(a)), held(acc.p.account_dir(b))), ("c", "a", "b"))
+
+    def test_with_nobody_to_take_over_nothing_changes(self):
+        for _, acc, held, _, (a, b) in self.each("ab"):
+            acc.deactivate(b)
+            before = acc.file.read_text()
+            with self.assertRaisesRegex((C.Fail, A.Fail), "^No other account can take over: a stays active$"):
+                acc.deactivate(a)
+            self.assertEqual((acc.file.read_text(), held(), held(acc.p.account_dir(b))), (before, "a", "b"))
+
+    def test_a_failed_switch_leaves_the_account_in_use(self):
+        for _, acc, held, _, (a, _, _) in self.each():
+            with patch.object(acc, "switch_locked", side_effect=C.Fail("no")), self.assertRaises(C.Fail):
+                acc.deactivate(a)
+            self.assertEqual((self.off(acc), self.live(acc), held()), ([], "a", "a"))
+
+    def test_removing_the_live_account_never_brings_a_deactivated_one_back(self):
+        for _, acc, held, _, (a, b, c) in self.each():
+            acc.deactivate(b)
+            self.assertEqual(acc.remove(a)["switchedTo"], c)
+            out = acc.remove(c)
+            self.assertEqual((out["switchedTo"], out["signedOut"], held()), (None, True, None))
+            self.assertEqual((self.off(acc), held(acc.p.account_dir(b))), (["b"], "b"))
+
+    def test_a_login_outside_herdr_stays_marked_until_activated(self):
+        for _, acc, _, sign_in_live, (_, b, _) in self.each():
+            acc.deactivate(b)
+            sign_in_live("b")
+            self.assertEqual((self.off(acc), self.live(acc)), (["b"], "b"))
+            acc.activate(b)
+            self.assertEqual((self.off(acc), self.live(acc)), ([], "b"))
+
+    def test_signing_in_again_keeps_it_deactivated(self):
+        for _, acc, _, _, (_, b, _) in self.each():
+            acc.deactivate(b)
+            acc.register(b)
+            self.assertEqual(self.off(acc), ["b"])
 
 
 class CodexSwitch(unittest.TestCase):
