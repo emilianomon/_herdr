@@ -699,7 +699,7 @@ test("the diff cache drops the oldest files past its row budget, never the shown
   assert.deepEqual([...d.diffs.keys()], ["b"]);
 });
 
-test("Open in VS Code opens a folder, or a file as the folder's tab, and says when it cannot", async () => {
+test("Open in VS Code opens a file as the folder's tab, and says when it cannot", async () => {
   const bench = (codes = {}, apps = "/A/Code.app\n") => {
     const calls = [], notes = [];
     const exec = async (bin, args) => {
@@ -712,9 +712,6 @@ test("Open in VS Code opens a folder, or a file as the folder's tab, and says wh
   };
   const app = ["open", "-b", "com.microsoft.VSCode"], lookup = ["mdfind", "kMDItemCFBundleIdentifier == 'com.microsoft.VSCode'"];
   let b = bench();
-  await b.openInVSCode("/repo");
-  assert.deepEqual(b.calls, [[...app, "/repo"]]);
-  b = bench();
   await b.openInVSCode("/repo", "src/a.js");
   assert.deepEqual(b.calls, [["test", "-e", "/repo/src/a.js"], lookup, ["code", "/repo", "/repo/src/a.js"]]);
   assert.deepEqual(b.notes, []);
@@ -726,8 +723,8 @@ test("Open in VS Code opens a folder, or a file as the folder's tab, and says wh
     await b.openInVSCode("/repo", "a.js");
     assert.deepEqual(b.calls.slice(2), [...(asked ? [["code", "/repo", "/repo/a.js"]] : []), [...app, "/repo", "/repo/a.js"]]);
   }
-  b = bench({ open: 1 });
-  await b.openInVSCode("/repo");
+  b = bench({ open: 1, code: 1 });
+  await b.openInVSCode("/repo", "a.js");
   assert.deepEqual(b.notes, [{ title: "Open in VS Code failed", body: "open failed", level: "error" }]);
 });
 

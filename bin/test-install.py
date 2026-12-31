@@ -113,7 +113,7 @@ class Install(unittest.TestCase):
         self.assertEqual([row for row in rows if not row.startswith("✅ ")], [])
         self.assertEqual(rows[-2:], ["✅ window on layout herdr", "✅ no mod errors"])
 
-    def test_an_empty_folder_fails_every_row(self):
+    def test_an_empty_folder_fails_every_row_but_those_of_the_removed_panel(self):
         empty = self.rows(self.tmp / "nothing")
         self.assertEqual([row for row in empty if not row.startswith("❌ ")], ["✅ layout herdr: no PR panel block", "✅ no pr-flow mod left"])
         self.assertEqual(len(self.rows(self.installed)), len(empty))

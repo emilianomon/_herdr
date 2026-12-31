@@ -183,9 +183,10 @@ class AgentTests(unittest.TestCase):
             self.assertNotIn(chrome, args)
 
     def test_a_job_of_an_unknown_harness_is_never_launched(self):
-        preset = {"harness": "other", "model": "other-1", "effort": "high"}
-        with self.assertRaisesRegex(ValueError, "^Unknown harness other$"):
-            A.argv(dict(self.job, permission="normal"), preset)
+        job = dict(self.job, harness="other", model="other-1", effort="high")
+        with patch.object(J, "command") as command, self.assertRaisesRegex(ValueError, "^Choose Claude or Codex$"):
+            A.start(job, self.runtime, self.run)
+        command.assert_not_called()
 
     def test_start_opens_a_new_orchestrator_tab_and_keeps_the_old_one(self):
         self.runtime.pop("active")

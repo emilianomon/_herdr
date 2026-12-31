@@ -199,7 +199,8 @@ class MainTests(Hermetic):
         self.assertEqual(self.run_main(front=True), 'Finished: s / t')
 
     def test_shown_terminal_while_herdr_front_skips(self):
-        self.assertEqual(self.run_main('--shown', front=True), 'skip: the terminal is on screen')
+        self.assertEqual(self.run_main('--shown', front=True), 'skip Finished: s / t')
+        self.assertEqual(self.run_main('--shown', '--status', 'blocked', front=True), 'skip Answer needed: s / t')
 
     def test_shown_terminal_while_herdr_behind_notifies(self):
         self.assertEqual(self.run_main('--shown', front=False), 'Finished: s / t')
@@ -214,7 +215,19 @@ class MainTests(Hermetic):
         self.assertEqual(self.run_main('--auto-approve', front=False, screen=CLAUDE_PLAN_WRAPPED), 'Plan approved: s / t')
 
     def test_auto_approve_on_screen_skips_the_note(self):
-        self.assertEqual(self.run_main('--auto-approve', '--shown', front=True, screen=CLAUDE_PLAN), 'skip: the terminal is on screen')
+        self.assertEqual(self.run_main('--auto-approve', '--shown', front=True, screen=CLAUDE_PLAN), 'skip Plan approved: s / t')
+
+    def test_quiet_only_prints_the_kind(self):
+        def never(*_args, **_kwargs):
+            raise AssertionError('quiet must only read')
+        for screen, title in ((CLAUDE_PLAN, 'Plan waiting'), (QUESTION, 'Answer needed')):
+            argv = ['agent-notify.py', '--terminal', 't1', '--quiet', '--status', 'blocked', '--where', 's / t']
+            out = io.StringIO()
+            with patch.object(sys, 'argv', argv), patch.object(notify, 'read', return_value=screen), \
+                    patch.multiple(notify, send=never, clear=never, approve=never, accept_account_move=never, log=never), \
+                    patch.object(notify.F, 'on', return_value=True), contextlib.redirect_stdout(out):
+                notify.main()
+            self.assertEqual(out.getvalue().strip(), f'skip {title}: s / t')
 
     def test_auto_approve_without_a_plan(self):
         self.assertEqual(self.run_main('--auto-approve', front=False), 'Finished: s / t')

@@ -65,7 +65,7 @@ function namer(m, history) {
     .replace("class TabNamer extends View", "class TabNamer");
   const Mod = vm.runInContext(`${source}\nglobalThis.closeTab = closeTab;\nTabNamer`, m.context);
   const mod = Object.create(Mod.prototype);
-  Object.assign(mod, { history: [...history], lookAt: "", seenFocus: "", look: () => ({ key: "" }), notices() {} });
+  Object.assign(mod, { history: [...history] });
   return mod;
 }
 

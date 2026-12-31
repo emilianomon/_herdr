@@ -32,7 +32,7 @@ test("Cmd+P lists Open notes after Open Jobs and shows the Notes in their view (
   const picker = fs.readFileSync(path.join(__dirname, "..", "herdr-picker", "main.js"), "utf8");
   const notes = picker.indexOf('{ id: "notes", label: "Open notes"');
   assert.ok(notes > picker.indexOf('{ id: "jobs"'));
-  assert.ok(notes < picker.indexOf("...Object.entries(AGENTS)"));
+  assert.ok(notes < picker.indexOf("...Object.entries(HARNESSES)"));
   assert.match(picker, /\["review", "questions", "feedbacks", "notes"\]\.includes\(a\.id\)\) \{\n\s*run\(`herdr-tabs\.show-\$\{a\.id\}`\)/);
 });
 

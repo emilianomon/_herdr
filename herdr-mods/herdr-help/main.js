@@ -24,7 +24,7 @@ const LABELS = {
   "tab-namer.close-pane": "Close pane",
   "tab-namer.reopen-closed": "Reopen closed tab, pane or space",
   "tab-namer.orc-tab": "New Orchestrator",
-  "tab-namer.next-notice": "Open top notification",
+  "tab-namer.next-notice": "Open next notification",
   "tab-namer.freeze-mark": "Freeze mark (lag log)",
   "tab-namer.review": "Review the shown space",
   "tab-namer.questions": "Questions (answer pending)",

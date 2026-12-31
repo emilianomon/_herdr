@@ -30,7 +30,7 @@ function namer(over = {}) {
     setShared: (key, value) => { m.shared[key] = plain(value); m.writes.push([key, plain(value)]); },
     spaces: () => m.spaces, panes: () => m.panes, agents: () => [], focused: () => m.focus,
     terminals: () => m.live.map((address) => ({ address, state: "live" })),
-    window: () => ({ active: true, visible: true }), layout: () => null, checking: () => false, notify: (toast) => m.toasts.push(plain(toast)),
+    window: () => ({ visible: true }), layout: () => null, checking: () => false, notify: (toast) => m.toasts.push(plain(toast)),
     run: (command, args) => { m.runs.push([command, plain(args)]); m.onRun?.(command); },
     ...over,
   });
@@ -478,17 +478,19 @@ test("Ctrl+Tab and Ctrl+Shift+Tab: the switcher, or the alias view's own history
   assert.equal(steps.length, 2);
 });
 
-test("Cmd+Shift+N opens the first notice and drops it, also when it cannot be opened", async () => {
-  const m = keys();
+test("Cmd+Shift+N walks the notices in the shown order and keeps them, also when one cannot be opened", async () => {
+  const m = keys(), list = ["t2", "t3", "t4"].map((terminal) => ({ terminal, title: "Answer needed" }));
   m.shared["herdr-notices.sort"] = "newest";
-  m.shared["herdr-notices.list"] = [{ terminal: "t2", title: "Finished" }, { terminal: "t3", title: "Finished" }];
-  assert.deepEqual(await m.took("next-notice"), [["openNotice", "t3"]]);
-  assert.deepEqual(m.shared["herdr-notices.list"], [{ terminal: "t2", title: "Finished" }]);
+  m.shared["herdr-notices.list"] = list;
+  assert.deepEqual(await m.took("next-notice"), [["openNotice", "t4"]]);
   m.closeFails = true;
-  assert.deepEqual(await m.took("next-notice"), [["openNotice", "t2"]]);
-  assert.deepEqual(m.shared["herdr-notices.list"], []);
-  assert.deepEqual(await m.took("next-notice"), []);
+  assert.deepEqual(await m.took("next-notice"), [["openNotice", "t3"]]);
+  m.closeFails = false;
+  assert.deepEqual(await m.took("next-notice"), [["openNotice", "t4"]]); // t2 has the focus: over the top again
+  assert.equal(m.shared["herdr-notices.list"], list);
   assert.deepEqual(m.logs, ["tab-namer: next-notice failed: Error: gone"]);
+  m.shared["herdr-notices.list"] = [];
+  assert.deepEqual(await m.took("next-notice"), []);
 });
 
 // REVIEW DIALOG / QUESTIONS FEED / PANEL VIEWS (references/panels.md): the older commands of Cmd+Shift+R / E / F (PANEL KEYS) run herdr-tabs toggle-review /

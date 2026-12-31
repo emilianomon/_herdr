@@ -1,9 +1,9 @@
 // _herdr: the Notifications list (herdr-dev skill, references/sidebar.md, NOTIFICATIONS LIST): the agent events
-// bin/agent-notify.py sends to macOS (Plan waiting / Plan approved / Answer needed / Finished), in the sidebar right
-// above Usage; in the order the heading's sort menu picks (shared SORT: space order (default), newest or oldest
-// first). tab-namer adds, drops and prunes the shared list (notices.js); this mod drops a clicked item. A click on a row
-// shows that terminal and marks it seen, like Cmd+Shift+N (tab-namer.next-notice) does for the top row. Hidden while
-// the list is empty.
+// of bin/agent-notify.py that wait on the user (Plan waiting / Answer needed), in the sidebar right above Usage; in
+// the order the heading's sort menu picks (shared SORT: space order (default), newest or oldest first). tab-namer adds
+// and prunes the shared list (notices.js). A click on a row shows that terminal, like Cmd+Shift+N (tab-namer.next-notice)
+// does for the next one; the item stays until it is answered. A question in a reply (no dialog, item.blocked false) may
+// never get an answer: its row shows an x while hovered, in place of the time, that drops it. Hidden while the list is empty.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
@@ -19,7 +19,6 @@ const PAD = 4;
 const MAX_ROWS = 6;
 const SHORT_ROWS = 2; // RESPONSIVE MODES: a window under 560 px high (short) shows 2 rows, the rest scroll
 export const maxRows = () => (isShort() ? SHORT_ROWS : MAX_ROWS);
-const COLOR = { "Plan waiting": "blocked", "Plan approved": "done", "Answer needed": "blocked", Finished: "done" };
 const clock = (at) => {
   const d = new Date(at);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -40,6 +39,9 @@ export default class Notices extends View {
   open(item) {
     try { openNotice(run, panes(), item); }
     catch (e) { console.log(`herdr-notices: open failed: ${e}`); }
+  }
+
+  dismiss(item) {
     const list = noticeList(shared(NOTICES));
     const next = dropNotice(list, item.terminal);
     if (next !== list) setShared(NOTICES, next);
@@ -82,23 +84,33 @@ export default class Notices extends View {
 
   row(t, item, paneOf) {
     const pane = paneOf.get(item.terminal);
-    const color = t[COLOR[item.title] ?? "accent"];
     const icon = terminalIcon(displayProgram(pane), 14, t.foreground, Boolean(pane && item.orc))
-      ?? div().size(7).mx(3).flex_none().rounded(4).bg(color);
+      ?? div().size(7).mx(3).flex_none().rounded(4).bg(t.blocked);
+    const end = this.hovered === item.terminal && !item.blocked
+      ? div().id(`notice-x-${item.terminal}`).size(18).flex().items_center().justify_center().rounded(5).text_color(t.dim)
+        .hover((s) => s.bg(t.selected).text_color(t.foreground)).role("button").accessibility_label("Dismiss").tooltip("Dismiss")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.dismiss(item); cx.notify(); })
+        .child(svg("mods/pane/close.svg").size(10))
+      : div().text_size(11).text_color(t.dim).child(clock(item.at));
     return h_flex().id(`notice-${item.terminal}`).h(ROW).flex_none().px(12).gap(8).items_center()
       .rounded(6).mx(4).cursor_pointer().hover((s) => s.bg(t.hover))
       .tooltip(`${item.title} · ${item.where}`)
       .on_click(() => this.open(item))
+      .on_hover((over, cx) => {
+        const next = over ? item.terminal : this.hovered === item.terminal ? null : this.hovered;
+        if (next !== this.hovered) { this.hovered = next; cx.notify(); }
+      })
       .child(icon)
-      .child(div().flex_none().text_size(12).font_medium().text_color(color).child(item.title))
+      .child(div().flex_none().text_size(12).font_medium().text_color(t.blocked).child(item.title))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(item.where ?? item.terminal))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(clock(item.at)));
+      .child(h_flex().min_w(30).flex_none().justify_end().child(end));
   }
 
   render() {
     const t = theme();
     const list = noticeList(shared(NOTICES));
     this.fold.fit();
+    if (!list.some((n) => n.terminal === this.hovered)) this.hovered = null; // its row left under the pointer: no hover end
     if (!list.length) { this.sortOpen = false; return div(); } // the menu does not reopen with the next item
     const mode = sortMode(shared(SORT));
     const count = div().px(6).h(16).flex().items_center().rounded(5).bg(t.blocked + "26")

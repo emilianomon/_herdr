@@ -44,10 +44,11 @@
 // space.new / tab.new / pane.split / terminal.keep requests in data/tab-namer/quiet/*.json and puts the focus back in
 // the SAME UI turn, so the new space / tab never shows (no blink); for 1.5 s a later move onto the new space / tab /
 // pane is put back too. Answer: data/tab-namer/quiet/<id>.out.json with the new ids.
-// Notifications list (./notices.js, shown by mod herdr-notices): adds, drops and prunes shared "herdr-notices.list" (herdr-notices drops a clicked item). Each agent event
-// bin/agent-notify.py sends goes in it (one per terminal, newest last); an item leaves when its terminal or tab gets the
-// focus, the agent works again or its terminal closes. Key command "tab-namer.next-notice" (cmd-shift-n) = a click on
-// the top item in the order the list's sort menu shows (space order, newest or oldest first).
+// Notifications list (./notices.js, shown by mod herdr-notices): adds and prunes shared "herdr-notices.list". Each agent
+// event of bin/agent-notify.py that waits on the user (Plan waiting, Answer needed) goes in it, one per terminal, also
+// while that terminal is on screen, and stays until it is answered: the dialog is gone, the agent works again or its
+// terminal closes (herdr-notices drops a reply question on its x). Key command "tab-namer.next-notice" (cmd-shift-n)
+// opens the next item in the order the list's sort menu shows (nextNotice).
 // Freeze mark: key command "tab-namer.freeze-mark" (cmd-shift-m) writes a "mark" line to data/lag/lag.log right after a
 // typing freeze (bin/delivery-log.py --marks).
 // Review: command "tab-namer.review" runs herdr-tabs.toggle-review: the shown local space's Review in its
@@ -70,8 +71,9 @@ import { find, panelOverlay, panelShows } from "./responsive.js"; // RESPONSIVE 
 import { orchestratorAgent } from "./default-agent.js";
 import { models } from "./models.js"; // _herdr/models.json
 import { isOrchestratorTerminal, questionOwners, runsAgent, isAgentPane, isReviewChat, overseerTerminal, harnessOf, AGENT_APPS, taskMark, taskMarkAt } from "./terminal-icon.js";
-import { NOTICES, SORT, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, PLAN_OFF_ADDRESS, shownNotices, noticePlace, noticeList, parseNotice, addNotice, dropNotices, dropNotice, seenNotice, openNotice } from "./notices.js";
+import { NOTICES, SORT, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, PLAN_OFF_ADDRESS, waitsOnUser, shownNotices, noticePlace, noticeList, parseNotice, addNotice, dropNotices, dropNotice, nextNotice, openNotice } from "./notices.js";
 const ADOPTED_RETRY_MS = 30000; // QUESTION OWNERS: the next try after a failed held-notes --adopted run
+const LIST_RETRY_MS = 30000; // NOTIFICATIONS LIST: the next look whether a dialog open at the start is in the list
 const REVIEW = "git-graph.review"; // REVIEW DIALOG: git-graph review.js's open flag (same name)
 
 // A tab named after its folder, its number or its program is a placeholder (genericTab): the first prompt names it.
@@ -233,8 +235,7 @@ export default class TabNamer extends View {
     // HELD CHILD NOTES: address -> when that agent turned blocked (ms); an Orchestrator leaving it runs bin/held-notes.py.
     this.blockedAt = new Map(agents().filter((a) => a.status === "blocked").map((a) => [a.address, Number(a.since) || Date.now()]));
     this.blockSince = new Map(agents().filter((a) => a.status === "blocked" && Number(a.since) > 0).map((a) => [a.address, Number(a.since)])); // address -> `since` of the block last seen (alerts: a new one = a new block)
-    this.seenFocus = ""; // "<tab>|<terminal>" look the Notifications list last marked seen ("" = Herdr not in front)
-    this.lookAt = ""; // the look of the last tick: a look counts once it holds for two ticks
+    this.openedNotices = new Set(); // the items Cmd+Shift+N opened since it last started at the top (nextNotice)
     // A list kept from the last run: show its block again (the list mod hides it while empty).
     if (noticeList(shared(NOTICES)).length) this.showNotices();
     cx.timer.every(3000, (cx) => this.scan(cx));
@@ -319,10 +320,9 @@ export default class TabNamer extends View {
           if (alias) run("herdr-tabs.history-prev"); else this.switcher(-1);
           break;
         case "next-notice": {
-          const first = shownNotices(noticeList(shared(NOTICES)), shared(SORT), noticePlace(spaces(), panes()))[0];
-          if (!first) break;
-          try { openNotice(run, panes(), first); }
-          finally { this.notices((list) => dropNotice(list, first.terminal)); }
+          const shown = shownNotices(noticeList(shared(NOTICES)), shared(SORT), noticePlace(spaces(), panes()));
+          const next = nextNotice(shown, this.openedNotices, focused()?.terminal);
+          if (next) openNotice(run, panes(), next);
           break;
         }
         case "freeze-mark": this.freezeMark(); break;
@@ -386,7 +386,8 @@ export default class TabNamer extends View {
       live.set(a.address, a.status);
       const before = this.agentStatus.get(a.address);
       this.agentStatus.set(a.address, a.status);
-      if (!seeded.has(a.address)) {
+      const first = !seeded.has(a.address);
+      if (first) {
         seeded.add(a.address);
         if (a.space && a.status !== "working" && Number(a.since) > 0 && ALERT_APPS.has(a.app)) seeds.set(a.space, Math.max(seeds.get(a.space) ?? 0, a.since));
       }
@@ -400,11 +401,15 @@ export default class TabNamer extends View {
       const newBlock = before === "blocked" && since > 0 && blockSince.has(a.address) && blockSince.get(a.address) !== since;
       if (since > 0) blockSince.set(a.address, since);
       else blockSince.delete(a.address);
-      if (before === undefined || (before === a.status && !newBlock) || !ALERT_APPS.has(a.app)) continue;
+      if (!ALERT_APPS.has(a.app)) continue;
+      if (before === undefined || (before === a.status && !newBlock)) {
+        if (a.status === "blocked" && (first || Date.now() >= (this.listRetry?.get(a.address) ?? Infinity))) this.listWaiting(a);
+        continue;
+      }
+      this.listRetry?.delete(a.address);
       if (before === "working" && a.space) stops.set(a.space, Math.max(stops.get(a.space) ?? 0, Number(a.since) || Date.now())); // a loading stop
       // The permanent Orchestrator tells only that it waits: its turns on Herdr's watch lines are no news to the user.
       const alert = a.status === "blocked" || (!a.overseer && (a.status === "done" || (a.status === "idle" && before === "working")));
-      if (!alert) this.notices((list) => dropNotices(list, (n) => n.terminal === a.address && (n.title !== APPROVED || a.status !== "working")));
       if (!alert && !this.posted.has(a.address)) continue;
       if (alert) this.posted.add(a.address);
       else this.posted.delete(a.address);
@@ -417,7 +422,7 @@ export default class TabNamer extends View {
       const hidden = alert && panes().some((p) => p.tab === a.tab && p.zoomed && p.pane !== a.pane);
       const shown = alert && view && (view.terminal === a.address || (a.tab && view.tab === a.tab && !alias && !hidden));
       this.agentNotify(a.address, ["--terminal", a.address, ...(orc ? ["--orc"] : []), ...(a.overseer ? ["--overseer"] : []), ...(shown ? ["--shown"] : []), ...(alert && auto && !off.has(a.address) ? ["--auto-approve"] : []), "--status", a.status, "--from", before, "--where", this.placeOf(a)],
-        alert ? { terminal: a.address, tab: a.tab ?? null, orc } : null, newBlock ? since : 0);
+        alert ? { terminal: a.address, tab: a.tab ?? null, orc, blocked: a.status === "blocked" } : null, newBlock ? since : 0);
     }
     if (seeds.size) {
       const known = spaceActivity();
@@ -430,6 +435,7 @@ export default class TabNamer extends View {
       this.agentStatus.delete(id);
       this.blockedAt?.delete(id);
       this.blockSince?.delete(id);
+      this.listRetry?.delete(id);
       const noted = this.approvedNote.delete(id);
       if (this.posted.delete(id) || noted) this.agentNotify(id, ["--terminal", id, "--status", "gone"]);
     }
@@ -559,11 +565,26 @@ export default class TabNamer extends View {
     catch (e) { console.log(`tab-namer: notices show failed: ${e}`); }
   }
 
-  // Items of terminals that are no longer agents (closed, or gone while Herdr was closed) or that work again (answered
-  // while tab-namer was not running). Skipped while no agent is listed yet, so a start before herdr-core answers keeps the list.
+  // What no longer waits on the user: items of terminals that are no longer agents (closed, or gone while Herdr was
+  // closed), of agents that work again, of dialogs that are gone (the agent is not blocked now), and items of another kind
+  // (stored by an older version). While no agent is listed yet only the last ones go, so a start before herdr-core
+  // answers keeps the waiting items.
   pruneNotices(live) {
-    if (!live.size) return;
-    this.notices((list) => dropNotices(list, (n) => !live.has(n.terminal) || (live.get(n.terminal) === "working" && n.title !== APPROVED)));
+    const over = ({ terminal, blocked }) => live.size > 0 && (!live.has(terminal) || live.get(terminal) === "working" || (blocked && live.get(terminal) !== "blocked"));
+    this.notices((list) => dropNotices(list, (n) => !waitsOnUser(n) || over(n)));
+  }
+
+  // An agent already blocked when this mod first sees it (Herdr or the mod started) and its dialog is not in the list (an
+  // item older than the block is of another dialog): add it at the time it opened, with no macOS notification; tried again
+  // until it is in. `posted` as for an event, so a status change meanwhile queues a newer call and this one adds nothing.
+  listWaiting(a) {
+    const retry = (this.listRetry ??= new Map());
+    if (noticeList(shared(NOTICES)).some((n) => n.terminal === a.address && n.blocked && n.at >= (Number(a.since) || 0))) { retry.delete(a.address); return; }
+    retry.set(a.address, Date.now() + LIST_RETRY_MS);
+    this.posted.add(a.address);
+    const orc = a.overseer || isOrchestratorTerminal(panes().find((p) => p.pane === a.pane), { name: a.tab_name });
+    this.agentNotify(a.address, ["--terminal", a.address, "--quiet", "--status", a.status, "--where", this.placeOf(a)],
+      { terminal: a.address, tab: a.tab ?? null, orc, blocked: true, at: Number(a.since) || Date.now() });
   }
 
   // AUTO-APPROVE PLANS turned on (globally, or for one terminal by its pane header button): approve the plan dialogs
@@ -577,28 +598,15 @@ export default class TabNamer extends View {
       if (this.alerting.has(a.address)) { this.approveRetry.add(a.address); continue; }
       const orc = a.overseer || isOrchestratorTerminal(panes().find((p) => p.pane === a.pane), { name: a.tab_name });
       this.agentNotify(a.address, ["--terminal", a.address, ...(orc ? ["--orc"] : []), ...(a.overseer ? ["--overseer"] : []), "--approve-only", "--status", a.status, "--where", this.placeOf(a)],
-        { terminal: a.address, tab: a.tab ?? null, orc });
+        { terminal: a.address }); // read for its kind only: an approval drops the item, nothing here adds one
     }
   }
 
-  // What the user looks at: the focused tab and terminal while the Herdr window is in front, else "".
-  look(focus = focused()) {
-    if (!window()?.active) focus = null;
-    return focus ? { key: `${focus.tab ?? ""}|${focus.terminal ?? ""}`, terminal: focus.terminal, tab: focus.tab } : { key: "" };
-  }
-
-  // Items the given look sees: its terminal, or an item whose terminal is now in its tab (tab read live, the stored one as fallback).
-  seen(list, look) {
-    if (!look.key || !list.length) return list;
-    const tabs = new Map(panes().map((p) => [p.terminal, p.tab]));
-    return seenNotice(list, look, (n) => tabs.get(n.terminal) ?? n.tab);
-  }
-
-  // item: the event's { terminal, tab, orc } for the Notifications list; it goes in when agent-notify.py sent the
-  // macOS notification, and a "skip" (the terminal is on screen) counts as seen. block: the `since` of a block that came
+  // item: the event's { terminal, tab, orc, blocked } for the Notifications list; it goes in when agent-notify.py names a
+  // kind that waits on the user (waitsOnUser), also when it sent no macOS notification (the terminal is on screen). Any
+  // other kind drops the terminal's older item. block: the `since` of a block that came
   // right after another one; its call is dropped when that block is over by its turn (the call before it may have approved it).
   agentNotify(address, args, item = null, block = 0) {
-    const lookedAt = this.seenFocus;
     const step = (this.alerting.get(address) ?? Promise.resolve())
       .then(() => {
         if (block && ![...agents(), ...this.overseerAgent()].some((a) => a.address === address && a.status === "blocked" && Number(a.since) === block)) return null;
@@ -609,14 +617,16 @@ export default class TabNamer extends View {
       .then((r) => {
         if (!r) return;
         if (r.code !== 0) console.log(`tab-namer: agent-notify failed (${r.code}): ${(r.stderr || r.stdout).slice(-200)}`);
-        // A "Plan approved" item counts even when the agent's next status change already queued a newer step: the
-        // approval itself makes it work again at once.
         const parsed = item && r.code === 0 ? parseNotice(r.stdout) : null;
-        if (parsed?.title === APPROVED) this.approvedNote.add(address);
-        const sent = parsed && (parsed.title === APPROVED || this.alerting.get(address) === step) ? parsed : null;
-        // Not added when the user went to that terminal while agent-notify.py ran.
-        if (sent && (this.seenFocus === lookedAt || this.seen([item], this.look()).length)) this.notices((list) => addNotice(list, { ...item, ...sent, at: Date.now() }));
-        else if (item && r.stdout.startsWith("skip")) this.notices((list) => dropNotice(list, address));
+        if (parsed?.title === APPROVED && parsed.sent) this.approvedNote.add(address);
+        // A newer call is queued: it adds the item itself, or the agent no longer waits. Not so when a look only turned
+        // `done` into `idle`: the question in the reply still waits.
+        const current = this.alerting.get(address) === step || (item && !item.blocked && this.agentStatus.get(address) === "idle");
+        if (parsed && !waitsOnUser(parsed)) this.notices((list) => dropNotice(list, address));
+        else if (parsed && current) {
+          const { title, where } = parsed;
+          this.notices((list) => addNotice(list, { at: Date.now(), ...item, title, where }));
+        }
         if ((r.code !== 0 || r.stdout.startsWith("skip")) && this.alerting.get(address) === step) this.posted.delete(address);
       })
       .catch((e) => console.log(`tab-namer: agent-notify failed: ${e}`))
@@ -628,14 +638,6 @@ export default class TabNamer extends View {
   track() {
     const focus = focused();
     const tab = focus?.tab;
-    // Notifications list: a terminal or tab the user starts to look at is seen: a focus change, or Herdr coming to the front
-    // (a click on its macOS notification). A look must hold for two ticks, so a scripted focus that is put back is not one.
-    const look = this.look(focus);
-    if (look.key !== this.lookAt) this.lookAt = look.key;
-    else if (look.key !== this.seenFocus) {
-      this.seenFocus = look.key;
-      this.notices((list) => this.seen(list, look));
-    }
     if (!tab || this.history[0] === tab) return;
     if (this.history.length) {
       const all = spaces();

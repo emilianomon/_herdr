@@ -509,7 +509,6 @@ test("agentNotify: a second block's call is dropped when that block is over by i
     const f = blockFixture();
     delete f.mod.agentNotify; // the real one
     f.mod.alerting = new Map();
-    f.mod.seenFocus = "";
     const jobs = [];
     f.context.exec = (command, args) => new Promise((resolve) => { jobs.push({ args, done: () => resolve({ code: 0, stdout: "", stderr: "" }) }); });
     f.tick("blocked", 100);
@@ -544,6 +543,160 @@ test("agentNotify: auto-approve turned off while a call is queued: the call runs
     assert.equal(jobs.length, 2);
     assert.ok(!jobs[1].args.includes("--auto-approve"));
   }
+});
+
+// NOTIFICATIONS LIST (references/system.md, ONLY WHAT WAITS ON THE USER): the real alerts, agentNotify and pruneNotices.
+const LIST = "herdr-notices.list";
+function noticeFixture(stored = []) {
+  const f = blockFixture(), writes = [], jobs = [];
+  for (const real of ["agentNotify", "notices", "pruneNotices"]) delete f.mod[real];
+  Object.assign(f.mod, { alerting: new Map(), showNotices() {} });
+  f.context.setShared(LIST, stored);
+  const set = f.context.setShared;
+  f.context.setShared = (key, value) => { if (key === LIST) writes.push(value); set(key, value); };
+  f.context.checking = () => false;
+  f.context.exec = () => new Promise((resolve) => { jobs.push((stdout) => { resolve({ code: 0, stdout, stderr: "" }); return new Promise(setImmediate); }); });
+  const event = async (status, since, stdout) => {
+    f.tick(status, since);
+    await new Promise(setImmediate);
+    await jobs.at(-1)(stdout);
+  };
+  return { ...f, writes, jobs, event, list: () => Array.from(f.context.shared(LIST), (n) => `${n.terminal} ${n.title}`) };
+}
+
+test("notifications list: a plan, a question or a prompt goes in; Finished and Plan approved never do", async () => {
+  for (const [title, status, listed] of [["Plan waiting", "blocked", true], ["Answer needed", "blocked", true], ["Answer needed", "done", true], ["Finished", "done", false], ["Plan approved", "blocked", false]]) {
+    const f = noticeFixture();
+    await f.event(status, 100, `${title}: one / x\n`);
+    assert.deepEqual(f.list(), listed ? [`t1 ${title}`] : [], `${title} ${status}`);
+    assert.equal(f.writes.length, listed ? 1 : 0, `${title} ${status}`);
+  }
+});
+
+test("notifications list: Finished and Plan approved drop the terminal's waiting item", async () => {
+  for (const [title, status] of [["Finished", "done"], ["Plan approved", "blocked"]]) {
+    const f = noticeFixture();
+    await f.event("blocked", 100, "Answer needed: one / x\n");
+    assert.deepEqual(f.list(), ["t1 Answer needed"]);
+    await f.event(status, 900, `${title}: one / x\n`);
+    assert.deepEqual(f.list(), [], title);
+  }
+});
+
+test("notifications list: Plan approved drops the item and is recorded also with a newer call queued", async () => {
+  const f = noticeFixture();
+  await f.event("blocked", 100, "Plan waiting: one / x\n");
+  f.tick("blocked", 900);
+  await new Promise(setImmediate);
+  f.tick("blocked", 950); // queued behind it
+  await f.jobs[1]("Plan approved: one / x\n");
+  assert.deepEqual(f.list(), []);
+  assert.ok(f.mod.approvedNote.has("t1"));
+  await f.jobs[2]("Answer needed: one / x\n");
+  assert.deepEqual(f.list(), ["t1 Answer needed"]);
+});
+
+test("notifications list: a dialog leaves once its agent is not blocked, a reply question only once the agent works", async () => {
+  for (const [from, to, kept] of [["blocked", "idle", false], ["blocked", "working", false], ["done", "idle", true], ["done", "working", false]]) {
+    const f = noticeFixture();
+    await f.event(from, 100, "Answer needed: one / x\n");
+    f.context.focused = () => ({ space: "s1", tab: "x", pane: "p1", terminal: "t1" }); // a look changes nothing
+    f.mod.history = [];
+    for (let i = 0; i < 3; i++) f.mod.track();
+    f.tick(from, 100);
+    assert.deepEqual(f.list(), ["t1 Answer needed"]);
+    f.tick(to, 200);
+    assert.deepEqual(f.list(), kept ? ["t1 Answer needed"] : [], `${from} -> ${to}`);
+  }
+});
+
+test("notifications list: an event on screen goes in by its kind too, and is no macOS note", async () => {
+  const f = noticeFixture();
+  await f.event("blocked", 100, "skip Answer needed: one / x\n");
+  assert.deepEqual(f.list(), ["t1 Answer needed"]);
+  assert.equal(f.mod.posted.size, 0);
+  await f.event("blocked", 900, "skip Plan approved: one / x\n");
+  assert.deepEqual([f.list(), f.mod.approvedNote.size], [[], 0]);
+  await f.event("done", 950, "skip Answer needed: one / x\n");
+  await f.event("working", 960, "cleared\n");
+  await f.event("done", 970, "skip Finished: one / x\n");
+  assert.deepEqual(f.list(), []);
+});
+
+test("notifications list: a look while the call of a reply question runs keeps the question; new work does not", async () => {
+  for (const [to, line, kept] of [["idle", "", true], ["idle", "skip ", true], ["working", "", false]]) {
+    const f = noticeFixture();
+    f.tick("done", 100);
+    await new Promise(setImmediate);
+    f.tick(to, 200);
+    await f.jobs[0](`${line}Answer needed: one / x\n`);
+    assert.deepEqual(f.list(), kept ? ["t1 Answer needed"] : [], `${line}${to}`);
+  }
+});
+
+test("notifications list: a failed read at the start is tried again after 30 s, until the dialog is in", async () => {
+  const f = noticeFixture(), now = Date.now();
+  let at = now;
+  f.context.Date = class extends Date { static now() { return at; } };
+  f.mod.agentStatus = new Map([["t1", "blocked"]]);
+  f.mod.blockSince = new Map([["t1", 100]]);
+  await f.event("blocked", 100, "");
+  for (const [ms, calls] of [[29000, 1], [31000, 2], [90000, 2]]) {
+    at = now + ms;
+    f.tick("blocked", 100);
+    await new Promise(setImmediate);
+    assert.equal(f.jobs.length, calls, String(ms));
+    if (ms === 31000) await f.jobs[1]("skip Answer needed: one / x\n");
+  }
+  assert.deepEqual(f.list(), ["t1 Answer needed"]);
+});
+
+test("notifications list: an agent already blocked at the start is added once, at its time, with no notification", async () => {
+  const start = (stored) => { const f = noticeFixture(stored); f.mod.agentStatus = new Map([["t1", "blocked"]]); f.mod.blockSince = new Map([["t1", 100]]); return f; };
+  const f = start([{ terminal: "t1", title: "Answer needed", at: 500 }, { terminal: "t1x", title: "Finished", at: 1 }]);
+  const args = [], exec = f.context.exec;
+  f.context.exec = (command, list) => { args.push(Array.from(list)); return exec(command, list); };
+  await f.event("blocked", 100, "skip Plan waiting: one / x\n"); // an item of an older version has no `blocked`: read again
+  assert.deepEqual(args, [["--terminal", "t1", "--quiet", "--status", "blocked", "--where", args[0].at(-1)]]);
+  const [item] = f.context.shared(LIST);
+  assert.deepEqual([item.title, item.at, item.blocked], ["Plan waiting", 100, true]);
+  f.tick("blocked", 100);
+  await new Promise(setImmediate);
+  assert.equal(f.jobs.length, 1);
+  const g = start([{ terminal: "t1", title: "Answer needed", at: 100, blocked: true }]);
+  g.tick("blocked", 100);
+  await new Promise(setImmediate);
+  assert.equal(g.jobs.length, 0);
+  const old = start([{ terminal: "t1", title: "Answer needed", at: 50, blocked: true }]); // of an earlier dialog
+  await old.event("blocked", 100, "skip Plan waiting: one / x\n");
+  assert.deepEqual(old.list(), ["t1 Plan waiting"]);
+  const h = start([]); // answered while the call ran
+  h.tick("blocked", 100);
+  await new Promise(setImmediate);
+  h.tick("idle", 200);
+  await h.jobs[0]("skip Answer needed: one / x\n");
+  assert.deepEqual(h.list(), []);
+});
+
+test("notifications list: a question answered while its call ran is not added", async () => {
+  const f = noticeFixture();
+  f.tick("blocked", 100);
+  await new Promise(setImmediate);
+  f.tick("working", 200);
+  await f.jobs[0]("Answer needed: one / x\n");
+  assert.equal(f.writes.length, 0);
+});
+
+test("notifications list: the prune drops stored items that wait on nobody and writes only on a change", () => {
+  const item = (terminal, title, blocked = false) => ({ terminal, title, blocked });
+  const f = noticeFixture([item("t1", "Finished"), item("t2", "Plan approved"), item("t3", "Plan waiting"), item("t4", "Answer needed"), item("t5", "Answer needed"), item("t6", "Plan waiting"), item("t7", "Answer needed", true)]);
+  f.mod.pruneNotices(new Map()); // herdr-core lists no agent yet: the waiting items are kept
+  assert.deepEqual(f.list(), ["t3 Plan waiting", "t4 Answer needed", "t5 Answer needed", "t6 Plan waiting", "t7 Answer needed"]);
+  const live = new Map([["t3", "blocked"], ["t4", "done"], ["t5", "working"], ["t7", "done"]]);
+  f.mod.pruneNotices(live);
+  assert.deepEqual(f.list(), ["t3 Plan waiting", "t4 Answer needed"]);
+  f.mod.pruneNotices(live);
+  assert.equal(f.writes.length, 2);
 });
 
 // QUESTION OWNERS (references/system.md, HELD CHILD NOTES): an agent whose parent is gone reports to its owner.

@@ -3,7 +3,7 @@
 // TEXT AREA and the dialog's open flag. A mod's `feed` holds its names, shared keys and texts; the mod itself gives its
 // items (`list`, `content`), draws a `card`, keeps the typed text (`edited`, `keepTyped`), sets the filter and Later
 // (`setFilter`, `sendToEnd`) and says what a card's own keys (`itemKey`) and a typed text (`confirm`) do; `stepFn`, how
-// the cursor steps, is optional.
+// the cursor steps, and `scanError`, the text of a failed read, are optional.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, theme, shared, setShared, props, closeOverlay } from "herdr";

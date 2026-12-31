@@ -89,8 +89,6 @@ def codex_turn_outcome(run, sid):
 
 def argv(job, profile):
     harness = profile["harness"]
-    if harness not in models.HARNESSES:
-        raise ValueError("Unknown harness " + str(harness))
     args = ["/usr/bin/env", "HERDR_JOB_RUN=1", str(J.ROOT / "bin" / ("herdr-" + harness))]
     review = job["permission"] == "review"
     if harness == "claude":

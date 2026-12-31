@@ -5,7 +5,7 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 
 const source = fs.readFileSync(path.join(__dirname, "notices.js"), "utf8").replace(/^export /gm, "");
-const n = vm.runInNewContext(`${source.replace(/^import .*;$/gm, "")}\nconst overseerTerminal = () => "t99";\n({ noticeList, parseNotice, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, PLAN_OFF_ADDRESS, addNotice, dropNotices, dropNotice, seenNotice, shownNotices, noticePlace, sortMode, openNotice })`);
+const n = vm.runInNewContext(`${source.replace(/^import .*;$/gm, "")}\nconst overseerTerminal = () => "t99";\n({ noticeList, parseNotice, waitsOnUser, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, PLAN_OFF_ADDRESS, addNotice, dropNotices, dropNotice, nextNotice, shownNotices, noticePlace, sortMode, openNotice })`);
 const item = (terminal, tab = `tab-${terminal}`, title = "Finished") => ({ terminal, tab, title, where: `s / ${terminal}`, at: 1 });
 const ids = (list) => Array.from(list, (x) => x.terminal);
 
@@ -29,12 +29,19 @@ test("the pane header button writes the opt-out key tab-namer reads; the list ke
   assert.deepEqual(["t1", ".tmp12-t2", "t3b5", "../x", "", "T4"].filter((name) => n.PLAN_OFF_ADDRESS.test(name)), ["t1", "t3b5"]);
 });
 
-test("agent-notify lines parse; skip, cleared and other text do not", () => {
-  assert.deepEqual({ ...n.parseNotice("Plan waiting: _herdr / [prj] x\n") }, { title: "Plan waiting", where: "_herdr / [prj] x" });
-  assert.deepEqual({ ...n.parseNotice("Answer needed: a: b / c") }, { title: "Answer needed", where: "a: b / c" });
+test("agent-notify lines parse, a skip line with its kind too; cleared and other text do not", () => {
+  assert.deepEqual({ ...n.parseNotice("Plan waiting: _herdr / [prj] x\n") }, { title: "Plan waiting", where: "_herdr / [prj] x", sent: true });
+  assert.deepEqual({ ...n.parseNotice("Answer needed: a: b / c") }, { title: "Answer needed", where: "a: b / c", sent: true });
+  assert.deepEqual({ ...n.parseNotice("skip Answer needed: s / t") }, { title: "Answer needed", where: "s / t", sent: false });
   assert.equal(n.parseNotice("Finished: t1").title, "Finished");
-  assert.deepEqual({ ...n.parseNotice("Plan approved: s / t") }, { title: n.APPROVED, where: "s / t" });
-  for (const text of ["skip: the terminal is on screen", "cleared", "", undefined, "Other: x"]) assert.equal(n.parseNotice(text), null);
+  assert.deepEqual({ ...n.parseNotice("Plan approved: s / t") }, { title: n.APPROVED, where: "s / t", sent: true });
+  for (const text of ["skip: x", "cleared", "", undefined, "Other: x"]) assert.equal(n.parseNotice(text), null);
+});
+
+test("only plans, questions and prompts wait on the user", () => {
+  for (const title of ["Plan waiting", "Answer needed"]) assert.equal(n.waitsOnUser(n.parseNotice(`${title}: s / t`)), true);
+  for (const title of ["Plan approved", "Finished"]) assert.equal(n.waitsOnUser(n.parseNotice(`${title}: s / t`)), false);
+  for (const none of [null, undefined, { terminal: "t1" }]) assert.equal(n.waitsOnUser(none), false);
 });
 
 test("a new event goes last and replaces its terminal's older item", () => {
@@ -45,25 +52,35 @@ test("a new event goes last and replaces its terminal's older item", () => {
   assert.equal(list[1].title, "Answer needed");
 });
 
-test("drop and seen return the same list when nothing changes", () => {
-  const list = [item("t1"), item("t2")];
-  assert.equal(n.dropNotices(list, () => false), list);
-  assert.equal(n.seenNotice(list, { terminal: "t9", tab: "tab-t9" }), list);
-  assert.equal(n.seenNotice(list, { terminal: null, tab: null }), list);
+test("an older question found at the start goes in by its time", () => {
+  const list = [{ ...item("t1"), at: 10 }, { ...item("t2"), at: 30 }];
+  assert.deepEqual(ids(n.addNotice(list, { ...item("t3"), at: 20 })), ["t1", "t3", "t2"]);
 });
 
-test("a click or Cmd+Shift+N drops only that terminal's item", () => {
+test("drop returns the same list when nothing changes", () => {
+  const list = [item("t1"), item("t2")];
+  assert.equal(n.dropNotices(list, () => false), list);
+});
+
+test("a drop takes only that terminal's item", () => {
   const list = [item("t1", "a"), item("t2", "a")];
   assert.deepEqual(ids(n.dropNotice(list, "t1")), ["t2"]);
   assert.equal(n.dropNotice(list, "t9"), list);
 });
 
-test("focus on a terminal or on its tab marks its items seen", () => {
-  const list = [item("t1", "a"), item("t2", "a"), item("t3", "b")];
-  assert.deepEqual(ids(n.seenNotice(list, { terminal: "t3", tab: "x" })), ["t1", "t2"]);
-  assert.deepEqual(ids(n.seenNotice(list, { terminal: null, tab: "a" })), ["t3"]);
-  const moved = { t1: "b" };
-  assert.deepEqual(ids(n.seenNotice(list, { terminal: null, tab: "b" }, (x) => moved[x.terminal] ?? x.tab)), ["t2"]);
+test("Cmd+Shift+N walks the shown list, skips the terminal the user is on, and starts over after the last", () => {
+  const list = [item("t1"), item("t2"), item("t3")], opened = new Set();
+  const walk = (here, shown = list) => n.nextNotice(shown, opened, here)?.terminal;
+  assert.deepEqual([walk("t9"), walk("t1"), walk("t2"), walk("t3"), walk("t1")], ["t1", "t2", "t3", "t1", "t2"]);
+  // An item that does not take the focus (the Notes view, one that cannot be opened) does not stop the walk.
+  opened.clear();
+  assert.deepEqual([walk("t9"), walk("t9"), walk("t9"), walk("t9")], ["t1", "t2", "t3", "t1"]);
+  // Already on the top item: the next one. A new question of an opened terminal is a new item.
+  opened.clear();
+  assert.equal(walk("t1"), "t2");
+  assert.equal(walk("t9", [{ ...item("t2"), at: 5 }, item("t3")]), "t2");
+  assert.equal(walk("t1", [item("t1")]), "t1");
+  assert.equal(n.nextNotice([], opened, "t1"), null);
 });
 
 test("the sort menu: space order by default, newest and oldest; the stored list keeps its order", () => {
@@ -113,6 +130,55 @@ test("the block shows 6 rows at most, 2 in a short window", () => {
   assert.equal(view.fold.open().px, 32 + 2 * 26 + 4);
   store[LIST] = [item("t1")];
   assert.equal(view.fold.open().px, 32 + 26 + 4);
+});
+
+// herdr-notices rows drawn with nodes that record each call.
+function rowFixture(over = {}) {
+  const calls = [];
+  const node = () => new Proxy({}, { get: (_, key) => (...args) => { calls.push([key, args[0]]); return node(); } });
+  const strip = (file) => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^import .*;.*$/gm, "").replace(/^export (default )?/gm, "");
+  const context = vm.createContext({ View: class {}, div: node, h_flex: node, svg: node, terminalIcon: () => null, displayProgram: () => null, ...over });
+  const Notices = vm.runInContext(`${strip("herdr-notices/main.js")}\nNotices`, context);
+  return { view: new Notices(), calls, colors: { blocked: "red", muted: "grey", dim: "dim" } };
+}
+
+test("a click opens the terminal and keeps the item; only a hovered reply question has an x, which drops it", () => {
+  const cx = { notify() {}, stop_propagation() { cx.stopped = true; } };
+  for (const blocked of [true, false]) {
+    let list = [{ ...item("t1", "a", "Answer needed"), blocked }, item("t2")];
+    const opened = [];
+    const { view, calls, colors } = rowFixture({
+      NOTICES: "list", shared: () => list, setShared: (_key, value) => { list = value; }, noticeList: (v) => v, dropNotice: n.dropNotice,
+      run() {}, panes: () => [], openNotice: (_run, _panes, x) => { opened.push(x.terminal); },
+    });
+    const draw = () => { calls.length = 0; view.row(colors, list[0], new Map()); return calls; };
+    const clicks = () => calls.filter(([key]) => key === "on_click").map(([, fn]) => fn);
+    const hasX = () => calls.some(([key, value]) => key === "id" && value === "notice-x-t1");
+    draw();
+    assert.equal(hasX(), false);
+    clicks()[0]();
+    assert.deepEqual([opened, ids(list)], [["t1"], ["t1", "t2"]]);
+    calls.find(([key]) => key === "on_hover")[1](true, cx);
+    draw();
+    assert.equal(hasX(), !blocked);
+    if (blocked) continue;
+    clicks()[0]({}, cx); // built before the row's own click
+    assert.deepEqual([opened, ids(list), cx.stopped], [["t1"], ["t2"], true]);
+  }
+});
+
+test("a row that left under the pointer is not hovered any more", () => {
+  const { view, colors } = rowFixture({ NOTICES: "list", shared: () => [], noticeList: (v) => v, theme: () => colors });
+  Object.assign(view, { fold: { fit() {} }, hovered: "t1" });
+  view.render();
+  assert.equal(view.hovered, null);
+});
+
+test("a row shows its kind, and the dot of a terminal with no icon, in the blocked color", () => {
+  const { view, calls, colors } = rowFixture();
+  view.row(colors, item("t1", "a", "Plan waiting"), new Map());
+  assert.deepEqual(calls.filter(([key, value]) => ["bg", "text_color"].includes(key) && value === "red").map(([key]) => key), ["bg", "text_color"]);
+  assert.ok(calls.some(([key, value]) => key === "child" && value === "Plan waiting"));
 });
 
 test("an item of the permanent Orchestrator opens the Notes view, never a tab", () => {

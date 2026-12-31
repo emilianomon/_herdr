@@ -100,7 +100,7 @@ function togglePlanOff(address) {
 }
 
 // --- Open in VS Code / Fork -----------------------------------------------------------------------------------
-// Calls like openInVSCode (folder only) of herdr-mods/open-vscode.js and openInFork of herdr-mods/git-graph/open-fork.js,
+// Calls like openInVSCode of herdr-mods/open-vscode.js (here for a folder) and openInFork of git-graph/open-fork.js,
 // written here so app-link needs no copy of those files (bin/tab-namer-install.sh). macOS only, and only for an app
 // that is installed: each app is opened and found by its bundle id, never by a path or name of one machine.
 const OPEN_IN = {

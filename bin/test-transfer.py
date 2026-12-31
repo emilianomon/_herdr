@@ -568,7 +568,6 @@ class TransferTests(unittest.TestCase):
     def test_worker_with_missing_parent_does_not_choose_another(self):
         self.src["cwd"] = str(self.root / "repo-1")
         self.mock("clone_of", return_value=("task", {"repo": "repo"}))
-        (T.OUT / "gone.json").write_text(json.dumps({"address": "gone", "new_address": "t5", "step": "done", "mode": "orchestrator"}))
         for parent in ("gone", None):
             with self.subTest(parent=parent):
                 self.src["parent"] = parent

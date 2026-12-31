@@ -286,12 +286,17 @@ def main():
     ap.add_argument("--shown", action="store_true")
     ap.add_argument("--auto-approve", action="store_true")
     ap.add_argument("--approve-only", action="store_true")
+    ap.add_argument("--quiet", action="store_true", help="only print the kind, as a skip line: nothing is sent, cleared or answered")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     if not a.approve_only and not alerts(a.status, a.before):
         if not a.dry_run:
             clear(a.terminal, approved=a.status == "gone")  # a closed terminal: its Plan approved note goes too
         print("cleared")
+        return
+    where = a.where or a.terminal
+    if a.quiet:
+        print(f"skip {S.reply_kind(read(a.terminal) or '', a.status)}: {where}")
         return
     # ACCOUNT FEATURES: the account-move answer runs only while its switch is on (off by default).
     if a.status == "blocked" and not a.approve_only and F.on("claude", "approveMoves"):
@@ -315,13 +320,12 @@ def main():
     if a.approve_only and not approved:
         print("none")
         return
-    if a.shown and herdr_front():
+    title = "Plan approved" if approved else S.reply_kind((read(a.terminal) if screen is None else screen) or "", a.status)
+    if a.shown and herdr_front():  # on screen: no notification, the kind is for the Notifications list
         if not a.dry_run:
             clear(a.terminal, True)
-        print("skip: the terminal is on screen")
+        print(f"skip {title}: {where}")
         return
-    title = "Plan approved" if approved else S.reply_kind((read(a.terminal) if screen is None else screen) or "", a.status)
-    where = a.where or a.terminal
     if not a.dry_run:
         send(a.terminal, a.orc, title, where, a.overseer)
     print(f"{title}: {where}")

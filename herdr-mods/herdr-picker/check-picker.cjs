@@ -26,7 +26,7 @@ const ctx = vm.createContext({
   shared: () => null, setShared() {}, layout: () => ({ id: "root", children: [] }),
   window: Object.assign(() => ({ platform: "macos" }), { viewport_size: () => m.size }),
   spaceIcon: () => null, displayProgram: (a) => ({ name: a.name }), notesIcon: () => "crown", workFocus: () => ctx.focused(), closeTab() {},
-  AGENTS: { claude: { label: "Claude", launcher: "herdr-claude" } },
+  HARNESSES: { claude: { label: "Claude", launcher: "herdr-claude" } },
 });
 spaceSquare(ctx);
 vm.runInContext(strip("../responsive.js"), ctx);

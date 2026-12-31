@@ -95,14 +95,15 @@ def drop_dangling_patches(tree):
 
 def build(source, previous=None):
     tree = copy.deepcopy(source)
-    # quiet-toast: Herdr's own toasts and every notify() close at once (agent events go to macOS and the Notifications list).
+    # quiet-toast: Herdr's own toasts and every notify() close at once (agent events go to macOS, those that wait on
+    # the user also to the Notifications list).
     tree["toast"] = "quiet-toast"
     # herdr-menu: the terminal right-click menu; its Close pane is recorded for Cmd+Shift+T (CLOSED TERMINALS).
     tree["terminal_menu"] = "herdr-menu"
     side = find(tree, "sidebar") or tree
     put(side, drop=("t3-limits",))
-    # The lists column: Spaces, then herdr-notices (the Notifications list: agent events, in its sort menu's order), then
-    # t3-limits (usage bars); both size and hide their own block. The shipped agents list is removed.
+    # The lists column: Spaces, then herdr-notices (the Notifications list: what waits on the user, in its sort menu's
+    # order), then t3-limits (usage bars); both size and hide their own block. The shipped agents list is removed.
     lists = find(tree, "sidebar-lists") or side
     put(lists, block("notices", "herdr-notices", 33), block("t3-limits", "t3-limits", 33, node="t3-limits"), drop=("agents",))
     for c in lists["children"]:

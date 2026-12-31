@@ -19,7 +19,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spinner, SpinPool, beginSpinners } from "./spinner.js"; // _herdr: stepped spinner views (spinner.js)
 import { agents, spaces, terminals, panes, run, hc, exec, notify, knownAgents, theme, settings, props, closeOverlay, shared, setShared } from "herdr";
 import { spaceIcon, spaceColor, keepSpaceColors, spaceAvatar } from "./space-icon.js";
-import { displayProgram, notesIcon, workFocus, HARNESSES as AGENTS } from "./terminal-icon.js";
+import { displayProgram, notesIcon, workFocus, HARNESSES } from "./terminal-icon.js";
 import { inGitRepo } from "./git-head.js";
 import { closeTab } from "./tab-pins.js"; // _herdr: Ctrl+D records the tab (CLOSED TERMINALS); an Orchestrator asks first (ORCHESTRATOR CLOSE CONFIRM)
 import { openPanel, FORCE, cardWidth } from "./responsive.js"; // _herdr: RESPONSIVE MODES
@@ -48,7 +48,7 @@ const ACTIONS = [
   { id: "questions", label: "Answer questions", keys: "questions answer pending permissions plans feed", icon: { svg: "mods/herdr-questions/message-circle-question.svg" } },
   // _herdr: ORCHESTRATOR FEEDBACKS: listed only while an Orchestrator folder is set (actionList).
   { id: "feedbacks", label: "Open feedbacks", keys: "feedback warnings", icon: { svg: "mods/herdr-feedbacks/message-circle-warning.svg" } },
-  ...Object.entries(AGENTS).map(([key, h]) => ({ id: key, label: `New ${h.label} terminal`, agent: key, fallback: [h.launcher] })),
+  ...Object.entries(HARNESSES).map(([key, h]) => ({ id: key, label: `New ${h.label} terminal`, agent: key, fallback: [h.launcher] })),
   // _herdr: NEW ORCHESTRATOR: the Cmd+Shift+O command (tab-namer.orc-tab: p1Model's harness, in the Orchestrator folder
   // and space of the Settings); listed only while a folder is set.
   { id: "orchestrator", label: "New Orchestrator", icon: { svg: "mods/herdr-tabs/crown.svg", color: "#e8b34b" } },
@@ -232,7 +232,7 @@ export default class Picker extends View {
         let argv = known?.run ?? a.fallback;
         // _herdr: on this machine, start it through its launcher (bin/herdr-claude / herdr-codex): it drops a Claude
         // session env the terminal may have inherited, else claude saves no transcript and cannot be resumed.
-        const launcher = AGENTS[a.agent]?.launcher;
+        const launcher = HARNESSES[a.agent]?.launcher;
         if (!this.machine && launcher && argv?.[0] === a.agent) argv = [launcher, ...argv.slice(1)];
         run("tab.new", { argv, ...(this.cwd ? { folder: this.cwd } : {}) });
       } else if (a.id === "palette") {
