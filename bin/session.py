@@ -599,6 +599,11 @@ def plans_on(term):
     return addr
 
 
+# TASK MARKS (bin/task-mark.py): an Orchestrator's mark and when it was set (ms), as hc labels of its terminal.
+MARKS = ("ready", "done")
+MARK, MARK_AT = "herdr.mark", "herdr.mark-at"
+
+
 def launch_flags(argv, value_flags, bool_flags, drop):
     """The flags of an agent's command line, without the session, mode and first-prompt parts."""
     out, i = [], 1
@@ -928,6 +933,8 @@ def classify(g, where, apps, orc_space, me):
         e["self"] = True  # the Orchestrator that took this snapshot (never told to continue after a restore)
     exe = os.path.basename(fargv[0]) if fargv else ""
     agent = agent_exe(g)
+    if agent and labels.get(MARK) in MARKS:  # a restore gives it to the new terminal (run_terminal)
+        e.update(mark=labels[MARK], mark_at=labels.get(MARK_AT) or "")
     if agent == "claude":
         s = claude_session(fg)
         flags = launch_flags(fargv, CLAUDE_VALUE_FLAGS, CLAUDE_BOOL_FLAGS, CLAUDE_DROP)
@@ -2496,6 +2503,10 @@ class Restore:
             args += ["--outlive-parent"] if child else ["--no-parent"]
         if t["kind"] in AGENT_KINDS:
             args += ["--label", f"agent.harness={t['kind']}"]
+            if t.get("mark") and not fresh:  # a new session knows nothing of the marked task
+                args += ["--label", f"{MARK}={t['mark']}"]
+                if t.get("mark_at"):
+                    args += ["--label", f"{MARK_AT}={t['mark_at']}"]
         cmd = self.command_for(t, fresh)
         if cmd:
             args += ["--"] + cmd
@@ -2592,6 +2603,8 @@ class Restore:
                         if self.dry:
                             self.row("🔁", f"{where}: {label}", ("resume in place: " if ok else f"NEW session in place ({why}): ") + line)
                         else:
+                            if not ok and (g.get("labels") or {}).get(MARK):  # a new session knows nothing of the marked task
+                                sh([HC, "label", addr, f"{MARK}=", f"{MARK_AT}="])
                             shell_send(addr, line)
                             self.started.append((addr, t, ok))
                             self.row("🔁", f"{where}: {label}", f"resumed in place ({t.get('mode') or 'default mode'})" if ok

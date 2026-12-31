@@ -17,8 +17,8 @@
 // mode badge, an agent's uncommitted file count (uncommitted.js), status). The space row shows,
 // on hover, a fold chevron; a task space (space-icon.js isTaskSpace) starts folded until the user opens it, any other
 // space starts open; the choice is kept per space (localStorage "spaceFolds", "spaceOpens").
-// Folded, the space row also shows its agents' `needs you` badge and working spinner (FOLDED MARKS). A space with a
-// terminal row a job run started shows the job clock after its name, open or folded (SPACE JOB BADGE).
+// Folded, the space row also shows its agents' `needs you` or task mark badge (TASK MARKS) and working spinner (FOLDED
+// MARKS). A space with a terminal row a job run started shows the job clock after its name, open or folded (SPACE JOB BADGE).
 // _herdr: key commands "herdr-spaces.next" / ".prev" (Cmd+Option+Down / Up) step through the rows; "herdr-spaces.reveal"
 // shows a Notifications click's row (a folded space stays folded); an alias row asks herdr-tabs to show the alias here ("herdr-tabs.show-alias").
 
@@ -27,7 +27,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, agents, terminals, focused, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, nextCommand, settings } from "herdr";
 import { KEY as FAVICONS, COLLECTOR, WORKSPACE, favicons, repoOf, repoIcon, spaceDirs, spaceIcon, isTaskSpace, spaceColor, keepSpaceColors, spaceAvatar } from "./space-icon.js";
 import { HoverSummaries, AGENT_INFO, sidebarSnapshot, naturalCompare, orchestratorOf, refreshSpacePrsFor } from "./hover-summary.js";
-import { terminalIcon, displayProgram, isAgentPane, isOrchestratorTerminal, agentLike, isReviewChat, isOverseer } from "./terminal-icon.js";
+import { terminalIcon, displayProgram, isAgentPane, isOrchestratorTerminal, agentLike, isReviewChat, isOverseer, taskMark } from "./terminal-icon.js";
 // _herdr: the terminal rows (agent-rows.js), their spinners, pins (tab-pins.js) and the _herdr path.
 import { kidStatus, parkedState, statusMark, modeBadge, cardBadges, dirtyBadge, spaceDirtyBadge, foldedMarks, foldChevron, treeLines } from "./agent-rows.js";
 import { UncommittedCounts } from "./uncommitted.js";
@@ -52,8 +52,8 @@ const rowHeight = ({ tree }) => (tree ? 28 : 30);
 const EFFORT_SCRIPT = `${HERDR_DIR}/bin/agent-effort.py`;
 const FOLD_KEEP_MS = 30 * 86400000; // the fold choice of a space gone this long is dropped
 // _herdr: BADGE SQUEEZE (RESPONSIVE MODES): in a Spaces list narrower than SQUEEZE the terminal rows drop their plan
-// badge. The name, the status, `needs you` and the uncommitted count stay. Measured on the list (on_size_change). Phone
-// only: a desktop sidebar dragged narrow keeps every badge.
+// badge. The name, the status, `needs you`, a task mark and the uncommitted count stay. Measured on the list
+// (on_size_change). Phone only: a desktop sidebar dragged narrow keeps every badge.
 const SQUEEZE = 260;
 // _herdr: RESPONSIVE MODES: in phone mode a row that shows a terminal leaves the sidebar region for the terminal.
 const toTerminal = () => { if (isPhone() && region() === "sidebar") setRegion("terminal"); };
@@ -443,7 +443,7 @@ export default class Spaces extends View {
         .when(Boolean(k.labels?.["job.id"]), (el) => el.child(div().id(`job-badge-${id}`).flex_none().text_color(t.muted)
           .tooltip("Started by a job").child(svg("mods/herdr-jobs/clock.svg").size(12)))) // JOB BADGE
         .when(kid.alias, (el) => el.child(svg("mods/herdr-tabs/shortcut.svg").size(11).flex_none().text_color(t.dim)))
-        .when(agent, (el) => el.child(modeBadge(t, this.efforts, kid.address, st, id, this.narrow))))
+        .when(agent, (el) => el.child(modeBadge(t, this.efforts, kid.address, st, id, this.narrow, taskMark(k)))))
       .when(pinnable && this.hoveredTerm === id, (el) => el.child(this.pinButton(t, `pin-${id}`, pinned, () => setPin(w, kid.tab.id, !pinned))))
       .when(pinnable && pinned && this.hoveredTerm !== id, (el) => el.child(svg("mods/workspace-chrome/pin.svg").size(11).flex_none().mx(2).text_color(t.dim)))
       .when(dirty > 0, (el) => el.child(dirtyBadge(t, id, dirty))) // UNCOMMITTED COUNT: left of the status mark
@@ -452,8 +452,8 @@ export default class Spaces extends View {
   }
 
   // _herdr: a space row's marks: the job clock when one of its terminals was started by a job (SPACE JOB BADGE), the Git
-  // badge (SPACE GIT BADGE) and, folded, its needs-you badge and working spinner (FOLDED MARKS); no spinner while hovered
-  // (the chevron takes its place). `foldable`: it has terminal rows, so it gets the chevron.
+  // badge (SPACE GIT BADGE) and, folded, its needs-you or task mark badge and working spinner (FOLDED MARKS); no spinner
+  // while hovered (the chevron takes its place). `foldable`: it has terminal rows, so it gets the chevron.
   spaceMarks(w, t, hovered) {
     const rows = this.kidsOf(w);
     const kids = rows.map((kid) => this.termOf(kid));
@@ -465,6 +465,7 @@ export default class Spaces extends View {
     const fns = {
       isAgent: (k) => agentLike(k) || this.listed.has(k.address),
       statusOf: (k) => kidStatus(k, this.listed, this.efforts),
+      markOf: taskMark,
     };
     // SPACE GIT BADGE: open or folded, while an agent row of the space shows an uncommitted
     // count (the same test and count as termRow's UNCOMMITTED COUNT; no git call of its own).
@@ -908,7 +909,7 @@ export default class Spaces extends View {
           .when(!tree, (el) => el.child(spaceAvatar(spaceIcon(w, this.renderPanes), w.name, () => spaceColor(t, w, this.colors))))
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(w.name))
           .when(Boolean(job), (el) => el.child(job)) // SPACE JOB BADGE
-          .when(Boolean(badge), (el) => el.child(badge)) // FOLDED MARKS: needs you
+          .when(Boolean(badge), (el) => el.child(badge)) // FOLDED MARKS: needs you, ready, done
           .when(Boolean(git), (el) => el.child(git)) // SPACE GIT BADGE
           .when(!w.machine && hovered, (el) => el.child(
             this.pinButton(t, `space-pin-${w.id}`, this.pinnedSpaces.has(w.id), () => setSpacePin(w, !this.pinnedSpaces.has(w.id)))))

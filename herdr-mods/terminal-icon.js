@@ -48,6 +48,14 @@ export function isReviewChat(terminal) {
   return Boolean(terminal?.labels?.["review.chat"]);
 }
 
+// TASK MARKS (bin/task-mark.py, references/sidebar.md): the mark of an Orchestrator's terminal, "ready" | "done" | null,
+// and when it was set (ms).
+export function taskMark(terminal) {
+  const mark = terminal?.labels?.["herdr.mark"];
+  return mark === "ready" || mark === "done" ? mark : null;
+}
+export const taskMarkAt = (terminal) => Number(terminal?.labels?.["herdr.mark-at"]) || 0;
+
 // PERMANENT ORCHESTRATOR (bin/overseer.py): Herdr keeps its terminal alive and only the Notes view shows it, so the
 // lists, closers and menus of terminals leave it out.
 export function isOverseer(terminal) {

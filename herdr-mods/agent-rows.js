@@ -1,8 +1,8 @@
 // Terminal rows of the Spaces list (_herdr): the rows under each space (references/sidebar.md, SPACE TERMINAL ROWS).
 // Copied into herdr-spaces and herdr-tabs by bin/tab-namer-install.sh. The marks: the status mark (spinner, ring,
-// dash), the mode badge and the uncommitted file count of an agent, a folded row's needs-you badge and spinner, the fold
-// chevron and the tree line of a nested row. Also the agent name badge of a tab bar tab and the agent name, model and
-// effort badges of a terminal's hover card (cardBadges).
+// dash), the mode badge (needs you, a task mark or plan) and the uncommitted file count of an agent, a folded row's
+// needs-you or task mark badge and spinner, the fold chevron and the tree line of a nested row. Also the agent name badge
+// of a tab bar tab and the agent name, model and effort badges of a terminal's hover card (cardBadges).
 // `efforts`: agent-effort.py's answer by address (model, effort, mode, needs_input, parked), read by herdr-spaces
 // every 5 s.
 import { div, svg } from "gpui-kit";
@@ -12,7 +12,8 @@ import { spinner } from "./spinner.js";
 const STATES = new Set(["blocked", "done", "working", "idle"]);
 const EFFORT_LABEL = { medium: "med", minimal: "min" };
 const EFFORT_HIGH = new Set(["xhigh", "max"]);
-const MODE_COLOR = { plan: "#a78bfa", blocked: "#f87171" };
+const MODE_COLOR = { plan: "#a78bfa", blocked: "#f87171", ready: "#4ade80", done: "#60a5fa" };
+const MODE_TIP = { plan: "Plan mode", blocked: "Response required", ready: "Ready for review or merge", done: "Task closed" };
 const WARNING = "#fbbf24"; // the uncommitted count: amber, in the needs-you badge's style
 
 const responseStatus = (address, status, efforts) =>
@@ -41,17 +42,18 @@ export function statusMark(mod, t, a) {
   return div().size(7).mx(3).flex_none();
 }
 
-// The plan / needs-you badge: gray border, 10 px text in the state's color at 60% opacity, no background.
+// The plan / needs-you / task mark badge: gray border, 10 px text in the state's color at 60% opacity, no background.
 const stateBadge = (t, key, state, tip) => div().id(key).flex_none().px(4).rounded(4).border_1()
   .border_color(t.border).text_size(10).text_color(MODE_COLOR[state] + "99")
   .tooltip(tip).child(state === "blocked" ? "needs you" : state);
 
-// The mode badge of an agent row. `narrow` (BADGE SQUEEZE, a narrow Spaces list) drops `plan`; `needs you` stays.
-export function modeBadge(t, efforts, address, status, id, narrow) {
+// The mode badge of an agent row: `needs you`, else its task mark (TASK MARKS: "ready" | "done" | null), else `plan`.
+// `narrow` (BADGE SQUEEZE, a narrow Spaces list) drops `plan` only.
+export function modeBadge(t, efforts, address, status, id, narrow, mark) {
   const plan = !narrow && efforts?.[address]?.mode === "plan";
-  const state = status === "blocked" ? "blocked" : plan ? "plan" : null;
+  const state = status === "blocked" ? "blocked" : mark ?? (plan ? "plan" : null);
   if (!state) return div().absolute().size(0);
-  return stateBadge(t, `mode-${id}`, state, state === "blocked" ? "Response required" : "Plan mode");
+  return stateBadge(t, `mode-${id}`, state, MODE_TIP[state]);
 }
 
 // A name or model badge: gray border, 10 px dim text, cut at its max width.
@@ -109,20 +111,26 @@ export function spaceDirtyBadge(t, id, tip) {
     .child(svg("mods/git-graph/icons/graph.svg").size(10).flex_none().text_color(color));
 }
 
-// FOLDED MARKS: a folded row's `needs you` badge (one or more blocked sub-agents) and working spinner (one or more
-// working sub-agents), each null when none. `mod`: the mod whose spinner frames to use; `spin: false` (a hovered row,
-// where the chevron shows) takes no spinner slot.
-export function foldedMarks(mod, t, id, kids, { isAgent, statusOf, spin = true }) {
+// FOLDED MARKS: a folded row's badge (`needs you` for one or more blocked sub-agents, else the task mark of one or more,
+// `ready` before `done`; `markOf`) and working spinner (one or more working sub-agents), each null when none. `mod`: the
+// mod whose spinner frames to use; `spin: false` (a hovered row, where the chevron shows) takes no spinner slot.
+export function foldedMarks(mod, t, id, kids, { isAgent, statusOf, markOf, spin = true }) {
   let blocked = 0;
+  const marks = { ready: 0, done: 0 };
   let working = false;
   for (const k of kids) {
     if (!isAgent(k)) continue;
     const s = statusOf(k);
     if (s === "blocked") blocked++;
     else if (s === "working") working = true;
+    const mark = markOf(k);
+    if (mark) marks[mark]++;
   }
+  const mark = marks.ready ? "ready" : marks.done ? "done" : null;
+  const tip = (n, text) => `${n} task${n === 1 ? "" : "s"} ${text}`;
   return {
-    badge: blocked ? stateBadge(t, `needs-${id}`, "blocked", `${blocked} agent${blocked === 1 ? " needs" : "s need"} you`) : null,
+    badge: blocked ? stateBadge(t, `needs-${id}`, "blocked", `${blocked} agent${blocked === 1 ? " needs" : "s need"} you`)
+      : mark ? stateBadge(t, `mark-${id}`, mark, tip(marks[mark], mark === "ready" ? "ready for review or merge" : "closed")) : null,
     spin: working && spin ? spinner(mod, 12, t.working).mx(1) : null,
   };
 }

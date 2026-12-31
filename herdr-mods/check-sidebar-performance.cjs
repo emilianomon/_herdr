@@ -249,6 +249,54 @@ test("badge squeeze (phone only): a list under 260 px drops the plan badge; need
   assert.deepEqual(badge(), ["plan"], "a desktop sidebar dragged narrow keeps it");
 });
 
+// TASK MARKS (references/sidebar.md): `ready` / `done` where `needs you` shows, one badge per row.
+const mark = (m, address, value) => { m.terminals.find((t) => t.address === address).labels = value ? { "herdr.mark": value, "herdr.mark-at": "5" } : {}; };
+const tip = (node) => node?.style.tooltip?.[0];
+
+test("task marks: the Orchestrator's row and its alias row show ready or done, after needs you and before plan", () => {
+  const m = fresh();
+  m.spacesList.spaceOpens.home = { name: "orchestrator", seen: Date.now() };
+  const badge = (row) => pick(m.spacesList.render(), `mode-st-${row}`);
+  mark(m, "a", "ready");
+  for (const row of ["task-a", "home-a"]) assert.deepEqual([words(badge(row)), tip(badge(row))], [["ready"], "Ready for review or merge"], row);
+  assert.equal(badge("task-w"), null, "a worker's row gets none");
+  m.spacesList.efforts = { a: { mode: "plan" } };
+  assert.deepEqual(words(badge("task-a")), ["ready"]);
+  mark(m, "a", "done");
+  assert.deepEqual([words(badge("task-a")), tip(badge("task-a"))], [["done"], "Task closed"]);
+  m.spacesList.efforts = { a: { mode: "plan", needs_input: true } };
+  assert.deepEqual(words(badge("task-a")), ["needs you"]);
+  m.spacesList.efforts = { a: { mode: "plan" } };
+  for (const other of [null, "odd"]) {
+    mark(m, "a", other);
+    assert.deepEqual(words(badge("task-a")), ["plan"]);
+  }
+});
+
+test("task marks: a folded space shows needs you, else ready, else done; an open one none; a narrow phone list keeps them", () => {
+  const m = fresh();
+  const list = m.spacesList;
+  const row = () => tree(pick(list.render(), "space-task")).filter((n) => /^(mark|needs)-space-task$/.test(n.key ?? "")).map((n) => [...words(n), tip(n)]);
+  mark(m, "a", "ready");
+  assert.deepEqual(row(), []);
+  delete list.spaceOpens.task;
+  list.spaceFolds.task = Date.now();
+  assert.deepEqual(row(), [["ready", "1 task ready for review or merge"]]);
+  mark(m, "w", "done");
+  assert.deepEqual(row(), [["ready", "1 task ready for review or merge"]]);
+  mark(m, "a", "done");
+  assert.deepEqual(row(), [["done", "2 tasks closed"]]);
+  list.efforts = { w: { needs_input: true } };
+  assert.deepEqual(row(), [["needs you", "1 agent needs you"]]);
+  list.efforts = {};
+  phone(m);
+  pick(list.render(), "space-list-body").handlers.on_size_change({ width: 200, height: 500 }, cx);
+  assert.deepEqual(row(), [["done", "2 tasks closed"]]);
+  delete list.spaceFolds.task;
+  list.spaceOpens.task = { name: m.spaces.find((s) => s.id === "task").name, seen: Date.now() };
+  assert.deepEqual(words(pick(list.render(), "mode-st-task-a")), ["done"]);
+});
+
 test("the space menu popup fits the window; no window keeps 260 x 560 (row actions and priorities)", () => {
   const m = fresh();
   pick(m.spacesList.render(), "space-task").handlers["on_mouse_down:right"]({}, cx);

@@ -396,11 +396,11 @@ class ResumeInPlaceTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def restore(self, entry, live, dry=False, later=()):
+    def restore(self, entry, live, dry=False, later=(), resumable=(True, "")):
         """later: what hc get gives in the wait for a busy shell, one per 0.5 s, the last one again and again."""
         sent, left, clock = [], list(later) or [live], [1000.0]
         with patch.object(S, "shell_send", side_effect=lambda a, line: sent.append((a, line))), \
-                patch.object(S, "resumable", return_value=(True, "")), patch.object(S, "clone_released", return_value=None), \
+                patch.object(S, "resumable", return_value=resumable), patch.object(S, "clone_released", return_value=None), \
                 patch.object(S, "hc_get", side_effect=lambda a: left.pop(0) if len(left) > 1 else left[0]) as get, \
                 patch.object(S.time, "time", side_effect=lambda: clock[0]), \
                 patch.object(S.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
@@ -422,6 +422,15 @@ class ResumeInPlaceTests(unittest.TestCase):
         _, sent, run, _ = self.restore(self.entry(), self.live(self.b))
         self.assertEqual(sent, [("t5", "herdr-claude --resume c5")])
         run.assert_not_called()
+
+    def test_only_a_new_session_in_place_loses_its_task_mark(self):
+        for ok, marked in ((True, True), (False, True), (False, False)):
+            live = dict(self.live(self.b), labels={S.MARK: "ready", S.MARK_AT: "500"} if marked else {})
+            with patch.object(S, "sh", return_value=(0, "", "")) as run:
+                r, sent, _, _ = self.restore(self.entry(), live, resumable=(ok, ""))
+            self.assertEqual([c.args[0][1:] for c in run.call_args_list],
+                             [["label", "t5", "herdr.mark=", "herdr.mark-at="]] if marked and not ok else [])
+            self.assertEqual((len(sent), len(r.started)), (1, 1))
 
     def test_it_goes_to_the_session_folder_first(self):
         _, sent, _, _ = self.restore(self.entry(), self.live(self.a))
@@ -454,6 +463,36 @@ class ResumeInPlaceTests(unittest.TestCase):
         r, sent, run, get = self.restore(self.entry(), self.live(self.b), dry=True)
         self.assertIn("resume in place", r.rows[0][2])
         self.assertEqual((sent, run.called, get.called), ([], False, False))
+
+
+class TaskMarkTests(unittest.TestCase):
+    """TASK MARKS (bin/task-mark.py): the snapshot keeps an agent's mark, a restore gives it to the new terminal."""
+
+    def entry(self, app="codex", **labels):
+        g = {"address": "t5", "cwd": "/w", "labels": labels, "status": {"app": app} if app else {},
+             "foreground": {"argv": [app or "zsh"], "pid": 1}}
+        with patch.object(S, "codex_session", return_value="c5"), patch.object(S, "codex_transcript", return_value="x"):
+            return S.classify(g, ("s", "t"), {}, None, None)
+
+    def labels_of(self, t, fresh=False):
+        with patch.object(S, "sh", return_value=(0, '{"address": "t99"}', "")) as run:
+            self.assertEqual(S.Restore(snap(t)).run_terminal(t, "s1", "b1", "/w", fresh), "t99")
+        args = run.call_args.args[0]
+        return [args[i + 1] for i, a in enumerate(args) if a == "--label"]
+
+    def test_the_snapshot_keeps_an_agents_mark(self):
+        e = self.entry(**{S.MARK: "ready", S.MARK_AT: "500"})
+        self.assertEqual((e["mark"], e["mark_at"]), ("ready", "500"))
+        for other in (self.entry(), self.entry(**{S.MARK: "odd"}), self.entry(None, **{S.MARK: "done"})):
+            self.assertNotIn("mark", other)
+
+    def test_a_restore_gives_it_to_the_new_terminal_of_a_resumed_session(self):
+        e = self.entry(**{S.MARK: "done", S.MARK_AT: "500"})
+        plain = ["herdr.space=s1", "herdr.tab=b1", "agent.harness=codex"]
+        self.assertEqual(self.labels_of(e), plain + ["herdr.mark=done", "herdr.mark-at=500"])
+        self.assertEqual(self.labels_of(self.entry(**{S.MARK: "done"})), plain + ["herdr.mark=done"])
+        self.assertEqual(self.labels_of(e, fresh=True), plain)
+        self.assertEqual(self.labels_of(self.entry()), plain)
 
 
 class FirstSnapshotTests(unittest.TestCase):

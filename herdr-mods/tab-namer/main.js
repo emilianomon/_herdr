@@ -69,7 +69,7 @@ import { ORCHESTRATOR_DIR, ORC_SPACES, refreshSettings, watchSettings } from "./
 import { find, panelOverlay, panelShows } from "./responsive.js"; // RESPONSIVE MODES: the panel overlay
 import { orchestratorAgent } from "./default-agent.js";
 import { models } from "./models.js"; // _herdr/models.json
-import { isOrchestratorTerminal, questionOwners, runsAgent, isAgentPane, overseerTerminal, harnessOf, AGENT_APPS } from "./terminal-icon.js";
+import { isOrchestratorTerminal, questionOwners, runsAgent, isAgentPane, isReviewChat, overseerTerminal, harnessOf, AGENT_APPS, taskMark, taskMarkAt } from "./terminal-icon.js";
 import { NOTICES, SORT, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, PLAN_OFF_ADDRESS, shownNotices, noticePlace, noticeList, parseNotice, addNotice, dropNotices, dropNotice, seenNotice, openNotice } from "./notices.js";
 const ADOPTED_RETRY_MS = 30000; // QUESTION OWNERS: the next try after a failed held-notes --adopted run
 const REVIEW = "git-graph.review"; // REVIEW DIALOG: git-graph review.js's open flag (same name)
@@ -189,6 +189,30 @@ function quietRestore(f, force = false) {
   }
 }
 
+// Each agent's state on this tick, by address. `start`: when its turn began, or the one that ended since the last tick
+// (ms, 0 when not known or none). The change time is `since` of agents() (terminals() gives none), or `now` for an agent
+// with no pane. `before`: the answer of the last tick, none on the first one.
+// - A turn that goes on after a dialog (`blocked`), or from one dialog to the next, keeps its start. A dialog outside a
+//   turn (trust this folder) is none: hc raises the `turn` count each time the status leaves `working`.
+// - A turn that began and ended between two ticks shows only in the `turn` count: it began after the last tick.
+function turnStarts(all, before, now) {
+  const since = new Map(agents().map((a) => [a.address, a.since]));
+  const turns = new Map();
+  for (const { address, status, turn } of all) {
+    if (!status) continue;
+    const was = before?.get(address), changed = since.get(address) ?? null;
+    const inTurn = status === "working" || (status === "blocked" && (was?.inTurn || turn > (was?.turn ?? 0)));
+    let start = 0;
+    if (inTurn) {
+      const same = was?.status === status && was.turn === turn && (was.changed === changed || was.changed === null || changed === null);
+      const dialog = was?.inTurn && (status === "blocked" || was.status === "blocked");
+      start = same || dialog ? was.start : changed ?? (before?.size ? now : 0);
+    } else if (was) start = was.inTurn ? was.start : turn > was.turn ? was.at : 0;
+    turns.set(address, { status, turn, changed, start, inTurn, at: now });
+  }
+  return turns;
+}
+
 export default class TabNamer extends View {
   init(_props, cx) {
     if (shared(REVIEW)) setShared(REVIEW, null); // REVIEW DIALOG: a flag left by an earlier run (an open dialog beats it back)
@@ -224,8 +248,9 @@ export default class TabNamer extends View {
     // Agent watchdog (bin/agent-watchdog.py): lost connections resumed in place, one toast per action (dropped by quiet-toast).
     cx.timer.every(30000, () => this.watchdog());
     cx.timer.every(1000, () => {
-      const all = listedTerminals(); // read once for both
+      const all = listedTerminals(); // read once for all three
       this.alerts(all);
+      this.dropReady(all);
       this.adoptedStops(all);
     });
     // Stall probe: a 100 ms tick that comes 100 ms or more late = the UI thread was held; one log line per stall;
@@ -414,6 +439,36 @@ export default class TabNamer extends View {
     for (const id of this.approveRetry) if (off.has(id) || !live.has(id)) this.approveRetry.delete(id);
     if (turnedOn) this.approveWaiting((id) => !off.has(id));
     else if (backOn.length || this.approveRetry.size) this.approveWaiting((id) => backOn.includes(id) || this.approveRetry.has(id));
+  }
+
+  // TASK MARKS (references/sidebar.md): `ready` goes off once an agent of that Orchestrator (questionOwners, through its
+  // workers) began a turn after the mark was set, however short (turnStarts); a turn that was already running then does
+  // not count, also when it goes on after a dialog. An agent in a dialog counts once the dialog is over. A label hc did
+  // not change is asked for again on the next tick, unless the mark was set anew meanwhile.
+  dropReady(all, now = Date.now()) {
+    if (all) this.turnStarts = turnStarts(all, this.turnStarts, now);
+    const ready = (all ?? []).filter((t) => taskMark(t) === "ready" && !t.address.includes("/"));
+    const off = (this.readyOff ??= new Map()); // address -> the set time of the mark to take off
+    if (!ready.length) off.clear();
+    if (!ready.length || checking()) return;
+    const first = Math.min(...ready.map(taskMarkAt));
+    const start = (t) => (t.status === "blocked" ? 0 : this.turnStarts.get(t.address)?.start ?? 0);
+    const started = all.filter((t) => start(t) > first && !isReviewChat(t));
+    if (started.length) {
+      const marks = new Map(ready.map((t) => [t.address, taskMarkAt(t)]));
+      const { ownerOf } = questionOwners(all);
+      for (const t of started) {
+        const seen = new Set([t.address]);
+        for (let a = ownerOf(t.address); a && !seen.has(a); a = ownerOf(a)) {
+          seen.add(a);
+          if (marks.has(a) && start(t) > marks.get(a)) off.set(a, marks.get(a));
+        }
+      }
+    }
+    for (const t of ready) {
+      if (off.get(t.address) !== taskMarkAt(t)) continue;
+      this.single(`ready mark of ${t.address}`, () => this.script("ready mark not taken off", "hc", ["label", t.address, "herdr.mark=", "herdr.mark-at="]));
+    }
   }
 
   // PERMANENT ORCHESTRATOR: never closed. Cmd+W and Cmd+Shift+W with the keyboard in it, or in the note while both cover

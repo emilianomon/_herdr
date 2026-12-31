@@ -314,6 +314,150 @@ test("alerts: a space with no entry takes its agents' last state change once; a 
   assert.equal(store["herdr-spaces.activity"].s1, undefined);
 });
 
+// TASK MARKS (references/sidebar.md): `ready` goes off when an agent of that Orchestrator begins a turn after it was set.
+function markFixture(over = {}) {
+  const f = orderFixture({}, [["s1", "one"], ["s2", "two"]]);
+  const calls = [];
+  // As the app gives them: a terminals() record has no change time (`status_ms` null) but a `turn` count, which goes up
+  // when the status leaves `working`; agents() gives `since`, only for a terminal with a pane (`pane: false`: none).
+  const changed = new Map(), seen = new Map();
+  const agent = (address, parent, status, since, more = {}) => {
+    changed.set(address, since);
+    return { address, parent, status, status_ms: null, state: "live", agent: "claude-code", cwd: "/work/repo", ...more };
+  };
+  const orc = (address, mark, at) => agent(address, null, "working", 900, { cwd: "/work/orchestrator", labels: { "herdr.mark": mark, "herdr.mark-at": String(at) } });
+  Object.assign(f.context, {
+    checking: () => false,
+    exec: async (command, args) => { calls.push([command, ...args]); return { code: f.code ?? 0, stdout: "", stderr: "" }; },
+    panes: () => f.panes ?? [], ...over,
+  });
+  const tick = async (...all) => {
+    calls.length = 0;
+    for (const t of all) {
+      const was = seen.get(t.address);
+      t.turn ??= (was?.turn ?? 1) + (was?.status === "working" && t.status !== "working" ? 1 : 0);
+      seen.set(t.address, t);
+    }
+    f.context.agentList = all.filter((t) => t.pane !== false).map((t) => ({ address: t.address, status: t.status, since: changed.get(t.address) }));
+    f.mod.dropReady(all, f.now ?? 100);
+    await new Promise(setImmediate);
+    return JSON.parse(JSON.stringify(calls)).map(([command, verb, address, ...labels]) => {
+      assert.deepEqual([command, verb, labels], ["hc", "label", ["herdr.mark=", "herdr.mark-at="]]);
+      return address;
+    });
+  };
+  return Object.assign(f, { agent, orc, tick });
+}
+
+test("dropReady: a worker, or its own sub-agent, that starts working after the mark takes ready off", async () => {
+  const { agent, orc, tick } = markFixture();
+  assert.deepEqual(await tick(orc("o", "ready", 500), agent("w", "o", "working", 501)), ["o"]);
+  assert.deepEqual(await tick(orc("o", "ready", 500), agent("w", "o", "idle", 400), agent("h", "w", "working", 501)), ["o"]);
+  assert.deepEqual(await tick(orc("o", "ready", 500), orc("p", "ready", 600), agent("w", "o", "working", 550), agent("x", "p", "working", 550)), ["o"]);
+});
+
+test("dropReady: a restored worker with no parent counts for the Orchestrator of its space", async () => {
+  const f = markFixture();
+  f.context.spaces = () => [{ id: "s1", name: "one", tabs: [{ id: "t1" }, { id: "t2" }] }];
+  f.panes = [{ pane: "p1", tab: "t1", terminal: "o", cwd: "/work/orchestrator" }, { pane: "p2", tab: "t2", terminal: "w", cwd: "/work/repo" }];
+  assert.deepEqual(await f.tick(f.orc("o", "ready", 500), f.agent("w", null, "working", 501)), ["o"]);
+});
+
+test("dropReady: the Orchestrator's own turn, a turn older than the mark, a Review chat, another task and done change nothing", async () => {
+  const { agent, orc, tick } = markFixture();
+  assert.deepEqual(await tick(orc("o", "ready", 500)), []);
+  assert.deepEqual(await tick(orc("o", "ready", 500), agent("w", "o", "working", 499)), []);
+  assert.deepEqual(await tick(orc("o", "ready", 500), agent("w", "o", "done", 600), agent("v", "o", "blocked", 600)), []);
+  assert.deepEqual(await tick(orc("o", "ready", 500), agent("r", "o", "working", 600, { labels: { "review.chat": "s1" } })), []);
+  assert.deepEqual(await tick(orc("o", "ready", 500), agent("q", null, "idle", 1, { cwd: "/work/orchestrator" }), agent("w", "q", "working", 600)), []);
+  assert.deepEqual(await tick(orc("o", "ready", 500), agent("u", "o", "working", undefined)), []);
+  assert.deepEqual(await tick(orc("o", "done", 500), agent("w", "o", "working", 600)), []);
+  assert.deepEqual(await tick(), []);
+});
+
+test("dropReady: a turn older than the mark that goes on after a dialog keeps ready; the next turn takes it off", async () => {
+  const { agent, orc, tick } = markFixture();
+  const at = (status, ms) => tick(orc("o", "ready", 500), agent("w", "o", status, ms));
+  for (const [status, ms] of [["working", 400], ["blocked", 600], ["blocked", 600], ["working", 700], ["working", 700], ["blocked", 800], ["blocked", 850], ["working", 900], ["working", 900], ["done", 950], ["idle", 950]]) {
+    assert.deepEqual(await at(status, ms), [], `${status} ${ms}`);
+  }
+  assert.deepEqual(await at("working", 1000), ["o"]);
+  const next = markFixture(); // two dialogs in a row: no tick sees the work between them, only the turn count goes up
+  for (const [status, ms, turn] of [["working", 400, 3], ["blocked", 600, 4], ["blocked", 700, 5], ["working", 800, 5], ["done", 900, 6]]) {
+    assert.deepEqual(await next.tick(next.orc("o", "ready", 500), next.agent("w", "o", status, ms, { turn })), [], `${status} ${ms}`);
+  }
+  const seen = markFixture(); // first seen in its dialog, which showed before the mark was set
+  assert.deepEqual(await seen.tick(seen.orc("o", "ready", 500), seen.agent("w", "o", "blocked", 450)), []);
+  assert.deepEqual(await seen.tick(seen.orc("o", "ready", 500), seen.agent("w", "o", "working", 600)), []);
+  assert.deepEqual(await seen.tick(seen.orc("o", "ready", 500), seen.agent("w", "o", "working", 600)), []);
+  const later = markFixture(); // a turn that began after the mark counts, through its dialog too
+  assert.deepEqual(await later.tick(later.orc("o", "ready", 500), later.agent("w", "o", "blocked", 600)), []);
+  assert.deepEqual(await later.tick(later.orc("o", "ready", 500), later.agent("w", "o", "working", 700)), ["o"]);
+  const hidden = markFixture(); // only the dialog of a new turn is seen, never its work
+  assert.deepEqual(await hidden.tick(hidden.orc("o", "ready", 500), hidden.agent("w", "o", "done", 400, { turn: 4 })), []);
+  assert.deepEqual(await hidden.tick(hidden.orc("o", "ready", 500), hidden.agent("w", "o", "blocked", 600, { turn: 5 })), []);
+  assert.deepEqual(await hidden.tick(hidden.orc("o", "ready", 500), hidden.agent("w", "o", "done", 700, { turn: 6 })), ["o"]);
+});
+
+test("dropReady: a dialog outside a turn keeps ready; the work it leads to takes it off", async () => {
+  for (const [turn, ...before] of [[0], [4, "done"]]) { // at the start of a worker, and on an idle one
+    const f = markFixture();
+    const at = (status, ms) => f.tick(f.orc("o", "ready", 500), f.agent("w", "o", status, ms, { turn }));
+    for (const status of before) assert.deepEqual(await at(status, 400), []);
+    assert.deepEqual(await at("blocked", 600), []);
+    assert.deepEqual(await at("blocked", 600), []);
+    assert.deepEqual(await at("idle", 700), []);
+    assert.deepEqual(await at("blocked", 800), []);
+    assert.deepEqual(await at("working", 900), ["o"]);
+  }
+});
+
+test("dropReady: a turn shorter than a tick takes ready off by its turn count, unless the mark came in that tick", async () => {
+  const f = markFixture();
+  const at = (now, mark, turn, since) => { f.now = now; return f.tick(f.orc("o", "ready", mark), f.agent("w", "o", "done", since, { turn })); };
+  assert.deepEqual(await at(1000, 500, 4, 900), [], "first seen: its last turn may be older than the mark");
+  assert.deepEqual(await at(2000, 500, 4, 900), []);
+  assert.deepEqual(await at(3000, 500, 5, 2500), ["o"]);
+  assert.deepEqual(await at(4000, 3500, 5, 2500), [], "a mark set after that turn stays");
+  assert.deepEqual(await at(5000, 4400, 6, 4700), [], "began before or after the mark: not known");
+});
+
+test("dropReady: an agent with no pane has no change time: the tick that sees it start counts", async () => {
+  const f = markFixture();
+  const at = (now, status) => { f.now = now; return f.tick(f.orc("o", "ready", 1500), f.agent("w", "o", status, 0, { pane: false })); };
+  assert.deepEqual(await at(1600, "working"), []);
+  assert.deepEqual(await at(2000, "working"), [], "first seen at work: it may have begun before the mark");
+  assert.deepEqual(await at(3000, "blocked"), []);
+  assert.deepEqual(await at(4000, "working"), []);
+  assert.deepEqual(await at(5000, "working"), []);
+  assert.deepEqual(await at(6000, "done"), []);
+  assert.deepEqual(await at(7000, "working"), ["o"]);
+  const fresh = markFixture(); // a worker that starts between two ticks
+  fresh.now = 2000;
+  assert.deepEqual(await fresh.tick(fresh.orc("o", "ready", 1500)), []);
+  fresh.now = 3000;
+  assert.deepEqual(await fresh.tick(fresh.orc("o", "ready", 1500), fresh.agent("w", "o", "working", 0, { pane: false })), ["o"]);
+  const moved = markFixture(); // its pane closes during an old turn
+  moved.now = 2000;
+  assert.deepEqual(await moved.tick(moved.orc("o", "ready", 1500), moved.agent("w", "o", "working", 1400)), []);
+  moved.now = 3000;
+  assert.deepEqual(await moved.tick(moved.orc("o", "ready", 1500), moved.agent("w", "o", "working", 1400, { pane: false })), []);
+});
+
+test("dropReady: a failed label is asked for again, also once the worker stopped; a mark set anew stays", async () => {
+  const f = markFixture();
+  f.code = 1;
+  assert.deepEqual(await f.tick(f.orc("o", "ready", 500), f.agent("w", "o", "working", 501)), ["o"]);
+  assert.deepEqual(await f.tick(f.orc("o", "ready", 500), f.agent("w", "o", "idle", 502)), ["o"]);
+  assert.deepEqual(await f.tick(f.orc("o", "ready", 700), f.agent("w", "o", "working", 501)), []);
+});
+
+test("dropReady: nothing while Herdr only checks the mod or lists no terminals", async () => {
+  const f = markFixture({ checking: () => true });
+  assert.deepEqual(await f.tick(f.orc("o", "ready", 500), f.agent("w", "o", "working", 501)), []);
+  f.mod.dropReady(null);
+});
+
 // AUTO-APPROVE PLANS (references/system.md, TRIGGER): a block that follows another one between two ticks (its `since`
 // changed) is a new block with its own check; the same block is checked once.
 function blockFixture({ auto = true, off = [] } = {}) {
