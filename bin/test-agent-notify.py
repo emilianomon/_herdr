@@ -314,7 +314,7 @@ class LateDialogTests(Hermetic):
             self.assertFalse(notify.plan_pending('t1'))
 
     def test_still_on(self):
-        for shared, on in (({}, True), ({'herdr-plans.auto': False}, False), ({'herdr-plans.off': ['t1']}, False),
+        for shared, on in (({}, True), ({'herdr-plans.auto': False}, True), ({'herdr-plans.off': ['t1']}, False),
                            ({'herdr-plans.off': ['t2']}, True), ([], True)):
             with patch.object(notify.S, 'read_json', return_value=shared):
                 self.assertEqual(notify.still_on('t1'), on, shared)
@@ -351,7 +351,7 @@ class LateDialogTests(Hermetic):
         self.assertEqual((keys, info['result']), ([], 'turned off'))
 
     def test_first_read_dialog_trusts_tab_namer_over_a_stale_shared_json(self):
-        """A turn-on: tab-namer checked the switch; shared.json may still list the terminal as off."""
+        """A turn-on: tab-namer checked the off list; shared.json may still list the terminal as off."""
         ok, info, keys = self.run_approve([self.KEYS, (0, self.DONE, '')], True, on=False, screen=CLAUDE_PLAN)
         self.assertTrue(ok)
         self.assertEqual(keys, [['keys', 't1', '1']])

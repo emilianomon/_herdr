@@ -39,7 +39,6 @@ import { FoldSection } from "./fold-section.js";
 import { FollowScroll } from "./follow-scroll.js";
 // _herdr: RESPONSIVE MODES: the phone regions and fitted popups (one source: responsive.js).
 import { isPhone, region, setRegion, fit } from "./responsive.js";
-const AUTO_PLANS = "herdr-plans.auto"; // _herdr: AUTO-APPROVE PLANS switch; same key as notices.js AUTO_PLANS (tab-namer)
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -142,7 +141,6 @@ export default class Spaces extends View {
         if (c === "next") this.step(1);
         else if (c === "prev") this.step(-1);
         else if (c === "reveal") this.reveal(cx);
-        else if (c === "auto-plans") setShared(AUTO_PLANS, shared(AUTO_PLANS) === false); // _herdr: flip the switch
       }
     });
   }
@@ -934,18 +932,10 @@ export default class Spaces extends View {
     this.fold.fit();
     const add = () => div().id("space-new").size(22).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => { cx.stop_propagation(); run("space.new"); }).child(svg("mods/workspace-chrome/plus.svg").size(14));
-    // _herdr: AUTO-APPROVE PLANS switch (tab-namer reads it; missing = on).
-    const auto = shared(AUTO_PLANS) !== false;
-    const autoPlans = () => div().id("spaces-auto-plans").size(22).flex_none().flex().items_center().justify_center().rounded(6)
-      .text_color(auto ? t.accent : t.dim).hover(s => s.bg(t.hover))
-      .tooltip(`Auto-approve plans: ${auto ? "on" : "off"}`)
-      .on_mouse_down("left", stop).on_mouse_up("left", stop)
-      .on_click((_e, cx) => { cx.stop_propagation(); setShared(AUTO_PLANS, !auto); cx.notify(); })
-      .child(svg("mods/herdr-spaces/auto-plan.svg").size(14));
     if (this.fold.folded) {
       this.summaries.clearHover();
       this.rows = []; // _herdr: no rows to step through
-      return this.fold.view({ t, id: "spaces-section", title: "Spaces", actions: [autoPlans(), add()], body: null });
+      return this.fold.view({ t, id: "spaces-section", title: "Spaces", actions: [add()], body: null });
     }
     this.renderPanes = panes();
     const sp = spaces();
@@ -982,7 +972,7 @@ export default class Spaces extends View {
     const termKey = want && rows.some((r) => r.key === want) ? want : null;
     const selected = cursor?.key ?? termKey ?? (active && (rows.some((r) => r.key === `space-${active.id}`) ? `space-${active.id}` : `machine-${active.machine ?? "local"}`));
     const view = this.fold.view({
-      t, id: "spaces-section", title: "Spaces", actions: [autoPlans(), add()],
+      t, id: "spaces-section", title: "Spaces", actions: [add()],
       body: v_flex().id("space-list-body").flex_1().min_h(0)
         // _herdr: BADGE SQUEEZE: the list's width; a redraw only when it crosses SQUEEZE.
         .on_size_change((size, cx) => {

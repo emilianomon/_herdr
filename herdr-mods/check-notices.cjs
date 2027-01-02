@@ -5,7 +5,7 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 
 const source = fs.readFileSync(path.join(__dirname, "notices.js"), "utf8").replace(/^export /gm, "");
-const n = vm.runInNewContext(`${source.replace(/^import .*;$/gm, "")}\nconst overseerTerminal = () => "t99";\n({ noticeList, parseNotice, waitsOnUser, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, PLAN_OFF_ADDRESS, addNotice, dropNotices, dropNotice, nextNotice, shownNotices, noticePlace, sortMode, openNotice })`);
+const n = vm.runInNewContext(`${source.replace(/^import .*;$/gm, "")}\nconst overseerTerminal = () => "t99";\n({ noticeList, parseNotice, waitsOnUser, APPROVED, AUTO_PLANS_OFF, planOffSet, PLAN_OFF_ADDRESS, addNotice, dropNotices, dropNotice, nextNotice, shownNotices, noticePlace, sortMode, openNotice })`);
 const item = (terminal, tab = `tab-${terminal}`, title = "Finished") => ({ terminal, tab, title, where: `s / ${terminal}`, at: 1 });
 const ids = (list) => Array.from(list, (x) => x.terminal);
 
@@ -15,14 +15,14 @@ test("only arrays of items with a terminal count as the list", () => {
   assert.deepEqual(ids(n.noticeList([item("t1"), null, { title: "x" }, item("t2")])), ["t1", "t2"]);
 });
 
-test("the Spaces heading switch writes the key tab-namer reads (AUTO-APPROVE PLANS)", () => {
+test("the Spaces heading has only its + and no auto-approve switch or command (AUTO-APPROVE PLANS)", () => {
   const spaces = fs.readFileSync(path.join(__dirname, "herdr-spaces/main.js"), "utf8");
-  assert.match(spaces, new RegExp(`const AUTO_PLANS = "${n.AUTO_PLANS.replace(".", "\\.")}"`));
+  assert.doesNotMatch(spaces, /herdr-plans|auto-plan/);
+  assert.deepEqual(spaces.match(/title: "Spaces", actions: \[.*?\]/g), Array(2).fill('title: "Spaces", actions: [add()]'));
 });
 
 test("the pane header button writes the opt-out key tab-namer reads; the list keeps only addresses", () => {
   const link = fs.readFileSync(path.join(__dirname, "app-link/main.js"), "utf8");
-  assert.match(link, new RegExp(`const AUTO_PLANS = "${n.AUTO_PLANS.replace(".", "\\.")}"`));
   assert.match(link, new RegExp(`const AUTO_PLANS_OFF = "${n.AUTO_PLANS_OFF.replace(".", "\\.")}"`));
   for (const bad of [undefined, null, "t1", {}, 3]) assert.equal(n.planOffSet(bad).size, 0);
   assert.deepEqual([...n.planOffSet(["t1", "", null, 4, "t2", "t1"])], ["t1", "t2"]);

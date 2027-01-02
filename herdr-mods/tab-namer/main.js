@@ -71,7 +71,7 @@ import { find, panelOverlay, panelShows } from "./responsive.js"; // RESPONSIVE 
 import { orchestratorAgent } from "./default-agent.js";
 import { models } from "./models.js"; // _herdr/models.json
 import { isOrchestratorTerminal, questionOwners, runsAgent, isAgentPane, isReviewChat, overseerTerminal, harnessOf, AGENT_APPS, taskMark, taskMarkAt } from "./terminal-icon.js";
-import { NOTICES, SORT, APPROVED, AUTO_PLANS, AUTO_PLANS_OFF, planOffSet, PLAN_OFF_ADDRESS, waitsOnUser, shownNotices, noticePlace, noticeList, parseNotice, addNotice, dropNotices, dropNotice, nextNotice, openNotice } from "./notices.js";
+import { NOTICES, SORT, APPROVED, AUTO_PLANS_OFF, planOffSet, PLAN_OFF_ADDRESS, waitsOnUser, shownNotices, noticePlace, noticeList, parseNotice, addNotice, dropNotices, dropNotice, nextNotice, openNotice } from "./notices.js";
 const ADOPTED_RETRY_MS = 30000; // QUESTION OWNERS: the next try after a failed held-notes --adopted run
 const LIST_RETRY_MS = 30000; // NOTIFICATIONS LIST: the next look whether a dialog open at the start is in the list
 const REVIEW = "git-graph.review"; // REVIEW DIALOG: git-graph review.js's open flag (same name)
@@ -133,7 +133,7 @@ const SLOW_TICKS = 10, ON_TIME_TICKS = 2;
 const LOAD_SPAN_MS = 10000, LOAD_MIN_MS = 500, LOAD_TICK_MS = 20;
 const LAG_WRITE = 'mkdir -p "$2" && f="$2/lag.log" && { [ -f "$f" ] && [ $(wc -c < "$f") -ge 1048576 ] && mv -f "$f" "$f.1"; printf "%s\\n" "$1" >> "$f"; }';
 const ALERT_APPS = new Set(AGENT_APPS);
-const autoPlans = () => shared(AUTO_PLANS) !== false; // AUTO-APPROVE PLANS switch (missing = on)
+const OLD_AUTO_PLANS = "herdr-plans.auto"; // the removed switch for every terminal (adoptOldSwitch)
 const plansOff = () => planOffSet(shared(AUTO_PLANS_OFF)); // terminals turned off by their pane header button
 
 // Every terminal Herdr lists; null while it cannot answer (the mod reloads).
@@ -228,7 +228,6 @@ export default class TabNamer extends View {
     this.agentStatus = new Map(agents().map((a) => [a.address, a.status]));
     this.alerting = new Map();
     this.posted = new Set();
-    this.autoPlans = autoPlans(); // AUTO-APPROVE PLANS switch of the last tick: turning it on approves the plans already waiting
     this.plansOff = plansOff(); // per-terminal opt-out of the last tick: a terminal turned back on approves its waiting plan
     this.approveRetry = new Set(); // terminals a turn-on skipped because a call was queued (that call had no --auto-approve)
     this.approvedNote = new Set(); // terminals whose last macOS note is "Plan approved" (cleared when the terminal ends)
@@ -370,14 +369,11 @@ export default class TabNamer extends View {
   }
 
   alerts(all) {
-    if (!HERDR_DIR) return;
+    if (!HERDR_DIR || !this.adoptOldSwitch(all)) return;
     let view, alias;
     const live = new Map();
-    const auto = autoPlans();
-    const turnedOn = auto && !this.autoPlans;
-    this.autoPlans = auto;
     const off = plansOff();
-    const backOn = auto && !turnedOn ? [...this.plansOff].filter((id) => !off.has(id)) : [];
+    const backOn = [...this.plansOff].filter((id) => !off.has(id));
     this.plansOff = off;
     const stops = new Map(); // SPACE ACTIVITY ORDER: space id -> stop time
     const seeds = new Map(); // a space with no entry yet: the time its agents last changed state
@@ -421,7 +417,7 @@ export default class TabNamer extends View {
       }
       const hidden = alert && panes().some((p) => p.tab === a.tab && p.zoomed && p.pane !== a.pane);
       const shown = alert && view && (view.terminal === a.address || (a.tab && view.tab === a.tab && !alias && !hidden));
-      this.agentNotify(a.address, ["--terminal", a.address, ...(orc ? ["--orc"] : []), ...(a.overseer ? ["--overseer"] : []), ...(shown ? ["--shown"] : []), ...(alert && auto && !off.has(a.address) ? ["--auto-approve"] : []), "--status", a.status, "--from", before, "--where", this.placeOf(a)],
+      this.agentNotify(a.address, ["--terminal", a.address, ...(orc ? ["--orc"] : []), ...(a.overseer ? ["--overseer"] : []), ...(shown ? ["--shown"] : []), ...(alert && !off.has(a.address) ? ["--auto-approve"] : []), "--status", a.status, "--from", before, "--where", this.placeOf(a)],
         alert ? { terminal: a.address, tab: a.tab ?? null, orc, blocked: a.status === "blocked" } : null, newBlock ? since : 0);
     }
     if (seeds.size) {
@@ -441,10 +437,8 @@ export default class TabNamer extends View {
     }
     this.pruneNotices(live);
     this.prunePlansOff(live, off, all);
-    if (!auto) this.approveRetry.clear();
     for (const id of this.approveRetry) if (off.has(id) || !live.has(id)) this.approveRetry.delete(id);
-    if (turnedOn) this.approveWaiting((id) => !off.has(id));
-    else if (backOn.length || this.approveRetry.size) this.approveWaiting((id) => backOn.includes(id) || this.approveRetry.has(id));
+    if (backOn.length || this.approveRetry.size) this.approveWaiting((id) => backOn.includes(id) || this.approveRetry.has(id));
   }
 
   // TASK MARKS (references/sidebar.md): `ready` goes off once an agent of that Orchestrator (questionOwners, through its
@@ -538,6 +532,20 @@ export default class TabNamer extends View {
     if (!r || /^skip: shutdown/.test(r.stdout ?? "")) this.adoptedAgain.set(address, Date.now() + ADOPTED_RETRY_MS);
   }
 
+  // A value saved by the removed switch for every terminal: off (false) moves to each terminal open now, so no plan is
+  // approved that the user kept for themselves; any other value is only dropped. False while that waits for the terminal list.
+  adoptOldSwitch(all) {
+    const old = shared(OLD_AUTO_PLANS);
+    if (old == null) return true;
+    if (old === false) {
+      const alive = liveAddresses(all);
+      if (!alive.size) return false;
+      setShared(AUTO_PLANS_OFF, [...new Set([...plansOff(), ...alive])]);
+    }
+    setShared(OLD_AUTO_PLANS, null);
+    return true;
+  }
+
   // Per-terminal opt-out: drop the addresses of terminals that ended. Checked against every live terminal, not only
   // agents, so an in-place Handoff (the terminal is a shell for a moment) keeps its setting. Skipped while no agent is
   // listed yet or the terminal list is not available (a start before herdr-core answers keeps the list); written only
@@ -587,8 +595,8 @@ export default class TabNamer extends View {
       { terminal: a.address, tab: a.tab ?? null, orc, blocked: true, at: Number(a.since) || Date.now() });
   }
 
-  // AUTO-APPROVE PLANS turned on (globally, or for one terminal by its pane header button): approve the plan dialogs
-  // that already wait (agents blocked or done now) of the terminals `pick` accepts. Runs after this tick's status changes
+  // AUTO-APPROVE PLANS turned back on for a terminal (its pane header button, session.py plans-on): approve the plan
+  // dialogs that already wait (agents blocked or done now) of the terminals `pick` accepts. Runs after this tick's status changes
   // and leaves a terminal that has a call queued for the next tick (approveRetry: that call may lack --auto-approve).
   approveWaiting(pick) {
     for (const a of [...agents(), ...this.overseerAgent()]) {
@@ -610,8 +618,8 @@ export default class TabNamer extends View {
     const step = (this.alerting.get(address) ?? Promise.resolve())
       .then(() => {
         if (block && ![...agents(), ...this.overseerAgent()].some((a) => a.address === address && a.status === "blocked" && Number(a.since) === block)) return null;
-        // The switches again: the user may have turned auto-approve off while this call was queued.
-        const on = autoPlans() && !plansOff().has(address);
+        // The off list again: the user may have turned auto-approve off while this call was queued.
+        const on = !plansOff().has(address);
         return exec(`${HERDR_DIR}/bin/agent-notify.py`, on ? args : args.filter((x) => x !== "--auto-approve"), { cwd: HERDR_DIR });
       })
       .then((r) => {

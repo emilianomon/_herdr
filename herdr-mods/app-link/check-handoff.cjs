@@ -426,9 +426,6 @@ test("the auto-approve button is lit while on and dim while off", () => {
   assert.deepEqual(look(), ["#fff1f", "#fff", "#fff33"]);
   api.sharedState.set("herdr-plans.off", ["t1"]);
   assert.deepEqual(look(), [undefined, "#ccc", "#ccc33"]);
-  api.sharedState.set("herdr-plans.off", []);
-  api.sharedState.set("herdr-plans.auto", false);
-  assert.deepEqual(look(), [undefined, "#ccc", "#ccc33"]);
 });
 
 test("the header of an Orchestrator has the crown, others none", () => {
@@ -443,11 +440,8 @@ test("the header of an Orchestrator has the crown, others none", () => {
   assert.equal(crowns("/repo/clone-1"), 1);
 });
 
-test("the auto-approve button says when the Spaces heading switch is off; shells get none", () => {
-  const api = setup();
-  api.sharedState.set("herdr-plans.auto", false);
-  const view = new api.AppLink();
-  assert.match(view.autoPlanButton(theme, pane).tooltipText, /off for every terminal/);
+test("shells get no auto-approve button", () => {
+  const view = new (setup().AppLink)();
   assert.equal(view.autoPlanButton(theme, { ...pane, app: null }), null);
   assert.equal(view.autoPlanButton(theme, { ...pane, terminal: null }), null);
 });

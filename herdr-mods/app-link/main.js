@@ -87,9 +87,8 @@ function inTaskClone(cwd) {
 }
 
 // --- Auto-approve plans, per terminal ---------------------------------------------------------------------------
-// AUTO-APPROVE PLANS (herdr-dev skill, references/system.md): the Spaces heading switch turns it off for every terminal;
-// this button turns it off for one. Same keys as notices.js AUTO_PLANS / AUTO_PLANS_OFF (tab-namer).
-const AUTO_PLANS = "herdr-plans.auto";
+// AUTO-APPROVE PLANS (herdr-dev skill, references/system.md): on for every terminal; this button turns it off for one.
+// Same key as notices.js AUTO_PLANS_OFF (tab-namer).
 const AUTO_PLANS_OFF = "herdr-plans.off";
 const plansOffList = () => { const v = shared(AUTO_PLANS_OFF); return Array.isArray(v) ? v.filter((a) => typeof a === "string" && a) : []; };
 
@@ -424,9 +423,9 @@ export default class AppLink extends View {
       });
   }
 
-  // Redraws when this pane's auto-approve state changed outside its own button (the Spaces switch, a prune).
+  // Redraws when this pane's auto-approve state changed outside its own button (session.py plans-off / plans-on, a prune).
   readAutoPlan(cx, p) {
-    const key = p?.terminal ? `${shared(AUTO_PLANS) !== false}|${plansOffList().includes(p.terminal)}` : "";
+    const key = p?.terminal ? String(plansOffList().includes(p.terminal)) : "";
     if (key === this.autoPlanKey) return;
     const first = this.autoPlanKey === undefined;
     this.autoPlanKey = key;
@@ -504,15 +503,11 @@ export default class AppLink extends View {
   }
 
   // The per-terminal auto-approve button (agent panes only): accent while this terminal's plans are approved
-  // automatically, dim while it is turned off here or the Spaces heading switch is off.
+  // automatically, dim while it is turned off.
   autoPlanButton(t, p) {
     if (!p.terminal || !harnessOf(p)) return null;
-    const global = shared(AUTO_PLANS) !== false;
-    const mine = !plansOffList().includes(p.terminal);
-    const on = global && mine, color = on ? t.accent : t.dim;
-    const tip = global
-      ? `Auto-approve plans for this terminal: ${mine ? "on" : "off"}`
-      : `Auto-approve plans is off for every terminal (Spaces heading switch). This terminal: ${mine ? "on" : "off"}`;
+    const on = !plansOffList().includes(p.terminal), color = on ? t.accent : t.dim;
+    const tip = `Auto-approve plans for this terminal: ${on ? "on" : "off"}`;
     return this.iconButton(`ph-auto-plan-${p.pane}`, tip, color + "33", (cx) => { togglePlanOff(p.terminal); cx.notify(); }, svg("mods/herdr-spaces/auto-plan.svg").size(14))
       .when(on, (el) => el.bg(t.accent + "1f"))
       .text_color(color);

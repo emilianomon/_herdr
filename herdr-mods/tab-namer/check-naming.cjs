@@ -277,7 +277,7 @@ test("alerts: an agent leaving working records a stop for its space; other chang
   const mod = f.mod;
   Object.assign(mod, {
     agentStatus: new Map([["t1", "working"], ["t2", "idle"]]), posted: new Set(), approvedNote: new Map(), plansOff: new Set(),
-    autoPlans: false, approveRetry: new Set(), agentNotify() {}, notices() {}, pruneNotices() {}, prunePlansOff() {}, approveWaiting() {},
+    approveRetry: new Set(), agentNotify() {}, notices() {}, pruneNotices() {}, prunePlansOff() {}, approveWaiting() {},
   });
   f.context.agentList = [
     { address: "t1", status: "done", app: "claude-code", space: "s1", space_name: "one", tab_name: "x" },
@@ -295,7 +295,7 @@ test("alerts: a space with no entry takes its agents' last state change once; a 
   const f = orderFixture(store, [["s1", "one"], ["s2", "two"], ["s3", "three"]]);
   Object.assign(f.mod, {
     agentStatus: new Map(), posted: new Set(), approvedNote: new Map(), plansOff: new Set(),
-    autoPlans: false, approveRetry: new Set(), agentNotify() {}, notices() {}, pruneNotices() {}, prunePlansOff() {}, approveWaiting() {},
+    approveRetry: new Set(), agentNotify() {}, notices() {}, pruneNotices() {}, prunePlansOff() {}, approveWaiting() {},
   });
   f.context.agentList = [
     { address: "a1", status: "done", since: 300, app: "claude-code", space: "s1" },
@@ -460,19 +460,19 @@ test("dropReady: nothing while Herdr only checks the mod or lists no terminals",
 
 // AUTO-APPROVE PLANS (references/system.md, TRIGGER): a block that follows another one between two ticks (its `since`
 // changed) is a new block with its own check; the same block is checked once.
-function blockFixture({ auto = true, off = [] } = {}) {
-  const store = { "herdr-plans.auto": auto, "herdr-plans.off": off };
+function blockFixture({ off = [] } = {}) {
+  const store = { "herdr-plans.off": off };
   const f = orderFixture(store, [["s1", "one"]]);
   const calls = [];
   Object.assign(f.mod, {
     agentStatus: new Map([["t1", "working"]]), posted: new Set(), approvedNote: new Set(), plansOff: new Set(off),
-    autoPlans: auto, approveRetry: new Set(), agentNotify(address, args) { calls.push(args); }, notices() {}, pruneNotices() {}, prunePlansOff() {}, approveWaiting() {},
+    approveRetry: new Set(), agentNotify(address, args) { calls.push(args); }, notices() {}, pruneNotices() {}, prunePlansOff() {}, approveWaiting() {},
   });
   const tick = (status, since) => {
     f.context.agentList = [{ address: "t1", status, since, app: "claude-code", space: "s1", space_name: "one", tab_name: "x" }];
     f.mod.alerts();
   };
-  return { ...f, calls, tick };
+  return { ...f, store, calls, tick };
 }
 
 test("alerts: a second block between two ticks gets its own auto-approve check; an unchanged block does not", () => {
@@ -487,13 +487,58 @@ test("alerts: a second block between two ticks gets its own auto-approve check; 
   assert.equal(f.calls.length, 2);
 });
 
-test("alerts: a second block of a terminal in the off list, or with the switch off, is not auto-approved", () => {
-  for (const f of [blockFixture({ off: ["t1"] }), blockFixture({ auto: false })]) {
-    f.tick("blocked", 100);
-    f.tick("blocked", 900);
-    assert.equal(f.calls.length, 2);
-    assert.ok(f.calls.every((args) => !args.includes("--auto-approve")));
+test("alerts: a second block of a terminal in the off list is not auto-approved", () => {
+  const f = blockFixture({ off: ["t1"] });
+  f.tick("blocked", 100);
+  f.tick("blocked", 900);
+  assert.equal(f.calls.length, 2);
+  assert.ok(f.calls.every((args) => !args.includes("--auto-approve")));
+});
+
+test("alerts: a terminal turned back on gets the plan that waits approved, once its queued call is over", () => {
+  const f = blockFixture({ off: ["t1", "t2"] });
+  delete f.mod.approveWaiting; // the real one
+  f.mod.alerting = new Map([["t1", Promise.resolve()]]);
+  f.tick("blocked", 100);
+  f.context.setShared("herdr-plans.off", ["t2"]);
+  f.tick("blocked", 100);
+  assert.equal(f.calls.length, 1); // a call is queued: tried again on the next tick
+  f.mod.alerting.clear();
+  f.tick("blocked", 100);
+  f.tick("blocked", 100);
+  assert.equal(f.calls.length, 2);
+  assert.ok(f.calls[1].includes("--approve-only"));
+});
+
+// The switch for every terminal is gone: a saved value of it is taken over once (adoptOldSwitch).
+test("alerts: the removed switch saved as off turns off the terminals open now; later ones are on", () => {
+  const f = blockFixture({ off: ["t5"] });
+  delete f.mod.approveWaiting;
+  f.mod.alerting = new Map();
+  f.store["herdr-plans.auto"] = false;
+  f.tick("blocked", 100); // the terminal list cannot be read yet: nothing runs
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.store["herdr-plans.auto"], false);
+  const all = [{ address: "t1", state: "live" }, { address: "t3", state: "live" }, { address: "t4", state: "exited" }];
+  f.mod.alerts(all);
+  assert.deepEqual([...f.store["herdr-plans.off"]], ["t5", "t1", "t3"]);
+  assert.equal(f.store["herdr-plans.auto"], null);
+  assert.equal(f.calls.length, 1);
+  assert.ok(!f.calls[0].includes("--auto-approve"));
+  for (const status of ["working", "blocked"]) {
+    f.context.agentList = [{ address: "t9", status, since: 200, app: "claude-code", space: "s1", space_name: "one", tab_name: "y" }];
+    f.mod.alerts(all);
   }
+  assert.ok(f.calls.at(-1).includes("--auto-approve"));
+});
+
+test("alerts: the removed switch saved as on is only dropped", () => {
+  const f = blockFixture({ off: ["t5"] });
+  f.store["herdr-plans.auto"] = true;
+  f.tick("blocked", 100);
+  assert.equal(f.store["herdr-plans.auto"], null);
+  assert.deepEqual(f.store["herdr-plans.off"], ["t5"]);
+  assert.ok(f.calls[0].includes("--auto-approve"));
 });
 
 test("alerts: blocks with no known time are one block", () => {
@@ -527,22 +572,20 @@ test("agentNotify: a second block's call is dropped when that block is over by i
 });
 
 test("agentNotify: auto-approve turned off while a call is queued: the call runs without --auto-approve", async () => {
-  for (const change of [{ "herdr-plans.off": ["t1"] }, { "herdr-plans.auto": false }]) {
-    const f = blockFixture();
-    delete f.mod.agentNotify; // the real one
-    f.mod.alerting = new Map();
-    const jobs = [];
-    f.context.exec = (command, args) => new Promise((resolve) => { jobs.push({ args, done: () => resolve({ code: 0, stdout: "", stderr: "" }) }); });
-    f.tick("blocked", 100);
-    await new Promise(setImmediate);
-    f.tick("blocked", 900);
-    for (const [key, value] of Object.entries(change)) f.context.setShared(key, value);
-    jobs[0].done();
-    await new Promise(setImmediate);
-    assert.ok(jobs[0].args.includes("--auto-approve"));
-    assert.equal(jobs.length, 2);
-    assert.ok(!jobs[1].args.includes("--auto-approve"));
-  }
+  const f = blockFixture();
+  delete f.mod.agentNotify; // the real one
+  f.mod.alerting = new Map();
+  const jobs = [];
+  f.context.exec = (command, args) => new Promise((resolve) => { jobs.push({ args, done: () => resolve({ code: 0, stdout: "", stderr: "" }) }); });
+  f.tick("blocked", 100);
+  await new Promise(setImmediate);
+  f.tick("blocked", 900);
+  f.context.setShared("herdr-plans.off", ["t1"]);
+  jobs[0].done();
+  await new Promise(setImmediate);
+  assert.ok(jobs[0].args.includes("--auto-approve"));
+  assert.equal(jobs.length, 2);
+  assert.ok(!jobs[1].args.includes("--auto-approve"));
 });
 
 // NOTIFICATIONS LIST (references/system.md, ONLY WHAT WAITS ON THE USER): the real alerts, agentNotify and pruneNotices.

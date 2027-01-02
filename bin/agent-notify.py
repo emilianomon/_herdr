@@ -86,22 +86,22 @@ def plan_pending(addr):
 
 
 def still_on(addr):
-    """AUTO-APPROVE PLANS still on for this terminal (shared `herdr-plans.auto` not false, the address not in
-    `herdr-plans.off` and no REVIEW THE PLAN FIRST request waiting for tab-namer, session.plans_off_pending), read
-    again right before the keys: the user (or a `session.py plans-off` caller) may turn it off meanwhile."""
+    """AUTO-APPROVE PLANS still on for this terminal (the address not in shared `herdr-plans.off` and no REVIEW THE PLAN
+    FIRST request waiting for tab-namer, session.plans_off_pending), read again right before the keys: the user (or a
+    `session.py plans-off` caller) may turn it off meanwhile."""
     if S.plans_off_pending(addr):
         return False
     shared = S.read_json(SHARED)
     shared = shared if isinstance(shared, dict) else {}
     off = shared.get("herdr-plans.off")
-    return shared.get("herdr-plans.auto") is not False and not (isinstance(off, list) and addr in off)
+    return not (isinstance(off, list) and addr in off)
 
 
 def approve(addr, screen, dry_run, wait=None, info=None):
     """AUTO-APPROVE PLANS: press the keys that approve the plan dialog on screen, then wait until it is gone. True when
     the plan was approved. wait (a callable, asked only when the screen shows no dialog): true = a plan approval is
     pending, so the screen is read again every 0.5 s (up to 8 s) until the dialog is drawn; a dialog found that way
-    must still be there one read later (its input ready) and the switch still on before the keys. info gets what
+    must still be there one read later (its input ready) and auto-approve still on before the keys. info gets what
     happened, for the log, and the last screen read."""
     info = {} if info is None else info
     info.update(reads=1, hint=None, result="no dialog", screen=screen)
@@ -125,9 +125,9 @@ def approve(addr, screen, dry_run, wait=None, info=None):
             seen = found
     if not keys:
         return False
-    # After a wait: the switches again (the user may have turned them off meanwhile). A dialog found at once: tab-namer
-    # checked the switches for this call already (shared.json may still hold the state before a turn-on), so only a
-    # REVIEW THE PLAN FIRST request tab-namer has not adopted yet can stop it.
+    # After a wait: the off list again (the user may have turned this terminal off meanwhile). A dialog found at once:
+    # tab-namer checked the off list for this call already (shared.json may still hold the state before a turn-on), so
+    # only a REVIEW THE PLAN FIRST request tab-namer has not adopted yet can stop it.
     off = not still_on(addr) if waited else S.plans_off_pending(addr)
     if off:
         info["result"] = "turned off"

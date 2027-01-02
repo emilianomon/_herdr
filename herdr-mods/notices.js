@@ -20,8 +20,6 @@ export const APPROVED = "Plan approved";
 // The kinds the list holds: "Plan approved" and "Finished" are macOS notifications only.
 const WAITING = new Set(["Plan waiting", "Answer needed"]);
 export const waitsOnUser = (notice) => WAITING.has(notice?.title);
-// The sidebar switch (Spaces heading button, herdr-spaces keeps its own copy of the key): false = off, else on.
-export const AUTO_PLANS = "herdr-plans.auto";
 // Per-terminal opt-out (the pane header button, app-link keeps its own copy of the key): the terminal addresses whose plans
 // are never approved automatically. Missing or empty = every terminal on (the default).
 export const AUTO_PLANS_OFF = "herdr-plans.off";
