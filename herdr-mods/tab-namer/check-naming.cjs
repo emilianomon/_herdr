@@ -219,9 +219,9 @@ test("keepSpaceOrder: pinned, then P1 ... P5, then no priority", () => {
 // SPACE ACTIVITY ORDER (references/sidebar.md): inside each group below the pin divider the latest loading stop first,
 // then the spaces with no stop in the dragged order / A-Z; the pinned group keeps its dragged order.
 function orderFixture(store, list) {
-  let all = list.map(([id, name], i) => ({ id, name, index: i + 1, tabs: [] }));
+  let all = list.map(([id, name, more], i) => ({ id, name, index: i + 1, tabs: [], ...more }));
   const context = {
-    View: class {}, console: { log() {} }, ...integration("/work/herdr", {}, "/work/orchestrator"), spaces: () => all, panes: () => [], agents: () => context.agentList, focused: () => null,
+    View: class {}, console: { log() {} }, ...integration("/work/herdr", {}, "/work/orchestrator"), spaces: () => all, panes: () => [], terminals: () => [], agents: () => context.agentList, focused: () => null,
     shared: (k) => store[k] ?? null, setShared: (k, v) => { store[k] = v; }, exec: async () => ({ code: 1 }), agentList: [],
     // import aliases of main.js (imports are stripped here)
     SPACE_ACTIVITY: "herdr-spaces.activity", SPACE_PRIORITY: "herdr-spaces.priority", SPACE_ORDER: "herdr-spaces.order", SPACE_PINS: "herdr-spaces.pinned",
@@ -234,7 +234,7 @@ function orderFixture(store, list) {
     },
   };
   const strip = (file) => fs.readFileSync(file, "utf8").replace(/^import .*;.*$/gm, "").replace(/^export (default )?/gm, "");
-  const source = [`${__dirname}/../terminal-icon.js`, `${__dirname}/../notices.js`, `${__dirname}/../responsive.js`, `${__dirname}/../tab-pins.js`, `${__dirname}/main.js`]
+  const source = [`${__dirname}/../terminal-icon.js`, `${__dirname}/../notices.js`, `${__dirname}/../responsive.js`, `${__dirname}/../tab-pins.js`, `${__dirname}/../hover-summary.js`, `${__dirname}/main.js`]
     .map(strip).join("\n").replace("export function nameFor", "function nameFor");
   vm.createContext(context);
   vm.runInContext(`${source}; globalThis.Mod = TabNamer;`, context);
@@ -312,6 +312,75 @@ test("alerts: a space with no entry takes its agents' last state change once; a 
   delete store["herdr-spaces.activity"].s1;
   f.mod.alerts();
   assert.equal(store["herdr-spaces.activity"].s1, undefined);
+});
+
+// An alias Orchestrator counts in every space that shows its row: "orc" has its tab in s1, its apps run in the others.
+function aliasFixture(store, list) {
+  const f = orderFixture(store, list.map(([id, more]) => [id, id, { tabs: [{ id: `${id}-tab`, name: "app" }], ...more }]));
+  const ids = list.map(([id]) => id);
+  const program = { name: "Claude Code", agent: true };
+  const at = (id) => (id === "s1" ? "orc" : `${id}-app`);
+  const parents = new Set(ids.filter((id) => id !== "s1" && id !== "idle"));
+  f.context.panes = () => ids.map((id) => ({ pane: `${id}-pane`, tab: `${id}-tab`, terminal: at(id), cwd: "/work/repo", ...(id === "s1" ? { program } : {}) }));
+  f.context.terminals = () => ids.map((id) => ({ address: at(id), state: "live", ...(parents.has(id) ? { parent: "orc" } : {}) }));
+  Object.assign(f.mod, {
+    agentStatus: new Map([["orc", "working"]]), posted: new Set(), approvedNote: new Map(), plansOff: new Set(),
+    approveRetry: new Set(), agentNotify() {}, notices() {}, pruneNotices() {}, prunePlansOff() {}, approveWaiting() {},
+  });
+  f.orc = (status, since, app = "claude-code") => { f.context.agentList = [{ address: "orc", space: "s1", tab: "s1-tab", pane: "s1-pane", status, since, app }]; };
+  f.activity = () => JSON.parse(JSON.stringify(store["herdr-spaces.activity"] ?? {}));
+  return f;
+}
+
+test("keepSpaceOrder: a space with only app terminals loads with its working alias Orchestrator", () => {
+  const store = { "herdr-spaces.activity": { idle: { name: "idle", at: 900, seen: Date.now() }, task: { name: "task", at: 100, seen: Date.now() } } };
+  const f = aliasFixture(store, [["idle"], ["task"], ["s1"]]);
+  f.orc("working", 50);
+  f.mod.keepSpaceOrder();
+  assert.deepEqual(f.ids(), ["s1", "task", "idle"]);
+  f.orc("working", 50, "pi"); // not an agent app
+  f.mod.keepSpaceOrder();
+  assert.deepEqual(f.ids(), ["idle", "task", "s1"]);
+});
+
+test("keepSpaceOrder: a working agent's own space stays first while Herdr cannot give the sidebar data", () => {
+  const f = aliasFixture({ "herdr-spaces.activity": { idle: { name: "idle", at: 900, seen: Date.now() } } }, [["idle"], ["s1"]]);
+  f.orc("working", 50);
+  f.context.terminals = () => { throw new Error("reloading"); };
+  f.mod.keepSpaceOrder();
+  assert.deepEqual(f.ids(), ["s1", "idle"]);
+});
+
+test("keepSpaceOrder: a working alias Orchestrator moves no pinned and no remote space", () => {
+  const f = aliasFixture({ "herdr-spaces.pinned": { p1: "p1", p2: "p2" }, "herdr-spaces.activity": { idle: { name: "idle", at: 900, seen: Date.now() } } },
+    [["p1"], ["p2"], ["s1"], ["idle"], ["far", { machine: "m" }]]);
+  f.context.terminals = () => ["p2", "far"].map((id) => ({ address: `${id}-app`, state: "live", parent: "orc" })).concat({ address: "orc", state: "live" });
+  f.orc("working", 50);
+  f.mod.keepSpaceOrder();
+  assert.deepEqual(f.ids(), ["p1", "p2", "s1", "idle", "far"]);
+});
+
+test("alerts: a stop of an alias Orchestrator counts for its own space and every space that shows it", () => {
+  const f = aliasFixture({}, [["s1"], ["task"], ["task2"], ["idle"], ["far", { machine: "m" }]]);
+  f.orc("done", 700);
+  f.mod.alerts();
+  assert.deepEqual(Object.entries(f.activity()).map(([id, e]) => [id, e.at]).sort(), [["s1", 700], ["task", 700], ["task2", 700]]);
+});
+
+test("alerts: a space with no entry takes the last state change of its idle alias Orchestrator; a known one keeps its entry", () => {
+  const f = aliasFixture({ "herdr-spaces.activity": { task2: { name: "task2", at: 500, seen: Date.now() } } }, [["s1"], ["task"], ["task2"], ["idle"]]);
+  f.mod.agentStatus = new Map();
+  f.orc("idle", 700);
+  f.mod.alerts();
+  assert.deepEqual(Object.entries(f.activity()).map(([id, e]) => [id, e.at]).sort(), [["s1", 700], ["task", 700], ["task2", 500]]);
+});
+
+test("alerts: a stop counts for the agent's own space while Herdr cannot give the sidebar data", () => {
+  const f = aliasFixture({}, [["s1"], ["task"]]);
+  f.orc("idle", 700);
+  f.context.terminals = () => { throw new Error("reloading"); };
+  f.mod.alerts();
+  assert.deepEqual(Object.keys(f.activity()), ["s1"]);
 });
 
 // TASK MARKS (references/sidebar.md): `ready` goes off when an agent of that Orchestrator begins a turn after it was set.

@@ -157,4 +157,7 @@ test("loadingSpaces: the latest loading start of each space with a working agent
     { space: "b", status: "working", since: null }, { space: "c", status: "idle", since: 5 }, { status: "working", since: 7 },
   ];
   assert.deepEqual(plain([...p.loadingSpaces(list)]), [["a", 30], ["b", 0]]);
+  const aliases = new Map([["orc", ["a", "d"]], ["off", ["e"]]]); // the other spaces that show an Orchestrator's alias row
+  const orcs = [{ address: "orc", space: "s", status: "working", since: 20 }, { address: "off", space: "s", status: "done", since: 90 }];
+  assert.deepEqual(plain([...p.loadingSpaces([...list, ...orcs], aliases)]), [["a", 30], ["b", 0], ["s", 20], ["d", 20]]);
 });

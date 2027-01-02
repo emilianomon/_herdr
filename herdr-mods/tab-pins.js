@@ -121,7 +121,8 @@ export const spaceGroup = (s, pinned, prio) => (pinned.has(s.id) ? 0 : prio.get(
 // SPACE ACTIVITY ORDER: inside each group below the pin divider (P1 ... P5, no priority) the
 // spaces with an agent loading now (`working`) come first, the latest loading start first ("active loading supersedes
 // the last stop"); then the spaces by their latest "loading stop" (an agent of the space leaving `working`), newest
-// first; spaces with no stop follow in the dragged order (SPACE ORDER). tab-namer records the stops (alerts; a space with
+// first; spaces with no stop follow in the dragged order (SPACE ORDER). An agent of a space: one with its tab there, or
+// the Orchestrator its alias row shows (hover-summary.js aliasSpaces). tab-namer records the stops (alerts; a space with
 // no entry yet takes the time its agents last changed state, AgentInfo.since) and keeps the order. State: shared
 // "herdr-spaces.activity" = { "<space id>": { name, at, seen } } (ms; seen: last time the space was open, refreshed at
 // most daily); the name finds the space again after a restore gives it a new id (respaceActivity re-keys it); an entry
@@ -144,10 +145,13 @@ export function markSpaceStops(stops, all = spaces(), now = Date.now()) {
   setShared(ACTIVITY_KEY, map);
 }
 // The spaces with an agent loading now: Map space id -> its latest loading start (AgentInfo.since; 0 when unknown).
-// `list`: the agents to count (tab-namer passes its Claude / Codex agents).
-export function loadingSpaces(list) {
+// `list`: the agents to count (tab-namer passes its Claude / Codex agents); `aliases`: hover-summary.js aliasSpaces.
+export function loadingSpaces(list, aliases = new Map()) {
   const out = new Map();
-  for (const a of list) if (a?.status === "working" && a.space) out.set(a.space, Math.max(out.get(a.space) ?? 0, Number(a.since) || 0));
+  for (const a of list) {
+    if (a?.status !== "working" || !a.space) continue;
+    for (const id of [a.space, ...(aliases.get(a.address) ?? [])]) out.set(id, Math.max(out.get(id) ?? 0, Number(a.since) || 0));
+  }
   return out;
 }
 // The activity map with each open local space under its current id and name, `seen` refreshed (at most daily), entries

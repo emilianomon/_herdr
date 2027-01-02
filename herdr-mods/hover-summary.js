@@ -1,5 +1,5 @@
-// Hover summaries (_herdr). Copied into herdr-spaces, herdr-tabs, herdr-menu and herdr-questions by
-// bin/tab-namer-install.sh, next to the generated config.js with the _herdr path.
+// Hover summaries (_herdr). Copied into herdr-spaces, herdr-tabs, herdr-menu, herdr-questions and tab-namer (aliasSpaces)
+// by bin/tab-namer-install.sh, next to the generated config.js with the _herdr path.
 // Resting the pointer for 3 s (CARD AFTER 3 S) on a space row or a terminal row (herdr-spaces) or a tab (herdr-tabs)
 // opens a card with ONE paragraph on what it has worked on and is working on now, written by Claude Haiku through
 // bin/space-summary.py (agents' session transcripts, screens, branches). Made on hover, then cached
@@ -287,6 +287,15 @@ export function sidebarSnapshot(all = spaces(), ps = panes(), ts = terminals()) 
 export function orchestratorsOf(spaceId, snapshot = sidebarSnapshot()) {
   const orc = orchestratorOf(spaceId, snapshot);
   return orc && snapshot.tabSpace.get(orc.id)?.id !== spaceId ? [orc] : [];
+}
+
+// The other way round: Map Orchestrator terminal -> the ids of the other spaces that show its alias row.
+export function aliasSpaces(snapshot = sidebarSnapshot()) {
+  const out = new Map();
+  for (const space of snapshot.spaces) {
+    for (const orc of orchestratorsOf(space.id, snapshot)) out.set(orc.terminal, [...(out.get(orc.terminal) ?? []), space.id]);
+  }
+  return out;
 }
 
 // The single Orchestrator of a space: { id, pane, terminal, name, program, status } or null.

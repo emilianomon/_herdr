@@ -14,8 +14,8 @@
 // most three words, unique among the space's agent tabs; bin/prompt-title.py). Prefixes and later renames are the
 // caller's (bin/tab-name.py); tab order other than the pins is the user's (or bin/tab-order.py's).
 // Space order (every scan; SPACE ORDER, tab-pins.js): pinned spaces first, then P1 ... P5, then no priority; inside each
-// group below the pin divider the space whose agent last stopped working first (SPACE ACTIVITY ORDER: alerts() records
-// the stops in shared "herdr-spaces.activity"), then the
+// group below the pin divider the spaces with an agent working now, then the space whose agent last stopped working first,
+// its alias Orchestrator included (SPACE ACTIVITY ORDER: alerts() records the stops in shared "herdr-spaces.activity"), then the
 // order the user dragged in the Spaces list (shared "herdr-spaces.order"), spaces with no saved place (new ones) at the
 // bottom, alphabetical among themselves (name tie-break: "_" first, numbers numeric). A space moved any other way goes back within ~3 s. A restore hands
 // the saved order back in data/tab-namer/space-order.json (used when the shared order is empty).
@@ -65,6 +65,7 @@ import { readdir, unlink } from "fs/promises";
 import { show_fps_monitor, hide_fps_monitor, fps_monitor_visible } from "gpui-fps";
 import { spaces, panes, agents, terminals, focused, theme, run, nextCommand, setShared, shared, readTextFile, writeTextFile, home, exec, checking, notify, window, layout } from "herdr";
 import { KEY as PINS, SPACE_KEY as SPACE_PINS, closeTab, closeTabNow, closePane, closePaneNow, closeSpaceNow, focusTab, order, pruned, pins, spacePins, respacePins, ORDER_KEY as SPACE_ORDER, spaceRanks, respaceOrder, adoptSpaceOrder, PRIORITY_KEY as SPACE_PRIORITY, respacePriorities, spacePriorities, setSpacePriority, spaceGroup, ACTIVITY_KEY as SPACE_ACTIVITY, spaceActivity, markSpaceStops, respaceActivity, loadingSpaces } from "./tab-pins.js";
+import { aliasSpaces } from "./hover-summary.js";
 import { HERDR_DIR } from "./config.js"; // written by bin/tab-namer-install.sh
 import { ORCHESTRATOR_DIR, ORC_SPACES, refreshSettings, watchSettings } from "./settings.js"; // INTEGRATION CONTRACT
 import { find, panelOverlay, panelShows } from "./responsive.js"; // RESPONSIVE MODES: the panel overlay
@@ -139,6 +140,11 @@ const plansOff = () => planOffSet(shared(AUTO_PLANS_OFF)); // terminals turned o
 // Every terminal Herdr lists; null while it cannot answer (the mod reloads).
 function listedTerminals() {
   try { return terminals() ?? []; } catch { return null; }
+}
+
+// aliasSpaces (hover-summary.js); empty while Herdr cannot answer, so agents count for their own space only.
+function listedAliases() {
+  try { return aliasSpaces(); } catch { return new Map(); }
 }
 
 const liveAddresses = (all) => new Set((all ?? []).filter((x) => !x?.state || x.state === "live").map((x) => x?.address).filter(Boolean));
@@ -378,6 +384,11 @@ export default class TabNamer extends View {
     const stops = new Map(); // SPACE ACTIVITY ORDER: space id -> stop time
     const seeds = new Map(); // a space with no entry yet: the time its agents last changed state
     const seeded = (this.activitySeeded ??= new Set());
+    let aliases;
+    const mark = (map, a, at) => { // for the agent's own space and the spaces that show its alias row
+      aliases ??= listedAliases();
+      for (const id of [a.space, ...(aliases.get(a.address) ?? [])]) map.set(id, Math.max(map.get(id) ?? 0, at));
+    };
     for (const a of [...agents(), ...this.overseerAgent(all)]) {
       live.set(a.address, a.status);
       const before = this.agentStatus.get(a.address);
@@ -385,7 +396,7 @@ export default class TabNamer extends View {
       const first = !seeded.has(a.address);
       if (first) {
         seeded.add(a.address);
-        if (a.space && a.status !== "working" && Number(a.since) > 0 && ALERT_APPS.has(a.app)) seeds.set(a.space, Math.max(seeds.get(a.space) ?? 0, a.since));
+        if (a.space && a.status !== "working" && Number(a.since) > 0 && ALERT_APPS.has(a.app)) mark(seeds, a, a.since);
       }
       const blockedAt = (this.blockedAt ??= new Map());
       if (a.status === "blocked" && !blockedAt.has(a.address)) blockedAt.set(a.address, Number(a.since) || Date.now());
@@ -403,7 +414,7 @@ export default class TabNamer extends View {
         continue;
       }
       this.listRetry?.delete(a.address);
-      if (before === "working" && a.space) stops.set(a.space, Math.max(stops.get(a.space) ?? 0, Number(a.since) || Date.now())); // a loading stop
+      if (before === "working" && a.space) mark(stops, a, Number(a.since) || Date.now()); // a loading stop
       // The permanent Orchestrator tells only that it waits: its turns on Herdr's watch lines are no news to the user.
       const alert = a.status === "blocked" || (!a.overseer && (a.status === "done" || (a.status === "idle" && before === "working")));
       if (!alert && !this.posted.has(a.address)) continue;
@@ -1097,7 +1108,10 @@ export default class TabNamer extends View {
     if (reactivated) setShared(SPACE_ACTIVITY, reactivated);
     const stopAt = spaceActivity(all);
     let loading;
-    try { loading = loadingSpaces(agents().filter((a) => ALERT_APPS.has(a.app))); } catch { loading = new Map(); }
+    try {
+      const working = agents().filter((a) => a.status === "working" && ALERT_APPS.has(a.app));
+      loading = loadingSpaces(working, working.length ? listedAliases() : undefined);
+    } catch { loading = new Map(); }
     const reordered = respaceOrder(all);
     if (reordered) setShared(SPACE_ORDER, reordered);
     const pinned = spacePins(all);
